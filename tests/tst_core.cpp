@@ -151,7 +151,12 @@ QString CoreTest::freshDir(const QString& name) {
 }
 
 bool CoreTest::requireFfmpeg() {
-    return !test::ffmpeg().isEmpty();
+    const bool found = !test::ffmpeg().isEmpty();
+    // CI sets MAMPOD_REQUIRE_FFMPEG so audio tests can never be skipped silently.
+    if (!found && !qEnvironmentVariableIsEmpty("MAMPOD_REQUIRE_FFMPEG")) {
+        qFatal("ffmpeg is required (MAMPOD_REQUIRE_FFMPEG is set) but was not found");
+    }
+    return found;
 }
 
 void CoreTest::opensVideoIpod() {

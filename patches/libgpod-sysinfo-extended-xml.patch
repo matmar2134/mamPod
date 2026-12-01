@@ -1,0 +1,61 @@
+diff --git a/src/itdb.h b/src/itdb.h
+index 579e252..3fca496 100644
+--- a/src/itdb.h
++++ b/src/itdb.h
+@@ -1856,6 +1856,8 @@ gboolean itdb_device_write_sysinfo (Itdb_Device *device, GError **error);
+ gchar *itdb_device_get_sysinfo (const Itdb_Device *device, const gchar *field);
+ void itdb_device_set_sysinfo (Itdb_Device *device,
+ 			      const gchar *field, const gchar *value);
++gboolean itdb_device_set_sysinfo_extended_xml (Itdb_Device *device,
++					       const gchar *xml, GError **error);
+ const Itdb_IpodInfo *itdb_device_get_ipod_info (const Itdb_Device *device);
+ const Itdb_IpodInfo *itdb_info_get_ipod_info_table (void);
+ gboolean itdb_device_supports_artwork (const Itdb_Device *device);
+diff --git a/src/itdb_device.c b/src/itdb_device.c
+index 6bf09be..a64ed69 100644
+--- a/src/itdb_device.c
++++ b/src/itdb_device.c
+@@ -970,6 +970,43 @@ void itdb_device_set_mountpoint (Itdb_Device *device, const gchar *mp)
+     }
+ }
+ 
++/**
++ * itdb_device_set_sysinfo_extended_xml:
++ * @device: an #Itdb_Device
++ * @xml:    the SysInfoExtended plist as read from the iPod (for example with
++ *          a SCSI INQUIRY on platforms without a udev callout)
++ * @error:  return location for a #GError or NULL
++ *
++ * Uses @xml as the device's SysInfoExtended data without reading or writing
++ * any file on the iPod. This identifies the model, firmware and FireWire GUID
++ * of iPods whose SysInfoExtended file was never created.
++ *
++ * Returns: TRUE if @xml could be parsed, FALSE otherwise
++ */
++gboolean itdb_device_set_sysinfo_extended_xml (Itdb_Device *device,
++					       const gchar *xml, GError **error)
++{
++    SysInfoIpodProperties *props;
++    const char *fwid;
++
++    g_return_val_if_fail (device, FALSE);
++    g_return_val_if_fail (xml, FALSE);
++
++    props = itdb_sysinfo_extended_parse_from_xml (xml, error);
++    if (props == NULL)
++	return FALSE;
++
++    if (device->sysinfo_extended != NULL)
++	itdb_sysinfo_properties_free (device->sysinfo_extended);
++    device->sysinfo_extended = props;
++
++    fwid = itdb_sysinfo_properties_get_firewire_id (props);
++    if (device->sysinfo != NULL && fwid != NULL)
++	g_hash_table_insert (device->sysinfo, g_strdup ("FirewireGuid"),
++			     g_strdup (fwid));
++    return TRUE;
++}
++
+ static void itdb_device_read_sysinfo_extended (Itdb_Device *device)
+ {
+     const gchar *p_sysinfo_ex[] = {"SysInfoExtended", NULL};

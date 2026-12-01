@@ -1,0 +1,116 @@
+cmake_minimum_required(VERSION 3.21)
+
+project(mamPod
+  VERSION 0.1.0
+  DESCRIPTION "Free and open-source iPod manager"
+  LANGUAGES C CXX
+)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+# --- libgpod (Strawberry fork, git submodule) --------------------------------
+# Windows portability fixes live in patches/ (to be offered upstream) and are
+# applied to the submodule's working tree once, at configure time.
+set(LIBGPOD_DIR ${CMAKE_SOURCE_DIR}/third_party/libgpod)
+if(NOT EXISTS ${LIBGPOD_DIR}/CMakeLists.txt)
+  message(FATAL_ERROR "libgpod submodule missing. Run: git submodule update --init")
+endif()
+find_package(Git REQUIRED)
+file(GLOB LIBGPOD_PATCHES ${CMAKE_SOURCE_DIR}/patches/libgpod-*.patch)
+foreach(patch IN LISTS LIBGPOD_PATCHES)
+  execute_process(
+    COMMAND ${GIT_EXECUTABLE} apply --reverse --check --ignore-whitespace ${patch}
+    WORKING_DIRECTORY ${LIBGPOD_DIR} RESULT_VARIABLE already_applied OUTPUT_QUIET ERROR_QUIET)
+  if(NOT already_applied EQUAL 0)
+    execute_process(
+      COMMAND ${GIT_EXECUTABLE} apply --ignore-whitespace ${patch}
+      WORKING_DIRECTORY ${LIBGPOD_DIR} RESULT_VARIABLE apply_failed)
+    if(apply_failed)
+      message(FATAL_ERROR "Failed to apply ${patch} to libgpod")
+    endif()
+    message(STATUS "Applied ${patch}")
+  endif()
+endforeach()
+
+# The fork declares cmake_minimum_required(VERSION 3.0), which CMake 4 rejects
+# unless a policy floor is supplied.
+set(CMAKE_POLICY_VERSION_MINIMUM 3.10)
+add_subdirectory(${LIBGPOD_DIR} EXCLUDE_FROM_ALL)
+unset(CMAKE_POLICY_VERSION_MINIMUM)
+
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0 gobject-2.0)
+
+# The fork's build never enables libxml2, which silently turns libgpod's
+# SysInfoExtended (device information) parser into a stub. Without it libgpod
+# cannot identify many iPods or pick the right artwork formats.
+pkg_check_modules(LIBXML2 REQUIRED IMPORTED_TARGET libxml-2.0)
+target_compile_definitions(gpod PRIVATE HAVE_LIBXML)
+target_link_libraries(gpod PRIVATE PkgConfig::LIBXML2)
+
+add_library(mampod_gpod INTERFACE)
+# itdb.h includes the generated config.h, so its build directory is needed too.
+target_include_directories(mampod_gpod INTERFACE
+  ${CMAKE_SOURCE_DIR}/third_party/libgpod/src
+  ${CMAKE_BINARY_DIR}/third_party/libgpod
+)
+target_link_libraries(mampod_gpod INTERFACE gpod PkgConfig::GLIB)
+
+# --- Qt ----------------------------------------------------------------------
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Concurrent)
+
+# --- mamPod ------------------------------------------------------------------
+qt_add_executable(mampod WIN32
+  src/main.cpp
+  src/app/MainWindow.cpp
+  src/app/MainWindow.h
+  src/app/DeviceInfoPanel.cpp
+  src/app/DeviceInfoPanel.h
+  src/device/DeviceWatcher.cpp
+  src/device/DeviceWatcher.h
+  src/device/IpodDatabase.cpp
+  src/device/IpodDatabase.h
+  src/device/SysInfoReader.cpp
+  src/device/SysInfoReader.h
+  $<IF:$<PLATFORM_ID:Windows>,src/device/SysInfoReader_win.cpp,src/device/SysInfoReader_stub.cpp>
+  src/library/Track.h
+  src/library/TrackTableModel.cpp
+  src/library/TrackTableModel.h
+  src/library/TrackFilterProxy.cpp
+  src/library/TrackFilterProxy.h
+)
+
+set_target_properties(mampod PROPERTIES OUTPUT_NAME "mamPod" AUTOMOC ON)
+target_include_directories(mampod PRIVATE src)
+target_compile_definitions(mampod PRIVATE
+  MAMPOD_VERSION="${PROJECT_VERSION}"
+  QT_NO_KEYWORDS  # GLib headers use "signals" as an identifier
+)
+target_link_libraries(mampod PRIVATE
+  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Concurrent
+  mampod_gpod
+)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(mampod PRIVATE -Wall -Wextra)
+endif()
+
+# Developer tool: creates a fake iPod folder for testing without hardware.
+add_executable(make_test_ipod EXCLUDE_FROM_ALL tools/make_test_ipod.cpp)
+target_link_libraries(make_test_ipod PRIVATE mampod_gpod)
+
+# Developer tool: prints the device information read from a connected iPod.
+add_executable(sysinfo_dump EXCLUDE_FROM_ALL
+  tools/sysinfo_dump.cpp
+  src/device/SysInfoReader.cpp
+  $<IF:$<PLATFORM_ID:Windows>,src/device/SysInfoReader_win.cpp,src/device/SysInfoReader_stub.cpp>
+)
+target_include_directories(sysinfo_dump PRIVATE src)
+target_link_libraries(sysinfo_dump PRIVATE Qt6::Core mampod_gpod)
+
+install(TARGETS mampod gpod RUNTIME DESTINATION .)

@@ -1,0 +1,4 @@
+[submodule "third_party/libgpod"]
+	path = third_party/libgpod
+	url = https://github.com/strawberrymusicplayer/strawberry-libgpod.git
+	ignore = dirty

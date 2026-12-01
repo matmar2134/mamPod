@@ -20,6 +20,8 @@
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
+#include <QDesktopServices>
+#include <QUrl>
 #include <QDirIterator>
 #include <QFileDialog>
 #include <QFutureWatcher>
@@ -115,13 +117,17 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_watcher, &DeviceWatcher::ipodDisconnected, this, &MainWindow::onIpodDisconnected);
 
     showEmptyState(tr("Connect an iPod to get started.\n\n"
-                      "Make sure it appears as a drive in File Explorer,\n"
-                      "or use File → Open iPod Folder… to browse a copied iPod_Control folder."));
+                      "mamPod finds it automatically once it appears as a drive in File Explorer.\n"
+                      "If it doesn't, see Help → Getting Started & Troubleshooting.\n\n"
+                      "You can also open a copied iPod_Control folder with File → Open iPod Folder…"));
     updateActions();
     updateTablePalette();
     // Start watching once the event loop runs, so a folder passed on the
     // command line (openPath) takes precedence over auto-opening a device.
-    QTimer::singleShot(0, m_watcher, &DeviceWatcher::start);
+    // MAMPOD_NO_DEVICE_WATCH keeps automated tests away from real iPods.
+    if (qEnvironmentVariableIsEmpty("MAMPOD_NO_DEVICE_WATCH")) {
+        QTimer::singleShot(0, m_watcher, &DeviceWatcher::start);
+    }
 }
 
 void MainWindow::updateTablePalette() {
@@ -233,6 +239,13 @@ void MainWindow::buildMenus() {
     device->addAction(m_ejectAction);
 
     QMenu* help = menuBar()->addMenu(tr("&Help"));
+    help->addAction(tr("&Getting Started && Troubleshooting"), this, [] {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/matmar2134/mamPod#getting-started-windows")));
+    });
+    help->addAction(tr("&Download the Latest Version"), this, [] {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/matmar2134/mamPod/releases")));
+    });
+    help->addSeparator();
     help->addAction(tr("&About mamPod"), this, &MainWindow::showAbout);
     help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
 }

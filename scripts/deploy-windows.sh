@@ -6,8 +6,8 @@
 #
 set -euo pipefail
 
-BUILD_DIR=build
-DIST_DIR=dist/mamPod
+BUILD_DIR=${BUILD_DIR:-build}
+DIST_DIR=${DIST_DIR:-dist/mamPod}
 
 cmake -S . -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD_DIR"
@@ -66,4 +66,41 @@ cp -r licenses "$DIST_DIR/"
   ffmpeg -hide_banner -buildconf
 } > "$DIST_DIR/licenses/ffmpeg/BUILD-CONFIGURATION.txt" 2>&1
 
+# Every bundled MSYS2 package: version, license and source, plus the
+# license files the package installed.
+PREFIX=$(cygpath -m /ucrt64)
+declare -A ORIGIN
+while IFS= read -r file; do
+  ORIGIN[$(basename "$file")]=$file
+done < <(find /ucrt64/bin /ucrt64/share/qt6/plugins /ucrt64/lib/gdk-pixbuf-2.0 -type f \( -name '*.dll' -o -name '*.exe' \))
+SOURCES=()
+while IFS= read -r -d '' binary; do
+  name=$(basename "$binary")
+  [ -n "${ORIGIN[$name]:-}" ] && SOURCES+=("${ORIGIN[$name]}")
+done < <(find "$DIST_DIR" \( -name '*.exe' -o -name '*.dll' \) -print0)
+mapfile -t PACKAGES < <(pacman -Qqo "${SOURCES[@]}" 2>/dev/null | sort -u)
+
+mkdir -p "$DIST_DIR/licenses/bundled"
+{
+  echo "# Bundled runtime packages"
+  echo
+  echo "These MSYS2 packages provide the DLLs and programs shipped with this build of mamPod."
+  echo "Each package's own license files are in \`licenses/bundled/<package>/\`."
+  echo "Source code for each exact version is available from MSYS2: the package page links to its"
+  echo "build recipe, and https://repo.msys2.org/mingw/sources/ holds the source archives."
+  echo
+  echo "| Package | Version | License | Package page |"
+  echo "| --- | --- | --- | --- |"
+  for pkg in "${PACKAGES[@]}"; do
+    version=$(pacman -Q "$pkg" | cut -d' ' -f2)
+    license=$(pacman -Qi "$pkg" | sed -n 's/^Licenses *: *//p')
+    short=${pkg#mingw-w64-ucrt-x86_64-}
+    echo "| $short | $version | $license | https://packages.msys2.org/packages/$pkg |"
+    if [ -d "/ucrt64/share/licenses/$short" ]; then
+      cp -r "/ucrt64/share/licenses/$short" "$DIST_DIR/licenses/bundled/"
+    fi
+  done
+} > "$DIST_DIR/licenses/BUNDLED_PACKAGES.md"
+
+echo "Bundled ${#PACKAGES[@]} MSYS2 packages from $PREFIX"
 echo "Done: $DIST_DIR ($(du -sh "$DIST_DIR" | cut -f1))"

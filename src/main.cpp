@@ -4,7 +4,11 @@
 #include "library/Track.h"
 
 #include <QApplication>
+#include <QDir>
 #include <QImage>
+#include <QLockFile>
+#include <QMessageBox>
+#include <QStandardPaths>
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
@@ -12,6 +16,15 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationVersion(QStringLiteral(MAMPOD_VERSION));
     QApplication::setOrganizationName(QStringLiteral("mamPod"));
     QApplication::setStyle(QStringLiteral("fusion"));
+
+    // Two copies saving to the same iPod could corrupt its database.
+    QLockFile lock(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))
+                       .filePath(QStringLiteral("mamPod.lock")));
+    if (!lock.tryLock(100)) {
+        QMessageBox::information(nullptr, QStringLiteral("mamPod"),
+                                 QStringLiteral("mamPod is already running."));
+        return 0;
+    }
 
     // Types passed between the UI and the device thread.
     qRegisterMetaType<mampod::SnapshotPtr>();

@@ -54,7 +54,8 @@ QString friendlyGeneration(Itdb_IpodGeneration generation) {
 
 // Newer iPods only accept a database signed with a device-specific checksum.
 // Returns an empty string if mamPod can write this device's database.
-QString writeBlocker(const Itdb_IpodInfo* ipod, const DeviceInfo& info, const QString& mountPoint) {
+QString writeBlocker(const Itdb_IpodInfo* ipod, const DeviceInfo& info, const QString& mountPoint,
+                     const QHash<QString, QString>& extended) {
     if (!ipod || ipod->ipod_generation == ITDB_IPOD_GENERATION_UNKNOWN) {
         return QStringLiteral("The iPod model could not be identified, so mamPod cannot safely write to it.");
     }
@@ -66,6 +67,12 @@ QString writeBlocker(const Itdb_IpodInfo* ipod, const DeviceInfo& info, const QS
         case ITDB_IPOD_GENERATION_NANO_4:
             if (info.firewireGuid.isEmpty()) {
                 return QStringLiteral("This iPod needs its FireWire ID to sign the database, and it could not be read.");
+            }
+            // With device information present, libgpod picks the checksum
+            // from its DBVersion (3 = hash58). Without it the database would
+            // be written unsigned and the iPod would show "No Music".
+            if (!extended.isEmpty() && extended.value(QStringLiteral("DBVersion")).toInt() < 3) {
+                return QStringLiteral("The iPod's device information does not say how to sign its database.");
             }
             return {};
         case ITDB_IPOD_GENERATION_NANO_5:
@@ -130,7 +137,7 @@ DeviceInfo readDeviceInfo(Itdb_iTunesDB* db, const QString& mountPoint, const QH
     info.fileSystem = QString::fromLatin1(storage.fileSystemType());
     info.isDrive = QDir(storage.rootPath()) == QDir(mountPoint);
 
-    info.writeBlocker = writeBlocker(ipod, info, mountPoint);
+    info.writeBlocker = writeBlocker(ipod, info, mountPoint, extended);
     info.canWrite = info.writeBlocker.isEmpty();
     return info;
 }

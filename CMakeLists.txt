@@ -71,6 +71,7 @@ find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Concurrent Multimedia)
 set(MAMPOD_PLATFORM_SOURCES
   $<IF:$<PLATFORM_ID:Windows>,src/device/SysInfoReader_win.cpp,src/device/SysInfoReader_stub.cpp>
   $<IF:$<PLATFORM_ID:Windows>,src/device/Ejector_win.cpp,src/device/Ejector_stub.cpp>
+  $<IF:$<PLATFORM_ID:Windows>,src/device/MacIpodDetector_win.cpp,src/device/MacIpodDetector_stub.cpp>
 )
 
 # --- Core: device access, library data, media (no UI) -------------------------
@@ -85,6 +86,7 @@ add_library(mampod_core STATIC
   src/device/Ejector.h
   src/device/IpodDatabase.cpp
   src/device/IpodDatabase.h
+  src/device/MacIpodDetector.h
   src/device/SysInfoReader.cpp
   src/device/SysInfoReader.h
   src/library/Exporter.cpp
@@ -104,6 +106,7 @@ target_compile_definitions(mampod_core PUBLIC
   QT_NO_KEYWORDS  # GLib headers use "signals" as an identifier
 )
 target_link_libraries(mampod_core PUBLIC Qt6::Core Qt6::Gui mampod_gpod PkgConfig::GDK_PIXBUF PkgConfig::TAGLIB)
+target_link_libraries(mampod_core PRIVATE Qt6::Concurrent)
 if(WIN32)
   target_link_libraries(mampod_core PUBLIC setupapi cfgmgr32)
 endif()

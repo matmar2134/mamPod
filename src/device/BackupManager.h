@@ -27,6 +27,8 @@ public:
     static constexpr int kMaxBackups = 15;
 
     static QString rootDirectory();
+    static QString deviceKey(quint64 databaseId, const QString& fallback);
+    static bool rememberDeviceKey(quint64 databaseId, const QString& key);
 
     // Returns the new backup, or an empty path and `error` set.
     static BackupInfo create(const QString& mountPoint, const QString& deviceKey, const QString& deviceName,

@@ -10,6 +10,7 @@
 #include <QStorageInfo>
 
 #include <itdb.h>  // already wrapped in G_BEGIN_DECLS / extern "C"
+#include <glib-object.h>
 
 #include <algorithm>
 
@@ -192,6 +193,22 @@ QVector<int> findDuplicates(const QVector<Track>& tracks) {
     return result;
 }
 
+// Tries to decode the artwork of a few songs that have some. False only if
+// songs have artwork and none of the samples can be decoded.
+bool artworkReadable(Itdb_iTunesDB* db) {
+    int tried = 0;
+    for (GList* it = db->tracks; it && tried < 5; it = it->next) {
+        auto* t = static_cast<Itdb_Track*>(it->data);
+        if (t->has_artwork != 0x01) continue;
+        ++tried;
+        if (gpointer pixbuf = itdb_track_get_thumbnail(t, -1, -1)) {
+            g_object_unref(pixbuf);
+            return true;
+        }
+    }
+    return tried == 0;
+}
+
 }  // namespace
 
 bool IpodDatabase::looksLikeIpod(const QString& mountPoint) {
@@ -202,8 +219,21 @@ Itdb_iTunesDB* IpodDatabase::open(const QString& mountPoint, QHash<QString, QStr
     // GLib on Windows expects UTF-8 file names.
     const QByteArray mp = QDir::toNativeSeparators(mountPoint).toUtf8();
 
+    // Many iPods have an empty SysInfo and no SysInfoExtended file, which
+    // leaves libgpod unable to identify the model or its artwork formats. Ask
+    // the device directly (read-only) and give the result to libgpod *before*
+    // parsing: artwork parsed without the formats is treated as unused and
+    // deleted by the next write. Nothing is written to the iPod.
+    QByteArray xml = SysInfoReader::readFromDevice(mountPoint);
+    // For tests: simulate a device without a SysInfoExtended file.
+    if (const QString overrideFile = qEnvironmentVariable("MAMPOD_SYSINFO_XML"); xml.isEmpty() && !overrideFile.isEmpty()) {
+        QFile file(overrideFile);
+        if (file.open(QIODevice::ReadOnly)) xml = file.readAll();
+    }
+
     GError* gerror = nullptr;
-    Itdb_iTunesDB* db = itdb_parse(mp.constData(), &gerror);
+    Itdb_iTunesDB* db =
+        itdb_parse_with_sysinfo_extended(mp.constData(), xml.isEmpty() ? nullptr : xml.constData(), &gerror);
     if (!db) {
         if (error) *error = gerror ? fromUtf8(gerror->message) : QStringLiteral("Unknown error reading iTunesDB");
         if (gerror) g_error_free(gerror);
@@ -211,11 +241,7 @@ Itdb_iTunesDB* IpodDatabase::open(const QString& mountPoint, QHash<QString, QStr
     }
     if (gerror) g_error_free(gerror);
 
-    // Many iPods have an empty SysInfo and no SysInfoExtended file, which
-    // leaves libgpod unable to identify the model. Ask the device directly and
-    // hand the result to libgpod in memory; nothing is written to the iPod.
-    const QByteArray xml = SysInfoReader::readFromDevice(mountPoint);
-    if (!xml.isEmpty() && itdb_device_set_sysinfo_extended_xml(db->device, xml.constData(), nullptr)) {
+    if (!xml.isEmpty()) {
         if (extended) *extended = SysInfoReader::topLevelValues(xml);
     } else if (extended) {
         // A copied folder (or an iPod set up on Linux) may have the file;
@@ -261,6 +287,15 @@ IpodSnapshot IpodDatabase::buildSnapshot(Itdb_iTunesDB* db, const QString& mount
             if (found != indexOf.constEnd()) playlist.trackIndexes.push_back(found.value());
         }
         snapshot.playlists.push_back(std::move(playlist));
+    }
+
+    // Safety net: if songs are marked as having artwork but none of it can be
+    // read, libgpod does not understand this iPod's artwork, and a write
+    // would delete all of it. Refuse to write instead.
+    if (snapshot.device.canWrite && !artworkReadable(db)) {
+        snapshot.device.canWrite = false;
+        snapshot.device.writeBlocker =
+            QStringLiteral("The album art on this iPod could not be read, so saving changes could remove it.");
     }
 
     if (QVector<int> duplicates = findDuplicates(snapshot.tracks); !duplicates.isEmpty()) {

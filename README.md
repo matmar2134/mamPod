@@ -161,6 +161,9 @@ The changes mamPod needs in libgpod are numbered patch files in [`patches/libgpo
 | `0003-artwork-overflow-checks` | `(gint)G_MAXUINT` is `-1`, which made every album-art size check fail (on all platforms) |
 | `0004-windows-binary-io` | Opens artwork, preferences and database files in binary mode on Windows |
 | `0005-artwork-append-offset` | Fixes artwork offsets in append mode, which on Windows deleted or mixed up album art on later writes |
+| `0006-parse-with-sysinfo-extended` | Adds `itdb_parse_with_sysinfo_extended()`. Device information must be known *before* the artwork database is parsed; supplying it afterwards left existing album art unrecognized, and the next write deleted it |
+
+As a safety net, mamPod refuses to write to an iPod if songs are marked as having artwork but none of it can be read.
 
 These are candidates to send upstream to the Strawberry libgpod fork.
 

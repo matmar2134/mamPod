@@ -64,4 +64,8 @@ jobs:
       - name: Run tests
         env:
           MAMPOD_REQUIRE_FFMPEG: "1"
-        run: ctest --test-dir build --verbose --no-tests=error
+        run: ctest --test-dir build --output-on-failure --no-tests=error
+
+      - name: Show test results
+        if: always()
+        run: cat build/tests/results-*.txt

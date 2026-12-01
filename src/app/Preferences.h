@@ -1,0 +1,43 @@
+#pragma once
+
+#include "device/ChangeSet.h"
+
+#include <QColor>
+#include <QDialog>
+
+class QCheckBox;
+class QComboBox;
+
+namespace mampod {
+
+enum class ThemeMode { System, Light, Dark };
+
+// Persistent user settings (stored with QSettings).
+struct Preferences {
+    ThemeMode theme = ThemeMode::System;
+    QString accent;                // color name, empty = system default
+    AddOptions addOptions;
+
+    static Preferences load();
+    void save() const;
+
+    // Applies the theme and accent color to the running application.
+    void applyTheme() const;
+    static QList<QPair<QString, QColor>> accentChoices();
+};
+
+class PreferencesDialog : public QDialog {
+    Q_OBJECT
+public:
+    explicit PreferencesDialog(QWidget* parent = nullptr);
+    Preferences preferences() const;
+
+private:
+    QComboBox* m_theme;
+    QComboBox* m_accent;
+    QComboBox* m_lossless;
+    QComboBox* m_bitrate;
+    QCheckBox* m_skipDuplicates;
+};
+
+}  // namespace mampod

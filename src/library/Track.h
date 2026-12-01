@@ -1,50 +1,68 @@
 #pragma once
 
 #include <QDateTime>
+#include <QMetaType>
 #include <QString>
 #include <QVector>
 
-#include <cstdint>
+#include <memory>
 
 namespace mampod {
 
 // A plain, Qt-owned copy of one track from the iPod database. Copying the data
 // out of libgpod means the UI never holds pointers into GLib-owned memory.
 struct Track {
-    quint64 id = 0;           // libgpod dbid, unique within one database
+    quint64 id = 0;           // libgpod dbid: stable across reloads and writes
     QString title;
     QString artist;
     QString album;
     QString albumArtist;
     QString genre;
     QString composer;
+    QString comment;
     QString fileType;
     QString ipodPath;         // ":iPod_Control:Music:F00:ABCD.mp3"
     int trackNumber = 0;
+    int trackCount = 0;
+    int discNumber = 0;
+    int discCount = 0;
     int year = 0;
     int bitrateKbps = 0;
     int sampleRate = 0;
     qint64 lengthMs = 0;
     qint64 sizeBytes = 0;
     int playCount = 0;
+    int recentPlayCount = 0;  // plays on the iPod since the last sync
+    int skipCount = 0;
     int rating = 0;           // 0..5 stars
+    bool compilation = false;
+    bool hasArtwork = false;
+    quint32 mediaType = 0;    // ITDB_MEDIATYPE_* flags
     QDateTime added;
+    QDateTime lastPlayed;
+
+    // Path of the audio file on the mounted iPod.
+    QString filePath(const QString& mountPoint) const;
 };
 
 struct Playlist {
+    enum class Kind { Master, Normal, Smart, Podcasts, Duplicates };
+
+    quint64 id = 0;           // libgpod playlist id (0 for virtual lists)
     QString name;
-    bool isMaster = false;
-    bool isPodcasts = false;
-    bool isSmart = false;
+    Kind kind = Kind::Normal;
     QVector<int> trackIndexes;  // indexes into IpodSnapshot::tracks
+
+    bool isEditable() const { return kind == Kind::Normal; }
+    bool isVirtual() const { return kind == Kind::Duplicates; }
 };
 
 struct DeviceInfo {
     QString mountPoint;
     QString name;             // the iPod's own name (master playlist name)
-    QString model;            // e.g. "Classic"
-    QString generation;       // e.g. "Classic (6th Gen.)"
-    QString modelNumber;      // e.g. "B147"
+    QString model;            // e.g. "Classic (Black)"
+    QString generation;       // e.g. "iPod classic (6th gen)"
+    QString modelNumber;      // e.g. "MB147"
     QString firmware;
     QString serial;
     QString firewireGuid;
@@ -52,16 +70,25 @@ struct DeviceInfo {
     qint64 totalBytes = 0;
     qint64 freeBytes = 0;
     QString fileSystem;
+    bool isDrive = false;     // false for a copied iPod_Control folder
     bool supportsArtwork = false;
     bool supportsVideo = false;
     bool supportsPodcasts = false;
+    bool canWrite = false;    // database checksum requirements are met
+    QString writeBlocker;     // why canWrite is false
 };
 
-// Everything read from one iPod in a single pass.
+// Everything read from one iPod in a single pass. Immutable once built.
 struct IpodSnapshot {
     DeviceInfo device;
     QVector<Track> tracks;
     QVector<Playlist> playlists;
+
+    int indexOf(quint64 trackId) const;
 };
 
+using SnapshotPtr = std::shared_ptr<const IpodSnapshot>;
+
 }  // namespace mampod
+
+Q_DECLARE_METATYPE(mampod::SnapshotPtr)

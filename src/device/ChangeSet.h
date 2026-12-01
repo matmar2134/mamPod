@@ -1,0 +1,83 @@
+#pragma once
+
+#include <QHash>
+#include <QList>
+#include <QMetaType>
+#include <QString>
+#include <QStringList>
+#include <QVariant>
+
+namespace mampod {
+
+// Track fields that can be edited.
+enum class TrackField {
+    Title,
+    Artist,
+    AlbumArtist,
+    Album,
+    Genre,
+    Composer,
+    Comment,
+    Year,
+    TrackNumber,
+    TrackCount,
+    DiscNumber,
+    DiscCount,
+    Rating,       // 0..5
+    Compilation,  // bool
+};
+
+inline size_t qHash(TrackField field, size_t seed = 0) noexcept {
+    return ::qHash(static_cast<int>(field), seed);
+}
+
+struct TrackEdit {
+    QList<quint64> trackIds;
+    QHash<TrackField, QVariant> fields;
+    QString artworkFile;          // non-empty: replace artwork with this image
+    bool removeArtwork = false;
+};
+
+struct PlaylistChange {
+    enum class Kind { Create, Rename, Delete, AddTracks, RemoveTracks };
+    Kind kind = Kind::Create;
+    quint64 playlistId = 0;       // ignored for Create
+    QString name;                 // Create / Rename
+    QList<quint64> trackIds;      // Create / AddTracks / RemoveTracks
+};
+
+enum class LosslessTarget { Alac, Aac };
+
+struct AddOptions {
+    LosslessTarget losslessTarget = LosslessTarget::Alac;
+    int aacBitrateKbps = 256;
+    bool skipDuplicates = true;   // same artist + title + album already on the iPod
+};
+
+// One batch of modifications, applied in a single database write:
+// deletions, then edits, then additions, then playlist changes.
+struct ChangeSet {
+    QList<quint64> deleteTracks;
+    QList<TrackEdit> edits;
+    QStringList addFiles;
+    AddOptions addOptions;
+    QList<PlaylistChange> playlists;
+    // Tracks added by this change set are appended to this playlist (0 = none).
+    quint64 addToPlaylist = 0;
+
+    bool isEmpty() const {
+        return deleteTracks.isEmpty() && edits.isEmpty() && addFiles.isEmpty() && playlists.isEmpty();
+    }
+};
+
+struct ChangeResult {
+    bool ok = false;
+    QString message;              // summary or error
+    QStringList warnings;         // per-file problems that did not stop the write
+    QString backupPath;
+};
+
+}  // namespace mampod
+
+Q_DECLARE_METATYPE(mampod::ChangeSet)
+Q_DECLARE_METATYPE(mampod::ChangeResult)

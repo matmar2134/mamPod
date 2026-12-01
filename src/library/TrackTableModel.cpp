@@ -1,6 +1,10 @@
 #include "library/TrackTableModel.h"
 
+#include <QDataStream>
+#include <QIODevice>
 #include <QLocale>
+#include <QMimeData>
+#include <QSet>
 
 #include <numeric>
 
@@ -33,6 +37,45 @@ void TrackTableModel::clear() {
     setSnapshot(nullptr);
 }
 
+const Track* TrackTableModel::trackAt(int row) const {
+    if (!m_snapshot || row < 0 || row >= m_rows.size()) return nullptr;
+    return &m_snapshot->tracks[m_rows[row]];
+}
+
+Qt::ItemFlags TrackTableModel::flags(const QModelIndex& index) const {
+    Qt::ItemFlags f = QAbstractTableModel::flags(index);
+    if (index.isValid()) f |= Qt::ItemIsDragEnabled;
+    return f;
+}
+
+QStringList TrackTableModel::mimeTypes() const {
+    return {QString::fromLatin1(kTrackIdsMime)};
+}
+
+QMimeData* TrackTableModel::mimeData(const QModelIndexList& indexes) const {
+    QList<quint64> ids;
+    QSet<int> rows;
+    for (const QModelIndex& index : indexes) {
+        if (rows.contains(index.row())) continue;
+        rows.insert(index.row());
+        if (const Track* t = trackAt(index.row())) ids.append(t->id);
+    }
+    QByteArray data;
+    QDataStream stream(&data, QIODevice::WriteOnly);
+    stream << ids;
+    auto* mime = new QMimeData;
+    mime->setData(QString::fromLatin1(kTrackIdsMime), data);
+    return mime;
+}
+
+QList<quint64> TrackTableModel::decodeTrackIds(const QMimeData* mime) {
+    QList<quint64> ids;
+    if (!mime || !mime->hasFormat(QString::fromLatin1(kTrackIdsMime))) return ids;
+    QDataStream stream(mime->data(QString::fromLatin1(kTrackIdsMime)));
+    stream >> ids;
+    return ids;
+}
+
 int TrackTableModel::rowCount(const QModelIndex& parent) const {
     return parent.isValid() ? 0 : static_cast<int>(m_rows.size());
 }
@@ -58,6 +101,8 @@ QString TrackTableModel::formatSize(qint64 bytes) {
 QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
     if (!m_snapshot || !index.isValid() || index.row() >= m_rows.size()) return {};
     const Track& t = m_snapshot->tracks[m_rows[index.row()]];
+
+    if (role == TrackIdRole) return QVariant::fromValue(t.id);
 
     if (role == SearchRole) {
         return QString(t.title + u'\n' + t.artist + u'\n' + t.album + u'\n' + t.albumArtist + u'\n' + t.genre +

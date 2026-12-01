@@ -1,24 +1,29 @@
 #pragma once
 
-#include "device/IpodDatabase.h"
+#include "device/ChangeSet.h"
 #include "library/Track.h"
 
-#include <QFutureWatcher>
 #include <QMainWindow>
 
+#include <atomic>
 #include <memory>
 
+class QAction;
 class QComboBox;
 class QLabel;
 class QLineEdit;
-class QListWidget;
+class QProgressDialog;
 class QStackedWidget;
 class QTableView;
+class QThread;
 
 namespace mampod {
 
 class DeviceInfoPanel;
+class DeviceSession;
 class DeviceWatcher;
+class NowPlayingBar;
+class PlaylistSidebar;
 class TrackFilterProxy;
 class TrackTableModel;
 
@@ -31,19 +36,68 @@ public:
     // Opens an iPod mount point or a folder containing a copied iPod_Control.
     void openPath(const QString& path);
 
+protected:
+    void dragEnterEvent(QDragEnterEvent* event) override;
+    void dropEvent(QDropEvent* event) override;
+    void closeEvent(QCloseEvent* event) override;
+    void changeEvent(QEvent* event) override;
+
 private:
+    void updateTablePalette();
+    // Setup
+    void buildActions();
+    void buildMenus();
     void buildUi();
+    void connectSession();
+
+    // Device lifecycle
     void onIpodConnected(const QString& mountPoint);
     void onIpodDisconnected(const QString& mountPoint);
     void openFolder();
     void loadDevice(const QString& mountPoint);
-    void onLoadFinished();
-    void showSnapshot(std::shared_ptr<const IpodSnapshot> snapshot);
+    void showSnapshot(const SnapshotPtr& snapshot);
     void showEmptyState(const QString& message);
+
+    // Selection helpers
+    const Playlist* currentPlaylist() const;
+    QVector<Track> selectedTracks() const;
+    QVector<Track> visibleTracks() const;
+    QList<quint64> ids(const QVector<Track>& tracks) const;
+
+    // Actions
     void selectPlaylist(int row);
     void updateStatus();
+    void updateActions();
+    void showArtworkFor(quint64 trackId);
+    void playSelected();
+    void addSongs(const QStringList& files);
+    void chooseFilesToAdd();
+    void chooseFolderToAdd();
+    void deleteSelected();
+    void editSelected();
+    void newPlaylist(bool fromSelection);
+    void renamePlaylist();
+    void deletePlaylist();
+    void addSelectionToPlaylist(quint64 playlistId);
+    void removeSelectionFromPlaylist();
+    void exportSongs(bool selectionOnly);
+    void exportPlaylist();
+    void exportPlays();
+    void showBackups();
+    void ejectDevice();
+    void showPreferences();
     void showAbout();
+    void showTrackMenu(const QPoint& pos);
+    void showPlaylistMenu(const QPoint& pos);
 
+    // Writing
+    bool confirmFirstWrite();
+    void apply(const ChangeSet& changes, const QString& description);
+    void beginBusy(const QString& message, bool cancellable);
+    void endBusy();
+
+    QThread* m_thread;
+    DeviceSession* m_session;
     DeviceWatcher* m_watcher;
     TrackTableModel* m_model;
     TrackFilterProxy* m_proxy;
@@ -53,13 +107,43 @@ private:
     QStackedWidget* m_stack = nullptr;
     QLabel* m_emptyLabel = nullptr;
     DeviceInfoPanel* m_infoPanel = nullptr;
-    QListWidget* m_playlists = nullptr;
+    QLabel* m_artwork = nullptr;
+    PlaylistSidebar* m_playlists = nullptr;
     QTableView* m_table = nullptr;
+    NowPlayingBar* m_player = nullptr;
     QLabel* m_statusLabel = nullptr;
+    QLabel* m_modeLabel = nullptr;
+    QProgressDialog* m_progress = nullptr;
 
-    QFutureWatcher<LoadResult>* m_loader;
+    // Actions
+    QAction* m_openAction = nullptr;
+    QAction* m_reloadAction = nullptr;
+    QAction* m_addFilesAction = nullptr;
+    QAction* m_addFolderAction = nullptr;
+    QAction* m_exportSelectedAction = nullptr;
+    QAction* m_exportAllAction = nullptr;
+    QAction* m_exportPlaylistAction = nullptr;
+    QAction* m_exportPlaysAction = nullptr;
+    QAction* m_playAction = nullptr;
+    QAction* m_editAction = nullptr;
+    QAction* m_deleteAction = nullptr;
+    QAction* m_newPlaylistAction = nullptr;
+    QAction* m_newPlaylistFromSelectionAction = nullptr;
+    QAction* m_renamePlaylistAction = nullptr;
+    QAction* m_deletePlaylistAction = nullptr;
+    QAction* m_removeFromPlaylistAction = nullptr;
+    QAction* m_backupAction = nullptr;
+    QAction* m_backupsAction = nullptr;
+    QAction* m_ejectAction = nullptr;
+    QAction* m_preferencesAction = nullptr;
+
     QString m_loadingMountPoint;
-    std::shared_ptr<const IpodSnapshot> m_snapshot;
+    SnapshotPtr m_snapshot;
+    quint64 m_restorePlaylistId = 0;
+    int m_restorePlaylistKind = -1;
+    quint64 m_artworkTrackId = 0;
+    bool m_busy = false;
+    std::shared_ptr<std::atomic<bool>> m_exportCancel;
 };
 
 }  // namespace mampod

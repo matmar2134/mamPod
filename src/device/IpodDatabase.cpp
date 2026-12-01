@@ -3,6 +3,7 @@
 #include "device/SysInfoReader.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QHash>
 #include <QRegularExpression>
@@ -10,13 +11,13 @@
 
 #include <itdb.h>  // already wrapped in G_BEGIN_DECLS / extern "C"
 
-#include <memory>
+#include <algorithm>
 
 namespace mampod {
 namespace {
 
 QString fromUtf8(const gchar* s) {
-    return s ? QString::fromUtf8(s) : QString();
+    return s ? QString::fromUtf8(s).trimmed() : QString();
 }
 
 // itdb_device_get_sysinfo returns a newly allocated string (or nullptr).
@@ -25,7 +26,7 @@ QString sysinfo(const Itdb_Device* device, const char* field) {
     gchar* value = itdb_device_get_sysinfo(device, field);
     QString result = fromUtf8(value);
     g_free(value);
-    return result.trimmed();
+    return result;
 }
 
 // SysInfo stores firmware as e.g. "0x01128000 (1.1.2)". Prefer the
@@ -50,24 +51,63 @@ QString friendlyGeneration(Itdb_IpodGeneration generation) {
     }
 }
 
-struct ItdbDeleter {
-    void operator()(Itdb_iTunesDB* db) const { itdb_free(db); }
-};
+// Newer iPods only accept a database signed with a device-specific checksum.
+// Returns an empty string if mamPod can write this device's database.
+QString writeBlocker(const Itdb_IpodInfo* ipod, const DeviceInfo& info, const QString& mountPoint) {
+    if (!ipod || ipod->ipod_generation == ITDB_IPOD_GENERATION_UNKNOWN) {
+        return QStringLiteral("The iPod model could not be identified, so mamPod cannot safely write to it.");
+    }
+    switch (ipod->ipod_generation) {
+        case ITDB_IPOD_GENERATION_CLASSIC_1:
+        case ITDB_IPOD_GENERATION_CLASSIC_2:
+        case ITDB_IPOD_GENERATION_CLASSIC_3:
+        case ITDB_IPOD_GENERATION_NANO_3:
+        case ITDB_IPOD_GENERATION_NANO_4:
+            if (info.firewireGuid.isEmpty()) {
+                return QStringLiteral("This iPod needs its FireWire ID to sign the database, and it could not be read.");
+            }
+            return {};
+        case ITDB_IPOD_GENERATION_NANO_5:
+            if (!QFileInfo::exists(QDir(mountPoint).filePath(QStringLiteral("iPod_Control/Device/HashInfo")))) {
+                return QStringLiteral("The iPod nano (5th gen) needs a HashInfo file, which is not present.");
+            }
+            return {};
+        case ITDB_IPOD_GENERATION_NANO_6:
+            return QStringLiteral("Writing to the iPod nano (6th gen) is not supported yet.");
+        case ITDB_IPOD_GENERATION_SHUFFLE_1:
+        case ITDB_IPOD_GENERATION_SHUFFLE_2:
+        case ITDB_IPOD_GENERATION_SHUFFLE_3:
+        case ITDB_IPOD_GENERATION_SHUFFLE_4:
+            return QStringLiteral("Writing to the iPod shuffle is not supported yet.");
+        case ITDB_IPOD_GENERATION_TOUCH_1:
+        case ITDB_IPOD_GENERATION_TOUCH_2:
+        case ITDB_IPOD_GENERATION_TOUCH_3:
+        case ITDB_IPOD_GENERATION_TOUCH_4:
+        case ITDB_IPOD_GENERATION_IPHONE_1:
+        case ITDB_IPOD_GENERATION_IPHONE_2:
+        case ITDB_IPOD_GENERATION_IPHONE_3:
+        case ITDB_IPOD_GENERATION_IPHONE_4:
+        case ITDB_IPOD_GENERATION_IPAD_1:
+            return QStringLiteral("iOS devices are not supported.");
+        default:
+            return {};
+    }
+}
 
-DeviceInfo readDeviceInfo(Itdb_iTunesDB* db, const QString& mountPoint,
-                          const QHash<QString, QString>& extended) {
+DeviceInfo readDeviceInfo(Itdb_iTunesDB* db, const QString& mountPoint, const QHash<QString, QString>& extended) {
     DeviceInfo info;
     info.mountPoint = mountPoint;
 
-    if (Itdb_Playlist* mpl = itdb_playlist_mpl(db)) {
-        info.name = fromUtf8(mpl->name);
-    }
+    if (Itdb_Playlist* mpl = itdb_playlist_mpl(db)) info.name = fromUtf8(mpl->name);
 
     const Itdb_Device* device = db->device;
-    if (const Itdb_IpodInfo* ipod = itdb_device_get_ipod_info(device)) {
+    const Itdb_IpodInfo* ipod = itdb_device_get_ipod_info(device);
+    if (ipod) {
         info.model = fromUtf8(itdb_info_get_ipod_model_name_string(ipod->ipod_model));
+        if (info.model == QLatin1String("Invalid")) info.model.clear();
         info.generation = friendlyGeneration(ipod->ipod_generation);
         info.modelNumber = fromUtf8(ipod->model_number);
+        if (info.modelNumber == QLatin1String("Invalid")) info.modelNumber.clear();
         // libgpod drops the leading "M" from Apple model numbers ("B147").
         if (info.modelNumber.size() == 4 && info.modelNumber[0].isLetter()) info.modelNumber.prepend(u'M');
         info.nominalCapacityGb = ipod->capacity;
@@ -79,7 +119,6 @@ DeviceInfo readDeviceInfo(Itdb_iTunesDB* db, const QString& mountPoint,
     info.serial = extended.value(QStringLiteral("SerialNumber"));
     if (info.serial.isEmpty()) info.serial = sysinfo(device, "pszSerialNumber");
     info.firewireGuid = sysinfo(device, "FirewireGuid");
-    if (info.modelNumber == QLatin1String("Invalid")) info.modelNumber.clear();
     info.supportsArtwork = itdb_device_supports_artwork(device);
     info.supportsVideo = itdb_device_supports_video(device);
     info.supportsPodcasts = itdb_device_supports_podcast(device);
@@ -88,7 +127,15 @@ DeviceInfo readDeviceInfo(Itdb_iTunesDB* db, const QString& mountPoint,
     info.totalBytes = storage.bytesTotal();
     info.freeBytes = storage.bytesAvailable();
     info.fileSystem = QString::fromLatin1(storage.fileSystemType());
+    info.isDrive = QDir(storage.rootPath()) == QDir(mountPoint);
+
+    info.writeBlocker = writeBlocker(ipod, info, mountPoint);
+    info.canWrite = info.writeBlocker.isEmpty();
     return info;
+}
+
+QDateTime fromTime(time_t t) {
+    return t > 0 ? QDateTime::fromSecsSinceEpoch(static_cast<qint64>(t)) : QDateTime();
 }
 
 Track readTrack(const Itdb_Track* t) {
@@ -100,20 +147,49 @@ Track readTrack(const Itdb_Track* t) {
     track.albumArtist = fromUtf8(t->albumartist);
     track.genre = fromUtf8(t->genre);
     track.composer = fromUtf8(t->composer);
+    track.comment = fromUtf8(t->comment);
     track.fileType = fromUtf8(t->filetype);
     track.ipodPath = fromUtf8(t->ipod_path);
     track.trackNumber = t->track_nr;
+    track.trackCount = t->tracks;
+    track.discNumber = t->cd_nr;
+    track.discCount = t->cds;
     track.year = t->year;
     track.bitrateKbps = t->bitrate;
     track.sampleRate = t->samplerate;
     track.lengthMs = t->tracklen;
     track.sizeBytes = t->size;
     track.playCount = static_cast<int>(t->playcount);
+    track.recentPlayCount = static_cast<int>(t->recent_playcount);
+    track.skipCount = static_cast<int>(t->skipcount);
     track.rating = static_cast<int>(t->rating / ITDB_RATING_STEP);
-    if (t->time_added > 0) {
-        track.added = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(t->time_added));
-    }
+    track.compilation = t->compilation;
+    track.hasArtwork = t->has_artwork == 0x01;
+    track.mediaType = t->mediatype;
+    track.added = fromTime(t->time_added);
+    track.lastPlayed = fromTime(t->time_played);
     return track;
+}
+
+// Songs whose artist and title match and whose lengths are within 3 seconds.
+QVector<int> findDuplicates(const QVector<Track>& tracks) {
+    QHash<QString, QVector<int>> groups;
+    for (int i = 0; i < tracks.size(); ++i) {
+        const Track& t = tracks[i];
+        if (t.title.isEmpty()) continue;
+        groups[t.artist.toCaseFolded() + u'\x1f' + t.title.toCaseFolded()].append(i);
+    }
+    QVector<int> result;
+    for (const QVector<int>& group : std::as_const(groups)) {
+        if (group.size() < 2) continue;
+        for (int a : group) {
+            const bool dup = std::any_of(group.begin(), group.end(), [&](int b) {
+                return a != b && std::abs(tracks[a].lengthMs - tracks[b].lengthMs) <= 3000;
+            });
+            if (dup) result.append(a);
+        }
+    }
+    return result;
 }
 
 }  // namespace
@@ -122,32 +198,42 @@ bool IpodDatabase::looksLikeIpod(const QString& mountPoint) {
     return QFileInfo::exists(QDir(mountPoint).filePath(QStringLiteral("iPod_Control/iTunes/iTunesDB")));
 }
 
-LoadResult IpodDatabase::load(const QString& mountPoint) {
-    LoadResult result;
-
+Itdb_iTunesDB* IpodDatabase::open(const QString& mountPoint, QHash<QString, QString>* extended, QString* error) {
     // GLib on Windows expects UTF-8 file names.
     const QByteArray mp = QDir::toNativeSeparators(mountPoint).toUtf8();
 
-    GError* error = nullptr;
-    std::unique_ptr<Itdb_iTunesDB, ItdbDeleter> db(itdb_parse(mp.constData(), &error));
+    GError* gerror = nullptr;
+    Itdb_iTunesDB* db = itdb_parse(mp.constData(), &gerror);
     if (!db) {
-        result.error = error ? fromUtf8(error->message) : QStringLiteral("Unknown error reading iTunesDB");
-        if (error) g_error_free(error);
-        return result;
+        if (error) *error = gerror ? fromUtf8(gerror->message) : QStringLiteral("Unknown error reading iTunesDB");
+        if (gerror) g_error_free(gerror);
+        return nullptr;
     }
-    if (error) g_error_free(error);
+    if (gerror) g_error_free(gerror);
 
     // Many iPods have an empty SysInfo and no SysInfoExtended file, which
     // leaves libgpod unable to identify the model. Ask the device directly and
     // hand the result to libgpod in memory; nothing is written to the iPod.
-    QHash<QString, QString> extended;
-    const QByteArray sysInfoXml = SysInfoReader::readFromDevice(mountPoint);
-    if (!sysInfoXml.isEmpty() && itdb_device_set_sysinfo_extended_xml(db->device, sysInfoXml.constData(), nullptr)) {
-        extended = SysInfoReader::topLevelValues(sysInfoXml);
+    const QByteArray xml = SysInfoReader::readFromDevice(mountPoint);
+    if (!xml.isEmpty() && itdb_device_set_sysinfo_extended_xml(db->device, xml.constData(), nullptr)) {
+        if (extended) *extended = SysInfoReader::topLevelValues(xml);
+    } else if (extended) {
+        // A copied folder (or an iPod set up on Linux) may have the file;
+        // libgpod already read it, this only fills in firmware and serial.
+        QFile file(QDir(mountPoint).filePath(QStringLiteral("iPod_Control/Device/SysInfoExtended")));
+        if (file.open(QIODevice::ReadOnly)) *extended = SysInfoReader::topLevelValues(file.readAll());
     }
+    return db;
+}
 
+void IpodDatabase::close(Itdb_iTunesDB* db) {
+    if (db) itdb_free(db);
+}
+
+IpodSnapshot IpodDatabase::buildSnapshot(Itdb_iTunesDB* db, const QString& mountPoint,
+                                         const QHash<QString, QString>& extended) {
     IpodSnapshot snapshot;
-    snapshot.device = readDeviceInfo(db.get(), mountPoint, extended);
+    snapshot.device = readDeviceInfo(db, mountPoint, extended);
 
     QHash<const Itdb_Track*, int> indexOf;
     snapshot.tracks.reserve(static_cast<int>(g_list_length(db->tracks)));
@@ -160,10 +246,16 @@ LoadResult IpodDatabase::load(const QString& mountPoint) {
     for (GList* it = db->playlists; it; it = it->next) {
         auto* pl = static_cast<Itdb_Playlist*>(it->data);
         Playlist playlist;
-        playlist.isMaster = itdb_playlist_is_mpl(pl);
-        playlist.isPodcasts = itdb_playlist_is_podcasts(pl);
-        playlist.isSmart = pl->is_spl;
-        playlist.name = playlist.isMaster ? QStringLiteral("Library") : fromUtf8(pl->name);
+        playlist.id = pl->id;
+        if (itdb_playlist_is_mpl(pl)) {
+            playlist.kind = Playlist::Kind::Master;
+            playlist.name = QStringLiteral("Library");
+        } else {
+            playlist.kind = itdb_playlist_is_podcasts(pl) ? Playlist::Kind::Podcasts
+                            : pl->is_spl                  ? Playlist::Kind::Smart
+                                                          : Playlist::Kind::Normal;
+            playlist.name = fromUtf8(pl->name);
+        }
         for (GList* m = pl->members; m; m = m->next) {
             const auto found = indexOf.constFind(static_cast<const Itdb_Track*>(m->data));
             if (found != indexOf.constEnd()) playlist.trackIndexes.push_back(found.value());
@@ -171,8 +263,15 @@ LoadResult IpodDatabase::load(const QString& mountPoint) {
         snapshot.playlists.push_back(std::move(playlist));
     }
 
-    result.snapshot = std::move(snapshot);
-    return result;
+    if (QVector<int> duplicates = findDuplicates(snapshot.tracks); !duplicates.isEmpty()) {
+        Playlist dup;
+        dup.kind = Playlist::Kind::Duplicates;
+        dup.name = QStringLiteral("Possible Duplicates");
+        dup.trackIndexes = std::move(duplicates);
+        // Directly after the library.
+        snapshot.playlists.insert(snapshot.playlists.isEmpty() ? 0 : 1, std::move(dup));
+    }
+    return snapshot;
 }
 
 }  // namespace mampod

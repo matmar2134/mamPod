@@ -2,7 +2,7 @@
 
 A free and open-source iPod manager for Windows, macOS, and Linux. Use it instead of iTunes.
 
-> **Status: pre-alpha / planning.** Nothing is usable yet. This document describes what mamPod is meant to become.
+> **Status: early development, Windows only.** mamPod can browse, play, edit and add music on an iPod, but it is not yet tested widely. It backs up the iPod's database before every change. Keep your own copy of your music too.
 
 ## What is mamPod?
 
@@ -18,62 +18,91 @@ Apple has abandoned the iPod. Every model is end-of-life and gets no firmware up
 
 mamPod aims to be fast, modern, and built for iPods first.
 
-## Planned features
+## Implemented
+
+### Device
+- Detects iPods automatically when they are plugged in, and supports several at once
+- Shows the iPod's name, model, generation, model number, firmware, serial number, capacity and free space, including real capacity on iPods with upgraded storage
+- Identifies iPods whose `SysInfo` file is empty by reading the device information directly over USB (Windows, read-only, no administrator rights)
+- Signs the database with the device-specific checksum that the iPod classic and nano 3G/4G require (hash58). Verified against a real iPod classic 6G.
+- Safe eject (Windows)
+- Opens a copied `iPod_Control` folder, such as a backup, as if it were an iPod
+
+### Browsing and playback
+- Fast, sortable, searchable song table that handles libraries of 20,000+ songs. Sorting by artist keeps albums together in track order, with natural number ordering.
+- Playlists, smart playlists and the podcasts list in a sidebar
+- Album art for the selected or playing song
+- Plays songs directly from the iPod, with play/pause, previous/next, seeking and volume
+- Lists possible duplicates (same artist and title, similar length)
+
+### Managing music on the iPod
+- **Add songs** by menu or by dragging files and folders onto the window. Tags and embedded cover art are read automatically, and songs already on the iPod are skipped.
+- **Automatic conversion** of formats the iPod cannot play (FLAC, Ogg Vorbis, Opus, WMA, APE, WavPack, ...) to Apple Lossless or AAC, and of hi-res files (above 48 kHz) to iPod-compatible files
+- **Edit song info** for one song or many at once: title, artist, album artist, album, genre, composer, comment, year, track/disc numbers, rating, compilation flag and artwork. With several songs selected, only the fields you change are applied.
+- **Delete songs** from the iPod, including their files and playlist entries
+- **Playlists**: create (empty or from a selection), rename, delete, add songs (by menu or drag and drop) and remove songs
+- **Automatic database backup before every change.** Backups are incremental (unchanged files are hard-linked), and any backup can be restored from **Device → Backups**.
+- Stopping a long add operation partway keeps everything added so far
+
+### Getting music and data off the iPod
+- Copy selected songs, or the whole iPod, to a folder on the computer, organized as `Artist/Album/01 Title.ext`
+- Export playlists as `.m3u8` files, with their songs
+- Export plays recorded on the iPod as a `.scrobbler.log` file for Last.fm or ListenBrainz. mamPod offers to do this before a change would merge those plays into the total play counts.
+
+### Interface
+- Light, dark or system theme, with a choice of accent color
+- Preferences for the conversion format (Apple Lossless or AAC), AAC quality and duplicate skipping
+
+## Planned
 
 ### Library and sync
+- A library on the computer, with automatic or manual sync to the iPod
 - Import an existing iTunes library (`iTunes Library.xml`), including playlists, smart playlist rules, ratings, and play counts
 - Import playlists (M3U/M3U8/PLS) and fuzzy-match their entries against your library
-- Add, remove, and manage content on the iPod, with automatic sync or manual management
 - Sync preview: see exactly what will be added and removed, and how much space it needs, before anything is written
-- Resumable syncs, so an interrupted sync or pulled cable doesn't corrupt the iPod
-- Smart playlists
-- Duplicate detection
+- Resumable syncs
+- Creating and editing smart playlists
 
 ### Device data written back to your library
 - Play counts, ratings, skips, and last-played dates go from the iPod back to your library
-- Last.fm / ListenBrainz scrobbling of plays logged on the iPod
-- Import On-The-Go playlists created on the device
+- Direct Last.fm / ListenBrainz scrobbling (today: `.scrobbler.log` export)
+- Show On-The-Go playlists created on the device
 
 ### Device management
-- View and edit details of connected iPods (name, capacity, model, firmware, serial)
-- Back up the iPod database automatically before every write
 - Rebuild the database from the files already on the iPod to recover from corruption or "No Music"
-- Safe eject
 - Detect and explain FAT32 (Windows) vs. HFS+ (Mac) formatting
-- Support for high-capacity modded iPods (iFlash, SD, and SSD conversions) with very large libraries
+- Rename the iPod
+- Writing to the iPod nano 5G/6G/7G and iPod shuffle (read-only for now)
 
 ### Metadata and artwork
-- Batch editing for songs, albums, and artists
-- Full control over album art, written to the iPod's artwork database in each model's native sizes
 - Look up missing metadata and artwork (MusicBrainz, AcoustID fingerprinting, Cover Art Archive, Discogs)
+- Edit songs right in the table
 
 ### Formats and conversion
-- Convert formats the iPod can't play (FLAC, OGG/Vorbis, Opus, WMA, etc.) automatically during sync
-- Choose the output format: ALAC (lossless) or AAC at a chosen bitrate
-- Cache converted files, so files aren't re-encoded on every sync
+- Cache converted files, so files aren't re-encoded every time they are added
 - Convert ReplayGain to Sound Check, and keep gapless playback data
 - Convert video to formats compatible with iPods that can play video
+- A smaller FFmpeg built only with the codecs mamPod needs
 
 ### Media types
-- Music, audiobooks, podcasts, and video
-- Bookmarks and chapters for audiobooks
+- Audiobooks, podcasts, and video, with bookmarks and chapters for audiobooks
 - Podcast subscriptions via RSS, with automatic download and sync
 
-### Playback and files
-- Play from your source library or straight from the iPod's storage
+### Files and platforms
+- macOS and Linux
 - Handle paths correctly on every OS: Windows and Unix-style paths, case-sensitive file systems, and libraries on network or shared drives (SMB/NFS)
-
-### Interface
-- Fast startup and responsive browsing with large libraries
-- Themes
+- An installer for Windows
 
 ## Device support
 
 | Device | Status |
 | --- | --- |
-| iPod classic 6th gen (80 GB, MB147LL, firmware 1.1.2) | Primary test device |
-| Other iPod classic / iPod video models | Planned |
-| iPod nano, mini, shuffle | Planned; support will vary by model |
+| iPod classic 6th gen (MB147LL, firmware 1.1.2, upgraded to 128 GB) | Primary test device: read, play and checksum verified |
+| iPod video 5th/5.5th gen | Tested with generated test databases |
+| Other iPod classic models, iPod nano 3rd/4th gen | Should work (same checksum as the 6th gen); untested |
+| Older iPods (1st–4th gen, mini, photo, nano 1st/2nd gen) | Should work (no checksum); untested |
+| iPod nano 5th gen | Read-only unless the iPod has a `HashInfo` file |
+| iPod nano 6th/7th gen, iPod shuffle | Read-only |
 | iPod touch, iPhone, iPad | Not planned |
 
 Starting with the iPod classic 6th gen and the iPod nano 3rd gen, Apple signs the iPod's database with a checksum tied to the device. If the checksum is wrong, the iPod shows "No Music." mamPod builds on the open-source community's reverse-engineering work (notably [libgpod](https://sourceforge.net/projects/gtkpod/)) to support these models.
@@ -83,7 +112,10 @@ Starting with the iPod classic 6th gen and the iPod nano 3rd gen, Apple signs th
 mamPod is written in **C++20** with **Qt 6 (Widgets)** and built with CMake. The core dependencies are:
 
 - **[libgpod](https://github.com/strawberrymusicplayer/strawberry-libgpod)** (Strawberry's maintained fork) for reading and writing the iPod's database (iTunesDB), artwork database (ArtworkDB), and the device checksums (hash58/hash72)
-- **[FFmpeg](https://ffmpeg.org/)**, bundled with mamPod, for audio and video conversion, built as GPL v3 (`--enable-gpl --enable-version3`) with x264 for H.264 video. It is never built with `--enable-nonfree`.
+- **[FFmpeg](https://ffmpeg.org/)**, bundled with mamPod, for audio conversion and (through Qt Multimedia) playback, built as GPL v3 (`--enable-gpl --enable-version3`). It is never built with `--enable-nonfree`.
+- **[TagLib](https://taglib.org/)** for reading song tags and embedded artwork
+
+The UI never touches libgpod directly. A `DeviceSession` object on its own thread owns the open database. The UI receives immutable snapshots of it and sends batches of changes (`ChangeSet`), which are applied in a single backed-up database write.
 
 See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for every bundled component and its license.
 
@@ -100,15 +132,14 @@ mamPod isn't the only effort in this space, and it benefits from the work of oth
 
 ### Windows
 
-The first development build is read-only. It detects a connected iPod, reads its database, and shows the device details, playlists and songs. **It never writes to the iPod.**
-
 1. Install [MSYS2](https://www.msys2.org/) (to `C:\msys64`), open the **MSYS2 UCRT64** shell, and install the toolchain and libraries:
 
    ```sh
    pacman -S --needed git \
      mingw-w64-ucrt-x86_64-{toolchain,cmake,ninja,pkgconf} \
-     mingw-w64-ucrt-x86_64-{qt6-base,qt6-tools} \
-     mingw-w64-ucrt-x86_64-{glib2,gdk-pixbuf2,libplist,libxml2,sqlite3,zlib}
+     mingw-w64-ucrt-x86_64-{qt6-base,qt6-tools,qt6-multimedia} \
+     mingw-w64-ucrt-x86_64-{glib2,gdk-pixbuf2,libplist,libxml2,sqlite3,zlib} \
+     mingw-w64-ucrt-x86_64-{taglib,ffmpeg}
    ```
 
 2. Clone with the libgpod submodule and build:
@@ -119,9 +150,24 @@ The first development build is read-only. It detects a connected iPod, reads its
    ./scripts/deploy-windows.sh
    ```
 
-   This creates a self-contained `dist/mamPod` folder. Run `dist/mamPod/mamPod.exe`.
+   This creates a self-contained `dist/mamPod` folder (including `ffmpeg.exe` and all license texts). Run `dist/mamPod/mamPod.exe`.
 
-The changes mamPod needs in libgpod are in [`patches/`](patches). CMake applies them automatically at configure time.
+The changes mamPod needs in libgpod are numbered patch files in [`patches/libgpod/`](patches/libgpod), and CMake applies them in order at configure time:
+
+| Patch | What it fixes |
+| --- | --- |
+| `0001-windows-portability` | Builds with MinGW/UCRT (`GStatBuf`, timezone macros, `G_OS_WIN32`) |
+| `0002-sysinfo-extended-xml` | Adds `itdb_device_set_sysinfo_extended_xml()` so device information read over USB can be used without writing a file |
+| `0003-artwork-overflow-checks` | `(gint)G_MAXUINT` is `-1`, which made every album-art size check fail (on all platforms) |
+| `0004-windows-binary-io` | Opens artwork, preferences and database files in binary mode on Windows |
+| `0005-artwork-append-offset` | Fixes artwork offsets in append mode, which on Windows deleted or mixed up album art on later writes |
+| `0006-parse-with-sysinfo-extended` | Adds `itdb_parse_with_sysinfo_extended()`. Device information must be known *before* the artwork database is parsed; supplying it afterwards left existing album art unrecognized, and the next write deleted it |
+
+| `0007-windows-play-counts-rename` | On Windows, renaming `Play Counts` to `Play Counts.bak` failed when an old `.bak` existed, leaving already-merged plays to be counted again |
+
+As a safety net, mamPod refuses to write to an iPod if songs are marked as having artwork but none of it can be read.
+
+These are candidates to send upstream to the Strawberry libgpod fork.
 
 Many iPods have an empty `SysInfo` file and no `SysInfoExtended` file, which leaves libgpod unable to identify the model. On Windows, mamPod reads the same information directly from the device with read-only SCSI INQUIRY commands (no administrator rights needed) and passes it to libgpod in memory. To see what your iPod reports:
 
@@ -142,6 +188,17 @@ PATH="build/third_party/libgpod:$PATH" ./build/make_test_ipod.exe /c/temp/fake-i
 
 You can also open any folder containing an `iPod_Control` directory (such as a backup of your iPod) with **File → Open iPod Folder…**.
 
+Developer tools (built with `cmake --build build --target <name>`):
+
+| Tool | Purpose |
+| --- | --- |
+| `mampod_cli` | Runs the same device code as the app from the command line (`info`, `list`, `add`, `edit`, `delete`, `playlist-create`, `backup`, `artwork`, ...), for testing writes on fake iPods or copies |
+| `verify_hash` | Checks that mamPod reproduces the checksum of an existing iTunesDB for a connected iPod (read-only) |
+| `sysinfo_dump` | Prints, and optionally saves, the device information an iPod reports |
+| `make_test_ipod` | Creates a fake iPod with a generated library |
+
+Set `MAMPOD_DATA_DIR` to keep test backups out of your user profile.
+
 ### macOS and Linux
 
 Not supported yet.
@@ -154,7 +211,7 @@ Contribution guidelines will be added once the project has a codebase. Issues an
 
 mamPod is free software, licensed under the **GNU General Public License v3.0 or later**. See [LICENSE](LICENSE).
 
-mamPod bundles third-party components under their own licenses, all compatible with the GPL v3: Qt 6 (used under GPL v3), FFmpeg (GPL v3 build), x264 (GPL v2+), libgpod, GLib, gdk-pixbuf and libplist (LGPL v2.1+), libxml2 (MIT), zlib, and SQLite (public domain). Their license texts are in [`licenses/`](licenses), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) explains how source code for each one is provided with every release.
+mamPod bundles third-party components under their own licenses, all compatible with the GPL v3: Qt 6 (used under GPL v3), FFmpeg (GPL v3 build), x264 (GPL v2+), TagLib, libgpod, GLib, gdk-pixbuf and libplist (LGPL v2.1+), libxml2 (MIT), zlib, and SQLite (public domain). Their license texts are in [`licenses/`](licenses), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) explains how source code for each one is provided with every release.
 
 Copyright (C) 2026 Matt Marana
 

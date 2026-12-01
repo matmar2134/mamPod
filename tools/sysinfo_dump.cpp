@@ -9,6 +9,7 @@
 
 #include <QCoreApplication>
 #include <QDir>
+#include <QFile>
 #include <QTextStream>
 
 int main(int argc, char** argv) {
@@ -27,6 +28,12 @@ int main(int argc, char** argv) {
         return 1;
     }
     out << "Read " << xml.size() << " bytes of SysInfoExtended\n";
+    // Optional: save the XML (e.g. into a copied iPod_Control/Device folder).
+    if (argc > 2) {
+        QFile file(QString::fromLocal8Bit(argv[2]));
+        if (file.open(QIODevice::WriteOnly)) file.write(xml);
+        out << "Saved to " << file.fileName() << "\n";
+    }
     const auto values = mampod::SysInfoReader::topLevelValues(xml);
     for (const char* key : {"SerialNumber", "FireWireGUID", "VisibleBuildID", "FamilyID", "UpdaterFamilyID"}) {
         out << "  " << key << ": " << values.value(QString::fromLatin1(key)) << "\n";

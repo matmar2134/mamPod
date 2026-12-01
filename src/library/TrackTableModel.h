@@ -32,17 +32,28 @@ public:
     static constexpr int SortRole = Qt::UserRole + 1;
     // Concatenated searchable text for the filter box.
     static constexpr int SearchRole = Qt::UserRole + 2;
+    // The track's id (quint64).
+    static constexpr int TrackIdRole = Qt::UserRole + 3;
+
+    // MIME type used when dragging songs onto a playlist.
+    static constexpr auto kTrackIdsMime = "application/x-mampod-track-ids";
 
     explicit TrackTableModel(QObject* parent = nullptr);
 
     void setSnapshot(std::shared_ptr<const IpodSnapshot> snapshot);
     void showPlaylist(int playlistIndex);  // -1 = all tracks
     void clear();
+    const Track* trackAt(int row) const;
 
     int rowCount(const QModelIndex& parent = {}) const override;
     int columnCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
+    Qt::ItemFlags flags(const QModelIndex& index) const override;
+    QStringList mimeTypes() const override;
+    QMimeData* mimeData(const QModelIndexList& indexes) const override;
+
+    static QList<quint64> decodeTrackIds(const QMimeData* mime);
 
     static QString formatLength(qint64 ms);
     static QString formatSize(qint64 bytes);

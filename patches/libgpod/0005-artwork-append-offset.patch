@@ -1,0 +1,14 @@
+diff --git a/src/ithumb-writer.c b/src/ithumb-writer.c
+index c2bfd67..a38da44 100644
+--- a/src/ithumb-writer.c
++++ b/src/ithumb-writer.c
+@@ -1066,6 +1066,9 @@ ithumb_writer_update (iThumbWriter *writer)
+ 	    writer->filename = NULL;
+ 	    return FALSE;
+ 	}
++	/* In append mode the position is only defined after the first write
++	   (it reads 0 on Windows), so move to the end explicitly. */
++	fseek (writer->f, 0, SEEK_END);
+ 	writer->cur_offset = ftell (writer->f);
+     }
+ 

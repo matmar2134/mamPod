@@ -59,11 +59,15 @@ void DeviceInfoPanel::setDevice(const DeviceInfo& info, int trackCount) {
     QStringList details;
     // Storage well beyond the factory capacity means an SD/flash/HDD upgrade.
     const double actualGb = double(info.totalBytes) / 1e9;
-    if (info.nominalCapacityGb > 0 && actualGb > info.nominalCapacityGb * 1.15) {
+    if (info.isDrive && info.nominalCapacityGb > 0 && actualGb > info.nominalCapacityGb * 1.15) {
         details << tr("Upgraded storage: %1").arg(locale.formattedDataSize(info.totalBytes, 1));
     }
-    details << tr("Drive: %1 (%2)").arg(QDir::toNativeSeparators(info.mountPoint),
-                                         info.fileSystem.isEmpty() ? tr("unknown") : info.fileSystem);
+    if (info.isDrive) {
+        details << tr("Drive: %1 (%2)").arg(QDir::toNativeSeparators(info.mountPoint),
+                                             info.fileSystem.isEmpty() ? tr("unknown") : info.fileSystem);
+    } else {
+        details << tr("Copied folder: %1").arg(QDir::toNativeSeparators(info.mountPoint));
+    }
     if (!info.modelNumber.isEmpty()) {
         details << (info.model.isEmpty() || info.model == QLatin1String("Invalid")
                         ? tr("Model number: %1").arg(info.modelNumber)
@@ -74,7 +78,7 @@ void DeviceInfoPanel::setDevice(const DeviceInfo& info, int trackCount) {
     details << tr("Songs: %1").arg(locale.toString(trackCount));
     m_details->setText(details.join(u'\n'));
 
-    if (info.totalBytes > 0) {
+    if (info.isDrive && info.totalBytes > 0) {
         const qint64 used = info.totalBytes - info.freeBytes;
         m_usage->setValue(static_cast<int>(1000.0 * double(used) / double(info.totalBytes)));
         m_usageText->setText(tr("%1 free of %2")

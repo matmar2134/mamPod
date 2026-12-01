@@ -1,0 +1,81 @@
+diff --git a/src/itdb_artwork.c b/src/itdb_artwork.c
+index 66e9a15..5c16d15 100644
+--- a/src/itdb_artwork.c
++++ b/src/itdb_artwork.c
+@@ -652,7 +652,7 @@ get_pixel_data (Itdb_Device *device, Itdb_Thumb_Ipod_Item *thumb)
+ 	    goto error;
+ 	}
+ 
+-	f = fopen (filename, "r");
++	f = fopen (filename, "rb");
+ 	if (f == NULL) {
+ 		g_print ("Failed to open %s: %s\n",
+ 			 filename, strerror (errno));
+diff --git a/src/itdb_device.c b/src/itdb_device.c
+index a64ed69..a6dc874 100644
+--- a/src/itdb_device.c
++++ b/src/itdb_device.c
+@@ -37,6 +37,9 @@
+ #include "itdb_private.h"
+ #include <ctype.h>
+ #include <fcntl.h>
++#ifndef O_BINARY
++#define O_BINARY 0
++#endif
+ #include <stdio.h>
+ #include <string.h>
+ #include <sys/stat.h>
+@@ -1146,7 +1149,7 @@ gboolean itdb_device_write_sysinfo (Itdb_Device *device, GError **error)
+     if (devicedir)
+     {
+ 	gchar *sysfile = g_build_filename (devicedir, "SysInfo", NULL);
+-	FILE *sysinfo = fopen (sysfile, "w");
++	FILE *sysinfo = fopen (sysfile, "wb");
+ 	if (sysinfo)
+ 	{
+ 	    if (device->sysinfo)
+@@ -1576,7 +1579,7 @@ static guint endianess_check_path (const gchar *path, const gchar *hdr)
+ 
+     if (path)
+     {
+-	int fd = open (path, O_RDONLY);
++	int fd = open (path, O_RDONLY | O_BINARY);
+ 	if (fd != -1)
+ 	{
+ 	    gchar buf[4];
+diff --git a/src/itdb_tzinfo.c b/src/itdb_tzinfo.c
+index 1b39a9d..1aae092 100644
+--- a/src/itdb_tzinfo.c
++++ b/src/itdb_tzinfo.c
+@@ -98,7 +98,7 @@ static gboolean itdb_device_read_raw_timezone (const char *prefs_path,
+         return FALSE;
+     }
+ 
+-    f = fopen (prefs_path, "r");
++    f = fopen (prefs_path, "rb");
+     if (f == NULL) {
+         return FALSE;
+     }
+diff --git a/src/ithumb-writer.c b/src/ithumb-writer.c
+index 37e91f6..c2bfd67 100644
+--- a/src/ithumb-writer.c
++++ b/src/ithumb-writer.c
+@@ -45,6 +45,9 @@
+ #include <sys/stat.h>
+ #include <math.h>
+ #include <fcntl.h>
++#ifndef O_BINARY
++#define O_BINARY 0
++#endif
+ 
+ #include <glib/gstdio.h>
+ 
+@@ -1263,7 +1266,7 @@ static gboolean ithumb_rearrange_thumbnail_file (gpointer _key,
+ 	goto out;
+     }
+ 
+-    fd = open (filename, O_RDWR, 0);
++    fd = open (filename, O_RDWR | O_BINARY, 0);
+     if (fd == -1)
+     {
+ 	*result = FALSE;

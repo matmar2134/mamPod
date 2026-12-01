@@ -1,0 +1,101 @@
+diff --git a/src/itdb_artwork.c b/src/itdb_artwork.c
+index 12c15d9..66e9a15 100644
+--- a/src/itdb_artwork.c
++++ b/src/itdb_artwork.c
+@@ -433,7 +433,7 @@ unpack_rec_RGB_555 (guint16 *pixels, guint bytes_len, guint byte_order,
+ 	guint16 *pixels_arranged;
+ 
+ 	g_return_val_if_fail (bytes_len < 2*(G_MAXUINT/3), NULL);
+-	g_return_val_if_fail (2*width*height < (gint)G_MAXUINT, NULL);
++	g_return_val_if_fail (2*width*height < G_MAXINT, NULL);
+ 	g_return_val_if_fail (width==height, NULL);
+ 
+ 	if (2*width*height > (gint)bytes_len)
+@@ -535,7 +535,7 @@ unpack_I420 (guchar *yuvdata, gint bytes_len, guint byte_order,
+ 	gint ustart = yuvdim;
+ 	gint vstart = yuvdim + yuvdim / 4;
+ 
+-	g_return_val_if_fail (bytes_len < (gint)2*((gint)G_MAXUINT/3), NULL);
++	g_return_val_if_fail (bytes_len < (gint)2*(G_MAXINT/3), NULL);
+ 	g_return_val_if_fail (width * height * 2 == bytes_len, NULL);
+ 
+ 	rgbdata = g_malloc(imgsize);
+@@ -575,7 +575,7 @@ unpack_UYVY (guchar *yuvdata, gint bytes_len, guint byte_order,
+     gint u0, y0, v0, y1, u1, y2, v1, y3;
+     gint h = 0;
+ 
+-    g_return_val_if_fail (bytes_len < 2*((gint)G_MAXUINT/3), NULL);
++    g_return_val_if_fail (bytes_len < 2*(G_MAXINT/3), NULL);
+ /*     printf ("w=%d h=%d s=%d\n", width, height, bytes_len); */
+     g_return_val_if_fail (width * height * 2 == bytes_len, NULL);
+ 
+diff --git a/src/ithumb-writer.c b/src/ithumb-writer.c
+index eeacb34..37e91f6 100644
+--- a/src/ithumb-writer.c
++++ b/src/ithumb-writer.c
+@@ -132,8 +132,8 @@ pack_RGB_565 (GdkPixbuf *pixbuf, const Itdb_ArtworkFormat *img_info,
+ 
+ 	/* Make sure thumb size calculation won't overflow */
+ 	g_return_val_if_fail (dest_width != 0, NULL);
+-	g_return_val_if_fail (dest_width < (gint)G_MAXUINT/2, NULL);
+-	g_return_val_if_fail (img_info->height < (gint)G_MAXUINT/(2*dest_width), NULL);
++	g_return_val_if_fail (dest_width < G_MAXINT/2, NULL);
++	g_return_val_if_fail (img_info->height < G_MAXINT/(2*dest_width), NULL);
+ 	*thumb_size = dest_width * img_info->height * 2;
+ 	result = g_malloc0 (*thumb_size);
+ 
+@@ -238,8 +238,8 @@ pack_RGB_555 (GdkPixbuf *pixbuf, const Itdb_ArtworkFormat *img_info,
+ 
+ 	/* Make sure thumb size calculation won't overflow */
+ 	g_return_val_if_fail (dest_width != 0, NULL);
+-	g_return_val_if_fail (dest_width < (gint)G_MAXUINT/2, NULL);
+-	g_return_val_if_fail (img_info->height < (gint)G_MAXUINT/(2*dest_width), NULL);
++	g_return_val_if_fail (dest_width < G_MAXINT/2, NULL);
++	g_return_val_if_fail (img_info->height < G_MAXINT/(2*dest_width), NULL);
+ 	*thumb_size = dest_width * img_info->height * 2;
+ 	result = g_malloc0 (*thumb_size);
+ 
+@@ -342,8 +342,8 @@ pack_RGB_888 (GdkPixbuf *pixbuf, const Itdb_ArtworkFormat *img_info,
+ 
+ 	/* Make sure thumb size calculation won't overflow */
+ 	g_return_val_if_fail (img_info->width != 0, NULL);
+-	g_return_val_if_fail (img_info->width < (gint)G_MAXUINT/4, NULL);
+-	g_return_val_if_fail (img_info->height < (gint)G_MAXUINT/(4*img_info->width), NULL);
++	g_return_val_if_fail (img_info->width < G_MAXINT/4, NULL);
++	g_return_val_if_fail (img_info->height < G_MAXINT/(4*img_info->width), NULL);
+ 	*thumb_size = img_info->width * img_info->height * 4;
+ 	result = g_malloc0 (*thumb_size);
+ 
+@@ -403,8 +403,8 @@ static guint16 *derange_pixels (guint16 *pixels_s, guint16 *pixels_d,
+     if (pixels_s == NULL)
+     {
+ 	g_return_val_if_fail (width != 0, NULL);
+-	g_return_val_if_fail (width < (gint)G_MAXUINT/(gint)sizeof (guint16), NULL);
+-	g_return_val_if_fail (height < (gint)G_MAXUINT/((gint)sizeof (guint16)*width), NULL);
++	g_return_val_if_fail (width < G_MAXINT/(gint)sizeof (guint16), NULL);
++	g_return_val_if_fail (height < G_MAXINT/((gint)sizeof (guint16)*width), NULL);
+ 
+ 	pixels_s = g_malloc0 (sizeof (guint16)*width*height);
+ 
+@@ -499,8 +499,8 @@ pack_I420 (GdkPixbuf *orig_pixbuf, const Itdb_ArtworkFormat *img_info,
+ 
+     /* Make sure yuvsize calculation won't overflow */
+     g_return_val_if_fail (height != 0, NULL);
+-    g_return_val_if_fail (height < (gint)G_MAXUINT/2, NULL);
+-    g_return_val_if_fail (width < (gint)G_MAXUINT/(2*height), NULL);
++    g_return_val_if_fail (height < G_MAXINT/2, NULL);
++    g_return_val_if_fail (width < G_MAXINT/(2*height), NULL);
+ 
+     halfyuv = width*height;
+ 
+@@ -588,8 +588,8 @@ pack_UYVY (GdkPixbuf *orig_pixbuf, const Itdb_ArtworkFormat *img_info,
+ 
+     /* Make sure yuvsize calculation won't overflow */
+     g_return_val_if_fail (height != 0, NULL);
+-    g_return_val_if_fail (height < (gint)G_MAXUINT/2, NULL);
+-    g_return_val_if_fail (width < (gint)G_MAXUINT/(2*height), NULL);
++    g_return_val_if_fail (height < G_MAXINT/2, NULL);
++    g_return_val_if_fail (width < G_MAXINT/(2*height), NULL);
+ 
+     yuvsize = width*2*height;
+ 

@@ -21,7 +21,8 @@ if(NOT EXISTS ${LIBGPOD_DIR}/CMakeLists.txt)
   message(FATAL_ERROR "libgpod submodule missing. Run: git submodule update --init")
 endif()
 find_package(Git REQUIRED)
-file(GLOB LIBGPOD_PATCHES ${CMAKE_SOURCE_DIR}/patches/libgpod-*.patch)
+file(GLOB LIBGPOD_PATCHES ${CMAKE_SOURCE_DIR}/patches/libgpod/*.patch)
+list(SORT LIBGPOD_PATCHES)
 foreach(patch IN LISTS LIBGPOD_PATCHES)
   execute_process(
     COMMAND ${GIT_EXECUTABLE} apply --reverse --check --ignore-whitespace ${patch}
@@ -61,43 +62,83 @@ target_include_directories(mampod_gpod INTERFACE
 )
 target_link_libraries(mampod_gpod INTERFACE gpod PkgConfig::GLIB)
 
-# --- Qt ----------------------------------------------------------------------
-find_package(Qt6 6.5 REQUIRED COMPONENTS Core Gui Widgets Concurrent)
+pkg_check_modules(GDK_PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
+pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib>=2.0)
 
-# --- mamPod ------------------------------------------------------------------
-qt_add_executable(mampod WIN32
-  src/main.cpp
-  src/app/MainWindow.cpp
-  src/app/MainWindow.h
-  src/app/DeviceInfoPanel.cpp
-  src/app/DeviceInfoPanel.h
+# --- Qt ----------------------------------------------------------------------
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Concurrent Multimedia)
+
+set(MAMPOD_PLATFORM_SOURCES
+  $<IF:$<PLATFORM_ID:Windows>,src/device/SysInfoReader_win.cpp,src/device/SysInfoReader_stub.cpp>
+  $<IF:$<PLATFORM_ID:Windows>,src/device/Ejector_win.cpp,src/device/Ejector_stub.cpp>
+)
+
+# --- Core: device access, library data, media (no UI) -------------------------
+add_library(mampod_core STATIC
+  src/device/BackupManager.cpp
+  src/device/BackupManager.h
+  src/device/ChangeSet.h
+  src/device/DeviceSession.cpp
+  src/device/DeviceSession.h
   src/device/DeviceWatcher.cpp
   src/device/DeviceWatcher.h
+  src/device/Ejector.h
   src/device/IpodDatabase.cpp
   src/device/IpodDatabase.h
   src/device/SysInfoReader.cpp
   src/device/SysInfoReader.h
-  $<IF:$<PLATFORM_ID:Windows>,src/device/SysInfoReader_win.cpp,src/device/SysInfoReader_stub.cpp>
+  src/library/Exporter.cpp
+  src/library/Exporter.h
+  src/library/Track.cpp
   src/library/Track.h
-  src/library/TrackTableModel.cpp
-  src/library/TrackTableModel.h
-  src/library/TrackFilterProxy.cpp
-  src/library/TrackFilterProxy.h
+  src/media/TagReader.cpp
+  src/media/TagReader.h
+  src/media/Transcoder.cpp
+  src/media/Transcoder.h
+  ${MAMPOD_PLATFORM_SOURCES}
 )
-
-set_target_properties(mampod PROPERTIES OUTPUT_NAME "mamPod" AUTOMOC ON)
-target_include_directories(mampod PRIVATE src)
-target_compile_definitions(mampod PRIVATE
+set_target_properties(mampod_core PROPERTIES AUTOMOC ON)
+target_include_directories(mampod_core PUBLIC src)
+target_compile_definitions(mampod_core PUBLIC
   MAMPOD_VERSION="${PROJECT_VERSION}"
   QT_NO_KEYWORDS  # GLib headers use "signals" as an identifier
 )
+target_link_libraries(mampod_core PUBLIC Qt6::Core Qt6::Gui mampod_gpod PkgConfig::GDK_PIXBUF PkgConfig::TAGLIB)
+if(WIN32)
+  target_link_libraries(mampod_core PUBLIC setupapi cfgmgr32)
+endif()
+
+# --- mamPod application ---------------------------------------------------------
+qt_add_executable(mampod WIN32
+  src/main.cpp
+  src/app/BackupsDialog.cpp
+  src/app/BackupsDialog.h
+  src/app/DeviceInfoPanel.cpp
+  src/app/DeviceInfoPanel.h
+  src/app/MainWindow.cpp
+  src/app/MainWindow.h
+  src/app/NowPlayingBar.cpp
+  src/app/NowPlayingBar.h
+  src/app/PlaylistSidebar.cpp
+  src/app/PlaylistSidebar.h
+  src/app/Preferences.cpp
+  src/app/Preferences.h
+  src/app/TrackEditDialog.cpp
+  src/app/TrackEditDialog.h
+  src/library/TrackFilterProxy.cpp
+  src/library/TrackFilterProxy.h
+  src/library/TrackTableModel.cpp
+  src/library/TrackTableModel.h
+)
+
+set_target_properties(mampod PROPERTIES OUTPUT_NAME "mamPod" AUTOMOC ON)
 target_link_libraries(mampod PRIVATE
-  Qt6::Core Qt6::Gui Qt6::Widgets Qt6::Concurrent
-  mampod_gpod
+  mampod_core Qt6::Widgets Qt6::Concurrent Qt6::Multimedia
 )
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(mampod PRIVATE -Wall -Wextra)
+  target_compile_options(mampod_core PRIVATE -Wall -Wextra)
 endif()
 
 # Developer tool: creates a fake iPod folder for testing without hardware.
@@ -105,12 +146,21 @@ add_executable(make_test_ipod EXCLUDE_FROM_ALL tools/make_test_ipod.cpp)
 target_link_libraries(make_test_ipod PRIVATE mampod_gpod)
 
 # Developer tool: prints the device information read from a connected iPod.
-add_executable(sysinfo_dump EXCLUDE_FROM_ALL
-  tools/sysinfo_dump.cpp
-  src/device/SysInfoReader.cpp
-  $<IF:$<PLATFORM_ID:Windows>,src/device/SysInfoReader_win.cpp,src/device/SysInfoReader_stub.cpp>
-)
-target_include_directories(sysinfo_dump PRIVATE src)
-target_link_libraries(sysinfo_dump PRIVATE Qt6::Core mampod_gpod)
+add_executable(sysinfo_dump EXCLUDE_FROM_ALL tools/sysinfo_dump.cpp)
+target_link_libraries(sysinfo_dump PRIVATE mampod_core)
+
+# Developer tool: checks that libgpod reproduces the hash58 checksum of an
+# existing iTunesDB for a connected iPod (read-only).
+add_executable(verify_hash EXCLUDE_FROM_ALL tools/verify_hash.cpp)
+target_link_libraries(verify_hash PRIVATE mampod_core)
+
+# Developer tool: checks that playback works through Qt Multimedia.
+add_executable(play_test EXCLUDE_FROM_ALL tools/play_test.cpp)
+target_link_libraries(play_test PRIVATE Qt6::Widgets Qt6::Multimedia)
+
+# Developer tool: runs DeviceSession operations from the command line, for
+# testing writes against fake iPods and copies of real databases.
+add_executable(mampod_cli EXCLUDE_FROM_ALL tools/mampod_cli.cpp)
+target_link_libraries(mampod_cli PRIVATE mampod_core)
 
 install(TARGETS mampod gpod RUNTIME DESTINATION .)

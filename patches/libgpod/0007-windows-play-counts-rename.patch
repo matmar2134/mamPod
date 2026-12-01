@@ -1,0 +1,14 @@
+diff --git a/src/itdb_itunesdb.c b/src/itdb_itunesdb.c
+index df18147..9734f6b 100644
+--- a/src/itdb_itunesdb.c
++++ b/src/itdb_itunesdb.c
+@@ -7078,6 +7078,9 @@ gboolean itdb_rename_files (const gchar *mp, GError **error)
+     /* rename "Play Counts" to "Play Counts.bak" */
+     if (plcname_o)
+     {
++	/* POSIX rename() replaces an existing target; on Windows it fails,
++	 * so remove a "Play Counts.bak" left over from an earlier write. */
++	g_remove (plcname_n);
+ 	if (rename (plcname_o, plcname_n) == -1)
+ 	{   /* an error occurred */
+ 	    g_set_error (error,

@@ -19,6 +19,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QCloseEvent>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QUrl>
@@ -197,6 +198,7 @@ void MainWindow::buildActions() {
         QMetaObject::invokeMethod(m_session, [s = m_session] { s->createBackup(tr("Manual backup")); });
     });
     m_backupsAction = make(tr("Back&ups…"), &MainWindow::showBackups);
+    m_rebuildAction = make(tr("Re&build Database…"), &MainWindow::rebuildDatabase);
     m_ejectAction = make(tr("&Eject"), &MainWindow::ejectDevice, QKeySequence(tr("Ctrl+E")));
     m_ejectAction->setIcon(style()->standardIcon(QStyle::SP_DialogCloseButton));
     m_preferencesAction = make(tr("&Preferences…"), &MainWindow::showPreferences, QKeySequence::Preferences);
@@ -235,6 +237,7 @@ void MainWindow::buildMenus() {
     device->addAction(m_reloadAction);
     device->addAction(m_backupAction);
     device->addAction(m_backupsAction);
+    device->addAction(m_rebuildAction);
     device->addSeparator();
     device->addAction(m_ejectAction);
 
@@ -412,14 +415,20 @@ void MainWindow::buildUi() {
 void MainWindow::connectSession() {
     connect(m_session, &DeviceSession::opened, this, [this](const SnapshotPtr& snapshot) {
         m_loadingMountPoint.clear();
+        m_unreadableMountPoint.clear();
         showSnapshot(snapshot);
     });
     connect(m_session, &DeviceSession::openFailed, this, [this](const QString& mountPoint, const QString& error) {
         m_loadingMountPoint.clear();
+        m_unreadableMountPoint = mountPoint;
         m_snapshot.reset();
         updateActions();
-        showEmptyState(tr("Could not read the iPod at %1:\n\n%2").arg(QDir::toNativeSeparators(mountPoint), error));
+        showEmptyState(tr("Could not read the iPod's database at %1:\n%2\n\n"
+                          "If the iPod shows \u201cNo Music\u201d or its database is damaged, "
+                          "Device \u2192 Rebuild Database can recover the songs from the music files on it.")
+                           .arg(QDir::toNativeSeparators(mountPoint), error));
     });
+    connect(m_session, &DeviceSession::rebuildScanned, this, &MainWindow::confirmRebuild);
     connect(m_session, &DeviceSession::artworkReady, this, [this](quint64 id, const QImage& image) {
         if (id != m_artworkTrackId) return;
         if (image.isNull()) {
@@ -543,7 +552,7 @@ void MainWindow::openPath(const QString& path) {
     const QString dir = QDir::fromNativeSeparators(path);
     if (!IpodDatabase::looksLikeIpod(dir)) {
         QMessageBox::warning(this, tr("Not an iPod"),
-                             tr("No iPod_Control/iTunes/iTunesDB file was found in\n%1")
+                             tr("No iPod_Control folder with a database or music was found in\n%1")
                                  .arg(QDir::toNativeSeparators(dir)));
         return;
     }
@@ -554,6 +563,7 @@ void MainWindow::loadDevice(const QString& mountPoint) {
     if (mountPoint.isEmpty() || m_busy || !m_loadingMountPoint.isEmpty()) return;
     m_player->stop();
     m_loadingMountPoint = mountPoint;
+    m_unreadableMountPoint.clear();
     m_snapshot.reset();
     m_model->clear();
     updateActions();
@@ -715,6 +725,7 @@ void MainWindow::updateActions() {
     m_deletePlaylistAction->setEnabled(inEditablePlaylist);
     m_backupAction->setEnabled(open);
     m_backupsAction->setEnabled(open);
+    m_rebuildAction->setEnabled(writable || (!m_busy && !m_snapshot && !m_unreadableMountPoint.isEmpty()));
     m_ejectAction->setEnabled(open && m_snapshot->device.isDrive && Ejector::isSupported());
 
     // Delete removes from the playlist inside a playlist, and from the iPod in
@@ -1119,6 +1130,80 @@ void MainWindow::showBackups() {
         QMetaObject::invokeMethod(m_session, [s = m_session, path, when] { s->restoreBackup(path, when); });
     });
     dialog->show();
+}
+
+void MainWindow::rebuildDatabase() {
+    if (m_busy) return;
+    const QString mountPoint = m_snapshot ? m_snapshot->device.mountPoint : m_unreadableMountPoint;
+    if (mountPoint.isEmpty()) return;
+    m_player->stop();
+    beginBusy(tr("Looking at the music files on the iPod…"), false);
+    QMetaObject::invokeMethod(m_session, [s = m_session, mountPoint] { s->scanForRebuild(mountPoint); });
+}
+
+void MainWindow::confirmRebuild(const RebuildPlan& plan) {
+    endBusy();
+    if (!plan.blocker.isEmpty()) {
+        QMessageBox::warning(this, tr("Rebuild Database"), tr("The database can't be rebuilt.\n\n%1").arg(plan.blocker));
+        return;
+    }
+    if (!plan.hasWork()) {
+        QMessageBox::information(this, tr("Rebuild Database"),
+                                 tr("The database already lists all %1 on the iPod. Nothing needs to be rebuilt.")
+                                     .arg(plural(plan.filesOnIpod, "music file", "music files")));
+        return;
+    }
+
+    const int toAdd = static_cast<int>(plan.filesToAdd.size());
+    const int copies = static_cast<int>(plan.copies.size());
+    const QString copiesSize = QLocale().formattedDataSize(plan.copiesBytes);
+    QStringList lines;
+    QString details;
+    if (plan.fromScratch) {
+        lines << tr("\u2022 A new database will be built from the %1 on this iPod.").arg(plural(toAdd, "song", "songs"));
+        if (copies > 0) {
+            lines << tr("\u2022 %1 (%2) %3 duplicates of other files and won't be added.")
+                         .arg(plural(copies, "file", "files"), copiesSize, copies == 1 ? tr("is") : tr("are"));
+        }
+        details = tr("Song information and artwork come from the files' own tags. Playlists, play counts and "
+                     "ratings were stored in the old database and can't be recovered.");
+    } else {
+        if (toAdd > 0) {
+            lines << tr("\u2022 %1 on the iPod %2 missing from its database and will be added.")
+                         .arg(plural(toAdd, "song", "songs"), toAdd == 1 ? tr("is") : tr("are"));
+        }
+        if (copies > 0) {
+            lines << tr("\u2022 %1 (%2) %3 leftover copies of songs already on the iPod and won't be added.")
+                         .arg(plural(copies, "file", "files"), copiesSize, copies == 1 ? tr("is") : tr("are"));
+        }
+        if (plan.missingFiles > 0) {
+            lines << tr("\u2022 %1 in the database %2 no file and will be removed.")
+                         .arg(plural(plan.missingFiles, "song", "songs"), plan.missingFiles == 1 ? tr("has") : tr("have"));
+        }
+        details = tr("Everything else, including playlists, play counts and ratings, is kept.");
+    }
+    QMessageBox box(QMessageBox::Question, tr("Rebuild Database"),
+                    tr("Rebuilding will repair the iPod's database:\n\n%1").arg(lines.join(u'\n')), QMessageBox::Cancel,
+                    this);
+    box.setInformativeText(details + u' ' +
+                           tr("The current database is backed up first, so this can be undone from Device \u2192 Backups."));
+    if (copies > 0) {
+        box.setCheckBox(new QCheckBox(tr("Also delete the %1 to free %2 (can't be undone)")
+                                          .arg(plural(copies, "duplicate file", "duplicate files"), copiesSize)));
+    }
+    QPushButton* rebuild = box.addButton(tr("Rebuild"), QMessageBox::AcceptRole);
+    box.setDefaultButton(rebuild);
+    box.exec();
+    if (box.clickedButton() != rebuild) return;
+
+    RebuildPlan chosen = plan;
+    chosen.deleteCopies = box.checkBox() && box.checkBox()->isChecked();
+    if (!chosen.fromScratch && chosen.filesToAdd.isEmpty() && chosen.missingFiles == 0 && !chosen.deleteCopies) {
+        return;  // only copies were found, and they are to be kept
+    }
+    m_saveTimer.start();
+    beginBusy(tr("Rebuilding the database…"), true);
+    QMetaObject::invokeMethod(m_session, [s = m_session, chosen] { s->rebuildDatabase(chosen); });
 }
 
 void MainWindow::ejectDevice() {

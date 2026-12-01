@@ -3,6 +3,8 @@
 
 #include "FakeIpod.h"
 
+#include "device/DeviceSession.h"
+
 #include "app/MainWindow.h"
 #include "device/ChangeSet.h"
 #include "library/TrackFilterProxy.h"
@@ -38,6 +40,7 @@ void UiTest::initTestCase() {
     qRegisterMetaType<SnapshotPtr>();
     qRegisterMetaType<ChangeSet>();
     qRegisterMetaType<ChangeResult>();
+    qRegisterMetaType<RebuildPlan>();
 }
 
 void UiTest::opensFolderAndShowsSongs() {

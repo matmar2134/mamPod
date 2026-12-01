@@ -1,6 +1,7 @@
 #include "app/MainWindow.h"
 #include "app/Preferences.h"
 #include "device/ChangeSet.h"
+#include "device/DeviceSession.h"
 #include "library/Track.h"
 
 #include <QApplication>
@@ -30,6 +31,7 @@ int main(int argc, char* argv[]) {
     qRegisterMetaType<mampod::SnapshotPtr>();
     qRegisterMetaType<mampod::ChangeSet>();
     qRegisterMetaType<mampod::ChangeResult>();
+    qRegisterMetaType<mampod::RebuildPlan>();
 
     mampod::Preferences::load().applyTheme();
 

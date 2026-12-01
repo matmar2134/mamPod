@@ -42,7 +42,10 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
   - Try another USB port or cable.
   - It may be formatted for Mac (HFS+), which Windows cannot read. The only fix is to restore it with iTunes or Apple Devices on Windows, which **erases** it. Copy your music off it on a Mac first.
 - **"Read-only: …" in the bottom-right corner.** mamPod shows why it won't change this iPod, for example a model it can't sign the database for yet. Browsing, playback and copying songs off still work.
-- **The iPod shows "No Music", or something looks wrong after a change.** Open **Device → Backups…** in mamPod, choose the backup from before the change, and click **Restore…**.
+- **Something looks wrong after a change made with mamPod.** Open **Device → Backups…**, choose the backup from before the change, and click **Restore…**.
+- **The iPod shows "No Music", mamPod says it can't read the database, or songs are missing but the iPod is still full.** The music files are usually still on the iPod; only its database is damaged or out of date. Choose **Device → Rebuild Database…**. mamPod first shows what it found and what it will do, then backs up the old database and rebuilds it from the files:
+  - If the database can still be read, it adds songs that are on the iPod but missing from the list, and removes entries whose file is gone. Playlists, play counts and ratings are kept.
+  - If it can't be read, mamPod builds a new one. Song details and artwork come from the files' own tags; playlists, play counts and ratings can't be recovered.
 - **"mamPod is already running."** Only one copy runs at a time, so two copies can't change the same iPod at once. Look for it in the taskbar.
 - **Where are my backups and settings?** Backups are in `%LOCALAPPDATA%\mamPod\backups`, one folder per iPod. Settings are in the registry under `HKEY_CURRENT_USER\Software\mamPod`. Uninstalling mamPod keeps them; delete those two locations to remove them too.
 - **I'd rather not install anything.** Download the `.zip` from the same release instead, unzip it anywhere and run `mamPod\mamPod.exe`. Keep the files together: `mamPod.exe` needs the DLLs next to it. To remove it, delete the folder.
@@ -70,6 +73,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 - Signs the database with the device-specific checksum that the iPod classic and nano 3G/4G require (hash58). Verified against a real iPod classic 6G.
 - Safe eject (Windows)
 - Opens a copied `iPod_Control` folder, such as a backup, as if it were an iPod
+- **Rebuild the database** from the music files on the iPod, to recover from "No Music", a damaged database, or songs that take up space but don't show. It previews what it will change first, keeps playlists and play counts when the old database can still be read, and backs up the old database.
 
 ### Browsing and playback
 - Fast, sortable, searchable song table that handles libraries of 20,000+ songs. Sorting by artist keeps albums together in track order, with natural number ordering.
@@ -112,7 +116,6 @@ mamPod aims to be fast, modern, and built for iPods first.
 - Show On-The-Go playlists created on the device
 
 ### Device management
-- Rebuild the database from the files already on the iPod to recover from corruption or "No Music"
 - Detect and explain FAT32 (Windows) vs. HFS+ (Mac) formatting
 - Rename the iPod
 - Writing to the iPod nano 5G/6G/7G and iPod shuffle (read-only for now)
@@ -243,7 +246,7 @@ Developer tools (built with `cmake --build build --target <name>`):
 
 | Tool | Purpose |
 | --- | --- |
-| `mampod_cli` | Runs the same device code as the app from the command line (`info`, `list`, `add`, `edit`, `delete`, `playlist-create`, `backup`, `artwork`, ...), for testing writes on fake iPods or copies |
+| `mampod_cli` | Runs the same device code as the app from the command line (`info`, `list`, `add`, `edit`, `delete`, `playlist-create`, `backup`, `artwork`, `rebuild-check` (read-only), `rebuild`, ...), for testing writes on fake iPods or copies |
 | `verify_hash` | Checks that mamPod reproduces the checksum of an existing iTunesDB for a connected iPod (read-only) |
 | `sysinfo_dump` | Prints, and optionally saves, the device information an iPod reports |
 | `make_test_ipod` | Creates a fake iPod with a generated library |

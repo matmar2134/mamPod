@@ -22,6 +22,7 @@ namespace mampod {
 
 class DeviceInfoPanel;
 class DeviceSession;
+struct RebuildPlan;
 class DeviceWatcher;
 class NowPlayingBar;
 class PlaylistSidebar;
@@ -85,6 +86,8 @@ private:
     void exportPlaylist();
     void exportPlays();
     void showBackups();
+    void rebuildDatabase();
+    void confirmRebuild(const mampod::RebuildPlan& plan);
     void ejectDevice();
     void showPreferences();
     void showAbout();
@@ -135,10 +138,12 @@ private:
     QAction* m_removeFromPlaylistAction = nullptr;
     QAction* m_backupAction = nullptr;
     QAction* m_backupsAction = nullptr;
+    QAction* m_rebuildAction = nullptr;
     QAction* m_ejectAction = nullptr;
     QAction* m_preferencesAction = nullptr;
 
     QString m_loadingMountPoint;
+    QString m_unreadableMountPoint;   // last iPod whose database could not be read
     SnapshotPtr m_snapshot;
     quint64 m_restorePlaylistId = 0;
     int m_restorePlaylistKind = -1;

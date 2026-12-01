@@ -40,7 +40,20 @@ public:
                          });
         QObject::connect(&session, &DeviceSession::artworkReady,
                          [this](quint64, const QImage& i) { artwork = i; });
+        QObject::connect(&session, &DeviceSession::rebuildScanned, [this](const RebuildPlan& p) { plan = p; });
         session.open(mountPoint);
+    }
+
+    RebuildPlan scan(const QString& mountPoint) {
+        plan = RebuildPlan();
+        session.scanForRebuild(mountPoint);
+        return plan;
+    }
+
+    ChangeResult rebuild(const RebuildPlan& p) {
+        result = ChangeResult();
+        session.rebuildDatabase(p);
+        return result;
     }
 
     ChangeResult apply(const ChangeSet& set) {
@@ -73,7 +86,27 @@ public:
     ChangeResult result;
     QString error;
     QImage artwork;
+    RebuildPlan plan;
 };
+
+// A tagged MP3 at `path`.
+bool makeTaggedMp3(const QString& path, const QString& title, QString* error,
+                   const QString& artist = QStringLiteral("Rescue Band"), int seconds = 1) {
+    return test::makeAudio(path,
+                           {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                            QStringLiteral("sine=frequency=440:duration=%1").arg(seconds), QStringLiteral("-c:a"),
+                            QStringLiteral("libmp3lame"), QStringLiteral("-b:a"), QStringLiteral("32k"),
+                            QStringLiteral("-metadata"), QStringLiteral("title=") + title, QStringLiteral("-metadata"),
+                            QStringLiteral("artist=") + artist, QStringLiteral("-metadata"),
+                            QStringLiteral("album=Recovered")},
+                           error);
+}
+
+bool writeFile(const QString& path, const QByteArray& data) {
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QFile f(path);
+    return f.open(QIODevice::WriteOnly) && f.write(data) == data.size();
+}
 
 QColor centerColor(const QImage& image) {
     return image.pixelColor(image.width() / 2, image.height() / 2);
@@ -125,6 +158,9 @@ private Q_SLOTS:
     void writesBlockedWithoutChecksumVersion();
     void backupsAreIncrementalAndRestorable();
     void exporterPathsAndFiles();
+    void rebuildRepairsDatabase();
+    void rebuildFromScratch();
+    void rebuildRefusesWithoutMusicFiles();
 
 private:
     QString freshDir(const QString& name);
@@ -650,4 +686,122 @@ void CoreTest::exporterPathsAndFiles() {
 }
 
 QTEST_MAIN(CoreTest)
+void CoreTest::rebuildRepairsDatabase() {
+    if (!requireFfmpeg()) QSKIP("ffmpeg not available");
+    const QString dir = freshDir(QStringLiteral("rebuild-repair"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 3, &error), qPrintable(error));
+    const QString music = QDir(dir).filePath(QStringLiteral("iPod_Control/Music"));
+    {
+        Session s(dir);
+        QVERIFY(s.snapshot);
+        // Songs 1 and 2 have files; song 3's file is gone.
+        for (const QString& title : {QStringLiteral("Song 1"), QStringLiteral("Song 2")}) {
+            QVERIFY(writeFile(s.find(title)->filePath(dir), "x"));
+        }
+        PlaylistChange create;
+        create.name = QStringLiteral("Keep Me");
+        create.trackIds = {s.find(QStringLiteral("Song 1"))->id};
+        ChangeSet cs;
+        cs.playlists << create;
+        QVERIFY(s.apply(cs).ok);
+    }
+    // Files the database doesn't list: one tagged, one without tags, plus
+    // files that must be ignored.
+    QVERIFY2(makeTaggedMp3(music + QStringLiteral("/F05/ORPH.mp3"), QStringLiteral("Lost Song"), &error),
+             qPrintable(error));
+    QVERIFY(writeFile(music + QStringLiteral("/F07/NOTAGS.mp3"), QByteArray(4096, '\0')));
+    // Leftover copies: of the new song, and of Song 1 (Artist 0, 120 s).
+    QVERIFY(QFile::copy(music + QStringLiteral("/F05/ORPH.mp3"), music + QStringLiteral("/F06/ORPH.mp3")));
+    QVERIFY2(makeTaggedMp3(music + QStringLiteral("/F09/SONG1.mp3"), QStringLiteral("Song 1"), &error,
+                           QStringLiteral("Artist 0"), 120),
+             qPrintable(error));
+    QVERIFY(writeFile(music + QStringLiteral("/F05/._ORPH.mp3"), "mac metadata"));
+    QVERIFY(writeFile(music + QStringLiteral("/F05/readme.txt"), "not music"));
+
+    Session s(dir);
+    const RebuildPlan plan = s.scan(dir);
+    QVERIFY2(plan.blocker.isEmpty(), qPrintable(plan.blocker));
+    QVERIFY(!plan.fromScratch);
+    QCOMPARE(plan.tracksInDatabase, 3);
+    QCOMPARE(plan.missingFiles, 1);
+    QCOMPARE(plan.filesOnIpod, 6);
+    QCOMPARE(plan.filesToAdd.size(), 2);
+    QCOMPARE(plan.copies.size(), 2);
+    QVERIFY(plan.copiesBytes > 0);
+
+    RebuildPlan chosen = plan;
+    chosen.deleteCopies = true;
+    const ChangeResult r = s.rebuild(chosen);
+    QVERIFY2(r.ok, qPrintable(r.message));
+    QVERIFY(!r.backupPath.isEmpty());
+    QCOMPARE(r.warnings.size(), 1);  // the untagged file
+    QCOMPARE(s.snapshot->tracks.size(), 4);
+    QVERIFY(!s.find(QStringLiteral("Song 3")));
+    const Track* lost = s.find(QStringLiteral("Lost Song"));
+    QVERIFY(lost);
+    QCOMPARE(lost->artist, QStringLiteral("Rescue Band"));
+    QVERIFY(lost->lengthMs > 500);
+    QCOMPARE(QFileInfo(lost->filePath(dir)).fileName(), QStringLiteral("ORPH.mp3"));
+    QVERIFY(s.find(QStringLiteral("NOTAGS")));
+    QCOMPARE(s.playlist(QStringLiteral("Keep Me"))->trackIndexes.size(), 1);
+    for (const QString& copy : plan.copies) QVERIFY2(!QFileInfo::exists(copy), qPrintable(copy));
+    QVERIFY(QFileInfo::exists(lost->filePath(dir)));
+
+    // Written to the iPod, and nothing left to do.
+    Session again(dir);
+    QVERIFY(again.snapshot);
+    QCOMPARE(again.snapshot->tracks.size(), 4);
+    const RebuildPlan second = again.scan(dir);
+    QVERIFY(second.blocker.isEmpty());
+    QVERIFY(!second.hasWork());
+}
+
+void CoreTest::rebuildFromScratch() {
+    if (!requireFfmpeg()) QSKIP("ffmpeg not available");
+    const QString dir = freshDir(QStringLiteral("rebuild-scratch"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 0, &error), qPrintable(error));
+    const QString music = QDir(dir).filePath(QStringLiteral("iPod_Control/Music"));
+    QVERIFY2(makeTaggedMp3(music + QStringLiteral("/F01/AAAA.mp3"), QStringLiteral("First"), &error), qPrintable(error));
+    QVERIFY2(makeTaggedMp3(music + QStringLiteral("/F02/BBBB.mp3"), QStringLiteral("Second"), &error), qPrintable(error));
+    // A damaged database.
+    QVERIFY(writeFile(QDir(dir).filePath(QStringLiteral("iPod_Control/iTunes/iTunesDB")), QByteArray(512, 'Z')));
+    QVERIFY(IpodDatabase::looksLikeIpod(dir));
+
+    Session s(dir);
+    QVERIFY(!s.snapshot);
+    QVERIFY(!s.error.isEmpty());
+    const RebuildPlan plan = s.scan(dir);
+    QVERIFY2(plan.blocker.isEmpty(), qPrintable(plan.blocker));
+    QVERIFY(plan.fromScratch);
+    QVERIFY(!plan.readError.isEmpty());
+    QCOMPARE(plan.filesToAdd.size(), 2);
+
+    const ChangeResult r = s.rebuild(plan);
+    QVERIFY2(r.ok, qPrintable(r.message));
+    QVERIFY(!r.backupPath.isEmpty());
+    // The damaged database is kept in the backup.
+    QCOMPARE(QFileInfo(QDir(r.backupPath).filePath(QStringLiteral("iPod_Control/iTunes/iTunesDB"))).size(), 512);
+    QVERIFY(s.snapshot);
+    QCOMPARE(s.snapshot->tracks.size(), 2);
+
+    Session again(dir);
+    QVERIFY2(again.snapshot, qPrintable(again.error));
+    QCOMPARE(again.snapshot->tracks.size(), 2);
+    QVERIFY(again.find(QStringLiteral("First")));
+    QVERIFY(again.find(QStringLiteral("Second")));
+}
+
+void CoreTest::rebuildRefusesWithoutMusicFiles() {
+    const QString dir = freshDir(QStringLiteral("rebuild-empty"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 3, &error), qPrintable(error));
+    Session s(dir);
+    const RebuildPlan plan = s.scan(dir);
+    // The songs' files are missing, but so is every other file: more likely
+    // an unreadable folder than a reason to empty the database.
+    QVERIFY(!plan.blocker.isEmpty());
+}
+
 #include "tst_core.moc"

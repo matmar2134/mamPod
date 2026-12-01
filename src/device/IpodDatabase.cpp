@@ -295,7 +295,8 @@ IpodSnapshot IpodDatabase::buildSnapshot(Itdb_iTunesDB* db, const QString& mount
     if (snapshot.device.canWrite && !artworkReadable(db)) {
         snapshot.device.canWrite = false;
         snapshot.device.writeBlocker =
-            QStringLiteral("The album art on this iPod could not be read, so saving changes could remove it.");
+            QStringLiteral("The album art on this iPod could not be read, so saving changes could remove it. "
+                           "If it went missing, restore a backup from Device → Backups.");
     }
 
     if (QVector<int> duplicates = findDuplicates(snapshot.tracks); !duplicates.isEmpty()) {

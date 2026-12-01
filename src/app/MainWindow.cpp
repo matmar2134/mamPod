@@ -1070,7 +1070,9 @@ void MainWindow::exportPlays() {
 void MainWindow::showBackups() {
     if (!m_snapshot) return;
     const DeviceInfo& d = m_snapshot->device;
-    auto* dialog = new BackupsDialog(d.serial.isEmpty() ? d.name : d.serial, d.canWrite, this);
+    // Restoring only copies backed-up files back, so it stays available even
+    // when saving changes is blocked (that is often when it is needed most).
+    auto* dialog = new BackupsDialog(d.serial.isEmpty() ? d.name : d.serial, true, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &BackupsDialog::backupRequested, this, [this] {
         beginBusy(tr("Backing up the iPod database…"), false);

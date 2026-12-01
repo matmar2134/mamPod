@@ -1,0 +1,653 @@
+// Tests for mamPod's device layer: opening iPods, adding (with conversion),
+// editing, deleting, playlists, artwork, backups and exports. Every test runs
+// against fake iPods in a temporary folder; real devices are never touched.
+
+#include "FakeIpod.h"
+
+#include "device/BackupManager.h"
+#include "device/DeviceSession.h"
+#include "device/IpodDatabase.h"
+#include "device/SysInfoReader.h"
+#include "library/Exporter.h"
+#include "media/TagReader.h"
+#include "media/Transcoder.h"
+
+#include <QDataStream>
+#include <QDir>
+#include <QFile>
+#include <QGuiApplication>
+#include <QImage>
+#include <QTemporaryDir>
+#include <QtTest>
+
+#include <filesystem>
+
+using namespace mampod;
+
+namespace {
+
+// Runs a DeviceSession on the calling thread and collects its results.
+class Session {
+public:
+    explicit Session(const QString& mountPoint) {
+        QObject::connect(&session, &DeviceSession::opened, [this](const SnapshotPtr& s) { snapshot = s; });
+        QObject::connect(&session, &DeviceSession::openFailed,
+                         [this](const QString&, const QString& e) { error = e; });
+        QObject::connect(&session, &DeviceSession::changesApplied,
+                         [this](const ChangeResult& r, const SnapshotPtr& s) {
+                             result = r;
+                             snapshot = s;
+                         });
+        QObject::connect(&session, &DeviceSession::artworkReady,
+                         [this](quint64, const QImage& i) { artwork = i; });
+        session.open(mountPoint);
+    }
+
+    ChangeResult apply(const ChangeSet& set) {
+        session.applyChanges(set, QStringLiteral("test"));
+        return result;
+    }
+
+    QImage artworkOf(quint64 id) {
+        artwork = QImage();
+        session.requestArtwork(id, 100);
+        return artwork;
+    }
+
+    const Track* find(const QString& title) const {
+        for (const Track& t : snapshot->tracks) {
+            if (t.title == title) return &t;
+        }
+        return nullptr;
+    }
+
+    const Playlist* playlist(const QString& name) const {
+        for (const Playlist& p : snapshot->playlists) {
+            if (p.name == name) return &p;
+        }
+        return nullptr;
+    }
+
+    DeviceSession session;
+    SnapshotPtr snapshot;
+    ChangeResult result;
+    QString error;
+    QImage artwork;
+};
+
+QColor centerColor(const QImage& image) {
+    return image.pixelColor(image.width() / 2, image.height() / 2);
+}
+
+bool closeTo(const QColor& a, const QColor& b) {
+    // Artwork is stored as RGB565, so allow for rounding.
+    return std::abs(a.red() - b.red()) <= 8 && std::abs(a.green() - b.green()) <= 8 &&
+           std::abs(a.blue() - b.blue()) <= 8;
+}
+
+// A Play Counts file in the format the iPod writes: `plays[i]` plays for the
+// i-th song, last played at `when`.
+QByteArray playCountsFile(const QList<quint32>& plays, quint32 when) {
+    QByteArray data;
+    QDataStream s(&data, QIODevice::WriteOnly);
+    s.setByteOrder(QDataStream::LittleEndian);
+    s.writeRawData("mhdp", 4);
+    s << quint32(0x60) << quint32(0x0c) << quint32(plays.size());
+    data.append(QByteArray(0x60 - 16, '\0'));
+    QDataStream e(&data, QIODevice::Append);
+    e.setByteOrder(QDataStream::LittleEndian);
+    const quint32 macTime = when + 2082844800u;  // seconds since 1904
+    for (quint32 p : plays) e << p << (p ? macTime : 0u) << quint32(0);
+    return data;
+}
+
+}  // namespace
+
+class CoreTest : public QObject {
+    Q_OBJECT
+
+private Q_SLOTS:
+    void initTestCase();
+    void cleanup();
+
+    void opensVideoIpod();
+    void sysInfoValuesAreParsed();
+    void transcoderKnowsFormats();
+    void addsAndConvertsSongs();
+    void skipsDuplicates();
+    void editsPersist();
+    void artworkSurvivesUnrelatedWrites();
+    void playlistLifecycle();
+    void deleteRemovesFileAndEntries();
+    void playCountsAreMergedOnce();
+    void classicArtworkSurvivesWrite();
+    void writesBlockedWhenArtworkUnreadable();
+    void writesBlockedWithoutChecksumVersion();
+    void backupsAreIncrementalAndRestorable();
+    void exporterPathsAndFiles();
+
+private:
+    QString freshDir(const QString& name);
+    bool requireFfmpeg();
+
+    QTemporaryDir m_tmp;
+};
+
+void CoreTest::initTestCase() {
+    QVERIFY(m_tmp.isValid());
+    // Keep backups inside the temporary folder.
+    qputenv("MAMPOD_DATA_DIR", m_tmp.filePath(QStringLiteral("data")).toUtf8());
+}
+
+void CoreTest::cleanup() {
+    qunsetenv("MAMPOD_SYSINFO_XML");
+}
+
+QString CoreTest::freshDir(const QString& name) {
+    const QString dir = m_tmp.filePath(name);
+    QDir(dir).removeRecursively();
+    QDir().mkpath(dir);
+    return dir;
+}
+
+bool CoreTest::requireFfmpeg() {
+    const bool found = !test::ffmpeg().isEmpty();
+    // CI sets MAMPOD_REQUIRE_FFMPEG so audio tests can never be skipped silently.
+    if (!found && !qEnvironmentVariableIsEmpty("MAMPOD_REQUIRE_FFMPEG")) {
+        qFatal("ffmpeg is required (MAMPOD_REQUIRE_FFMPEG is set) but was not found");
+    }
+    return found;
+}
+
+void CoreTest::opensVideoIpod() {
+    const QString dir = freshDir(QStringLiteral("video"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 25, &error), qPrintable(error));
+    QVERIFY(IpodDatabase::looksLikeIpod(dir));
+
+    Session s(dir);
+    QVERIFY2(s.snapshot, qPrintable(s.error));
+    QCOMPARE(s.snapshot->tracks.size(), 25);
+    QCOMPARE(s.snapshot->device.generation, QStringLiteral("iPod video (5.5th gen)"));
+    QVERIFY2(s.snapshot->device.canWrite, qPrintable(s.snapshot->device.writeBlocker));
+    QVERIFY(!s.snapshot->device.isDrive);
+    QCOMPARE(s.snapshot->playlists.first().kind, Playlist::Kind::Master);
+}
+
+void CoreTest::sysInfoValuesAreParsed() {
+    const auto values = SysInfoReader::topLevelValues(test::classicSysInfoXml());
+    QCOMPARE(values.value(QStringLiteral("SerialNumber")), QStringLiteral("TEST0000YMV"));
+    QCOMPARE(values.value(QStringLiteral("FireWireGUID")), QStringLiteral("000A270012345678"));
+    QCOMPARE(values.value(QStringLiteral("VisibleBuildID")), QStringLiteral("1.1.2"));
+    QVERIFY(!values.contains(QStringLiteral("FormatId")));  // nested values are skipped
+}
+
+void CoreTest::transcoderKnowsFormats() {
+    QVERIFY(Transcoder::isNativeFormat(QStringLiteral("a.MP3")));
+    QVERIFY(Transcoder::isNativeFormat(QStringLiteral("a.m4a")));
+    QVERIFY(!Transcoder::isNativeFormat(QStringLiteral("a.flac")));
+    QVERIFY(Transcoder::isSupportedInput(QStringLiteral("a.opus")));
+    QVERIFY(!Transcoder::isSupportedInput(QStringLiteral("a.txt")));
+    QVERIFY(Transcoder::isLossless(QStringLiteral("a.flac")));
+    QVERIFY(!Transcoder::isLossless(QStringLiteral("a.ogg")));
+}
+
+void CoreTest::addsAndConvertsSongs() {
+    if (!requireFfmpeg()) QSKIP("ffmpeg not available");
+    const QString dir = freshDir(QStringLiteral("add"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 3, &error), qPrintable(error));
+
+    // Non-ASCII folder and file names, with spaces.
+    const QString media = m_tmp.filePath(QStringLiteral("Músic Fïles/Ålbum"));
+    const QString cover = m_tmp.filePath(QStringLiteral("cover.png"));
+    {
+        QFile f(cover);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(test::pngData(QColor(0x30, 0x64, 0xc8)));
+    }
+    auto sine = [](int hz, int seconds, int rate = 44100) {
+        return QStringList{QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                           QStringLiteral("sine=frequency=%1:duration=%2:sample_rate=%3").arg(hz).arg(seconds).arg(rate)};
+    };
+    auto meta = [](const QString& title, int track) {
+        return QStringList{QStringLiteral("-metadata"), QStringLiteral("title=") + title,
+                           QStringLiteral("-metadata"), QStringLiteral("artist=Tëst Ärtist"),
+                           QStringLiteral("-metadata"), QStringLiteral("album=Tëst Album"),
+                           QStringLiteral("-metadata"), QStringLiteral("track=%1").arg(track)};
+    };
+    QVERIFY2(test::makeAudio(media + QStringLiteral("/01 MP3 ü.mp3"),
+                             sine(440, 3) + QStringList{QStringLiteral("-c:a"), QStringLiteral("libmp3lame")} +
+                                 meta(QStringLiteral("MP3 Song"), 1),
+                             &error),
+             qPrintable(error));
+    QVERIFY2(test::makeAudio(media + QStringLiteral("/02 FLAC.flac"),
+                             sine(523, 3) + QStringList{QStringLiteral("-i"), cover, QStringLiteral("-map"),
+                                                        QStringLiteral("0"), QStringLiteral("-map"), QStringLiteral("1"),
+                                                        QStringLiteral("-c:a"), QStringLiteral("flac"),
+                                                        QStringLiteral("-disposition:v"), QStringLiteral("attached_pic")} +
+                                 meta(QStringLiteral("FLAC Song"), 2),
+                             &error),
+             qPrintable(error));
+    QVERIFY2(test::makeAudio(media + QStringLiteral("/03 Ogg.ogg"),
+                             sine(659, 3) + QStringList{QStringLiteral("-c:a"), QStringLiteral("libvorbis")} +
+                                 meta(QStringLiteral("Ogg Song"), 3),
+                             &error),
+             qPrintable(error));
+    QVERIFY2(test::makeAudio(media + QStringLiteral("/04 HiRes.flac"),
+                             sine(784, 3, 96000) + QStringList{QStringLiteral("-c:a"), QStringLiteral("flac"),
+                                                               QStringLiteral("-sample_fmt"), QStringLiteral("s32")} +
+                                 meta(QStringLiteral("HiRes Song"), 4),
+                             &error),
+             qPrintable(error));
+
+    AudioTags tags;
+    QVERIFY(TagReader::read(media + QStringLiteral("/02 FLAC.flac"), &tags));
+    QCOMPARE(tags.artist, QStringLiteral("Tëst Ärtist"));
+    QVERIFY(!tags.artwork.isEmpty());
+
+    Session s(dir);
+    ChangeSet set;
+    for (const QString& f : QDir(media).entryList(QDir::Files, QDir::Name)) set.addFiles << QDir(media).filePath(f);
+    const ChangeResult r = s.apply(set);
+    QVERIFY2(r.ok, qPrintable(r.message + u'\n' + r.warnings.join(u'\n')));
+    QVERIFY2(r.warnings.isEmpty(), qPrintable(r.warnings.join(u'\n')));
+    QCOMPARE(s.snapshot->tracks.size(), 7);
+
+    const Track* mp3 = s.find(QStringLiteral("MP3 Song"));
+    const Track* flac = s.find(QStringLiteral("FLAC Song"));
+    const Track* ogg = s.find(QStringLiteral("Ogg Song"));
+    const Track* hires = s.find(QStringLiteral("HiRes Song"));
+    QVERIFY(mp3 && flac && ogg && hires);
+    QCOMPARE(mp3->fileType, QStringLiteral("MPEG audio file"));
+    QCOMPARE(flac->fileType, QStringLiteral("Apple Lossless audio file"));
+    QCOMPARE(ogg->fileType, QStringLiteral("AAC audio file"));
+    QCOMPARE(hires->sampleRate, 44100);
+    QCOMPARE(mp3->artist, QStringLiteral("Tëst Ärtist"));
+    for (const Track* t : {mp3, flac, ogg, hires}) {
+        QVERIFY2(QFileInfo::exists(t->filePath(dir)), qPrintable(t->title));
+        QVERIFY(t->lengthMs > 2500);
+    }
+    QVERIFY(flac->hasArtwork);
+    QVERIFY(closeTo(centerColor(s.artworkOf(flac->id)), QColor(0x30, 0x64, 0xc8)));
+}
+
+void CoreTest::skipsDuplicates() {
+    if (!requireFfmpeg()) QSKIP("ffmpeg not available");
+    const QString dir = m_tmp.filePath(QStringLiteral("add"));  // from addsAndConvertsSongs
+    if (!IpodDatabase::looksLikeIpod(dir)) QSKIP("depends on addsAndConvertsSongs");
+    Session s(dir);
+    ChangeSet set;
+    set.addFiles << m_tmp.filePath(QStringLiteral("Músic Fïles/Ålbum/01 MP3 ü.mp3"));
+    const ChangeResult r = s.apply(set);
+    QVERIFY(r.ok);
+    QCOMPARE(r.message, QStringLiteral("No changes were needed"));
+    QCOMPARE(s.snapshot->tracks.size(), 7);
+}
+
+void CoreTest::editsPersist() {
+    const QString dir = freshDir(QStringLiteral("edit"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 5, &error), qPrintable(error));
+    quint64 id = 0;
+    {
+        Session s(dir);
+        const Track* t = s.find(QStringLiteral("Song 1"));
+        QVERIFY(t);
+        id = t->id;
+        TrackEdit edit;
+        edit.trackIds << id;
+        edit.fields.insert(TrackField::Title, QStringLiteral("Renamed — ✓"));
+        edit.fields.insert(TrackField::Year, 1999);
+        edit.fields.insert(TrackField::Rating, 4);
+        edit.fields.insert(TrackField::Compilation, true);
+        ChangeSet set;
+        set.edits << edit;
+        QVERIFY(s.apply(set).ok);
+    }
+    Session reopened(dir);
+    const Track* t = reopened.find(QStringLiteral("Renamed — ✓"));
+    QVERIFY(t);
+    QCOMPARE(t->id, id);
+    QCOMPARE(t->year, 1999);
+    QCOMPARE(t->rating, 4);
+    QVERIFY(t->compilation);
+}
+
+void CoreTest::artworkSurvivesUnrelatedWrites() {
+    // Regression for libgpod patches 0003-0005.
+    const QString dir = freshDir(QStringLiteral("art"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 4, &error), qPrintable(error));
+    const QString blue = m_tmp.filePath(QStringLiteral("blue.png"));
+    const QString red = m_tmp.filePath(QStringLiteral("red.png"));
+    for (const auto& [path, color] : {std::pair{blue, QColor(0x30, 0x64, 0xc8)}, std::pair{red, QColor(0xc8, 0x30, 0x20)}}) {
+        QFile f(path);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(test::pngData(color));
+    }
+
+    Session s(dir);
+    const quint64 a = s.find(QStringLiteral("Song 1"))->id;
+    const quint64 b = s.find(QStringLiteral("Song 2"))->id;
+    auto setArt = [&](quint64 id, const QString& file) {
+        TrackEdit e;
+        e.trackIds << id;
+        e.artworkFile = file;
+        ChangeSet set;
+        set.edits << e;
+        return s.apply(set).ok;
+    };
+    QVERIFY(setArt(a, blue));
+    QVERIFY(setArt(b, red));
+
+    // Unrelated change: rename a third song.
+    TrackEdit rename;
+    rename.trackIds << s.find(QStringLiteral("Song 3"))->id;
+    rename.fields.insert(TrackField::Title, QStringLiteral("Song 3b"));
+    ChangeSet set;
+    set.edits << rename;
+    QVERIFY(s.apply(set).ok);
+
+    Session reopened(dir);
+    QVERIFY(closeTo(centerColor(reopened.artworkOf(a)), QColor(0x30, 0x64, 0xc8)));
+    QVERIFY(closeTo(centerColor(reopened.artworkOf(b)), QColor(0xc8, 0x30, 0x20)));
+
+    // Deleting one song keeps the other's artwork.
+    ChangeSet del;
+    del.deleteTracks << a;
+    QVERIFY(reopened.apply(del).ok);
+    QVERIFY(closeTo(centerColor(reopened.artworkOf(b)), QColor(0xc8, 0x30, 0x20)));
+}
+
+void CoreTest::playlistLifecycle() {
+    const QString dir = freshDir(QStringLiteral("playlists"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 6, &error), qPrintable(error));
+    Session s(dir);
+    const quint64 one = s.find(QStringLiteral("Song 1"))->id;
+    const quint64 two = s.find(QStringLiteral("Song 2"))->id;
+    const quint64 three = s.find(QStringLiteral("Song 3"))->id;
+
+    PlaylistChange create;
+    create.kind = PlaylistChange::Kind::Create;
+    create.name = QStringLiteral("Road Trip");
+    create.trackIds = {one, two};
+    ChangeSet set;
+    set.playlists << create;
+    QVERIFY(s.apply(set).ok);
+    const Playlist* pl = s.playlist(QStringLiteral("Road Trip"));
+    QVERIFY(pl);
+    QCOMPARE(pl->trackIndexes.size(), 2);
+    const quint64 id = pl->id;
+
+    auto change = [&](PlaylistChange::Kind kind, QList<quint64> ids = {}, const QString& name = {}) {
+        PlaylistChange c;
+        c.kind = kind;
+        c.playlistId = id;
+        c.trackIds = ids;
+        c.name = name;
+        ChangeSet cs;
+        cs.playlists << c;
+        return s.apply(cs).ok;
+    };
+    QVERIFY(change(PlaylistChange::Kind::AddTracks, {three}));
+    QVERIFY(change(PlaylistChange::Kind::RemoveTracks, {one}));
+    QVERIFY(change(PlaylistChange::Kind::Rename, {}, QStringLiteral("Road Trip 2")));
+
+    Session reopened(dir);
+    pl = reopened.playlist(QStringLiteral("Road Trip 2"));
+    QVERIFY(pl);
+    QCOMPARE(pl->trackIndexes.size(), 2);
+    QCOMPARE(reopened.snapshot->tracks[pl->trackIndexes[0]].id, two);
+    QCOMPARE(reopened.snapshot->tracks[pl->trackIndexes[1]].id, three);
+
+    PlaylistChange del;
+    del.kind = PlaylistChange::Kind::Delete;
+    del.playlistId = id;
+    ChangeSet ds;
+    ds.playlists << del;
+    QVERIFY(reopened.apply(ds).ok);
+    QVERIFY(!reopened.playlist(QStringLiteral("Road Trip 2")));
+    QCOMPARE(reopened.snapshot->tracks.size(), 6);  // songs stay
+}
+
+void CoreTest::deleteRemovesFileAndEntries() {
+    const QString dir = freshDir(QStringLiteral("delete"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 4, &error), qPrintable(error));
+    Session s(dir);
+    const Track victim = *s.find(QStringLiteral("Song 2"));
+    // Give the song a real file and put it in a playlist.
+    const QString file = victim.filePath(dir);
+    QDir().mkpath(QFileInfo(file).absolutePath());
+    {
+        QFile f(file);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write("x");
+    }
+    PlaylistChange create;
+    create.kind = PlaylistChange::Kind::Create;
+    create.name = QStringLiteral("Mix");
+    create.trackIds = {victim.id};
+    ChangeSet cs;
+    cs.playlists << create;
+    QVERIFY(s.apply(cs).ok);
+
+    ChangeSet del;
+    del.deleteTracks << victim.id;
+    QVERIFY(s.apply(del).ok);
+    QVERIFY(!QFileInfo::exists(file));
+    QCOMPARE(s.snapshot->tracks.size(), 3);
+    QCOMPARE(s.playlist(QStringLiteral("Mix"))->trackIndexes.size(), 0);
+}
+
+void CoreTest::playCountsAreMergedOnce() {
+    // Regression for libgpod patch 0007: a stale "Play Counts.bak" made the
+    // save fail on Windows, leaving merged plays to be counted again.
+    const QString dir = freshDir(QStringLiteral("plays"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 3, &error), qPrintable(error));
+    const QString itunes = QDir(dir).filePath(QStringLiteral("iPod_Control/iTunes"));
+    const QByteArray counts = playCountsFile({2, 0, 1}, 1750000000u);
+    for (const QString& name : {QStringLiteral("Play Counts"), QStringLiteral("Play Counts.bak")}) {
+        QFile f(QDir(itunes).filePath(name));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(counts);
+    }
+
+    {
+        Session s(dir);
+        QVERIFY2(s.snapshot, qPrintable(s.error));
+        int recent = 0;
+        for (const Track& t : s.snapshot->tracks) recent += t.recentPlayCount;
+        QCOMPARE(recent, 3);
+
+        // The plays can be exported for scrobbling.
+        const QString log = m_tmp.filePath(QStringLiteral("scrobbler.log"));
+        QCOMPARE(Exporter::writeScrobblerLog(s.snapshot->tracks, log, nullptr), 3);
+
+        TrackEdit e;
+        e.trackIds << s.snapshot->tracks[1].id;
+        e.fields.insert(TrackField::Genre, QStringLiteral("Changed"));
+        ChangeSet set;
+        set.edits << e;
+        const ChangeResult r = s.apply(set);
+        QVERIFY2(r.ok, qPrintable(r.message));
+    }
+    QVERIFY(!QFileInfo::exists(QDir(itunes).filePath(QStringLiteral("Play Counts"))));
+
+    Session reopened(dir);
+    int total = 0, recent = 0;
+    for (const Track& t : reopened.snapshot->tracks) {
+        total += t.playCount;
+        recent += t.recentPlayCount;
+    }
+    QCOMPARE(total, 3);  // merged once, not twice
+    QCOMPARE(recent, 0);
+}
+
+void CoreTest::classicArtworkSurvivesWrite() {
+    // Regression for libgpod patch 0006: on an iPod whose device information
+    // is only available over USB, a write deleted all album art.
+    const QString dir = freshDir(QStringLiteral("classic"));
+    QString error;
+    QVERIFY2(test::createClassicIpodWithArtwork(dir, 6, &error), qPrintable(error));
+    const QString xmlFile = m_tmp.filePath(QStringLiteral("classic-sysinfo.xml"));
+    {
+        QFile f(xmlFile);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(test::classicSysInfoXml());
+    }
+    qputenv("MAMPOD_SYSINFO_XML", xmlFile.toUtf8());
+
+    auto schemeOf = [&] {
+        QFile db(QDir(dir).filePath(QStringLiteral("iPod_Control/iTunes/iTunesDB")));
+        return db.open(QIODevice::ReadOnly) ? int(uchar(db.read(0x32)[0x30])) : -1;
+    };
+    QCOMPARE(schemeOf(), 1);  // the fixture itself is signed with hash58
+
+    const QDir artwork(QDir(dir).filePath(QStringLiteral("iPod_Control/Artwork")));
+    const QStringList before = artwork.entryList({QStringLiteral("*.ithmb")}, QDir::Files);
+    QVERIFY(!before.isEmpty());
+
+    {
+        Session s(dir);
+        QVERIFY2(s.snapshot, qPrintable(s.error));
+        QCOMPARE(s.snapshot->device.generation, QStringLiteral("iPod classic (6th gen)"));
+        QVERIFY2(s.snapshot->device.canWrite, qPrintable(s.snapshot->device.writeBlocker));
+        PlaylistChange create;
+        create.kind = PlaylistChange::Kind::Create;
+        create.name = QStringLiteral("After");
+        ChangeSet set;
+        set.playlists << create;
+        QVERIFY(s.apply(set).ok);
+    }
+
+    QCOMPARE(artwork.entryList({QStringLiteral("*.ithmb")}, QDir::Files), before);
+    Session reopened(dir);
+    QVERIFY(reopened.playlist(QStringLiteral("After")));
+    QVERIFY(closeTo(centerColor(reopened.artworkOf(reopened.snapshot->tracks[0].id)), QColor(0x30, 0x64, 0xc8)));
+    QVERIFY(closeTo(centerColor(reopened.artworkOf(reopened.snapshot->tracks[1].id)), QColor(0xc8, 0x30, 0x20)));
+
+    // The database is signed with the hash58 checksum.
+    QFile db(QDir(dir).filePath(QStringLiteral("iPod_Control/iTunes/iTunesDB")));
+    QVERIFY(db.open(QIODevice::ReadOnly));
+    const QByteArray header = db.read(0x6c);
+    QCOMPARE(int(uchar(header[0x30])), 1);  // hashing scheme: hash58
+    QVERIFY(header.mid(0x58, 20) != QByteArray(20, '\0'));
+}
+
+void CoreTest::writesBlockedWhenArtworkUnreadable() {
+    const QString dir = m_tmp.filePath(QStringLiteral("classic"));
+    if (!IpodDatabase::looksLikeIpod(dir)) QSKIP("depends on classicArtworkSurvivesWrite");
+    // Device information without any album-art formats: libgpod cannot read
+    // the artwork, so writing must be refused instead of deleting it.
+    QByteArray xml = test::classicSysInfoXml();
+    xml.replace(xml.indexOf("<key>AlbumArt</key>"), xml.indexOf("</array>") + 8 - xml.indexOf("<key>AlbumArt</key>"),
+                QByteArray());
+    const QString xmlFile = m_tmp.filePath(QStringLiteral("no-art-sysinfo.xml"));
+    {
+        QFile f(xmlFile);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(xml);
+    }
+    qputenv("MAMPOD_SYSINFO_XML", xmlFile.toUtf8());
+    Session s(dir);
+    QVERIFY(s.snapshot);
+    QVERIFY(!s.snapshot->device.canWrite);
+    QVERIFY(s.snapshot->device.writeBlocker.contains(QStringLiteral("album art")));
+    ChangeSet set;
+    PlaylistChange c;
+    c.name = QStringLiteral("Should not be written");
+    set.playlists << c;
+    QVERIFY(!s.apply(set).ok);
+}
+
+void CoreTest::backupsAreIncrementalAndRestorable() {
+    // A separate backup folder: other tests' writes share the device name.
+    qputenv("MAMPOD_DATA_DIR", m_tmp.filePath(QStringLiteral("backup-test-data")).toUtf8());
+    const QString dir = freshDir(QStringLiteral("backups"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 5, &error), qPrintable(error));
+    Session s(dir);
+    const QString key = s.snapshot->device.name;
+    const int before = static_cast<int>(BackupManager::list(key).size());
+
+    ChangeSet del;
+    del.deleteTracks << s.find(QStringLiteral("Song 1"))->id;
+    QVERIFY(s.apply(del).ok);
+    PlaylistChange c;
+    c.name = QStringLiteral("P");
+    ChangeSet pl;
+    pl.playlists << c;
+    QVERIFY(s.apply(pl).ok);
+
+    const QList<BackupInfo> backups = BackupManager::list(key);
+    QCOMPARE(backups.size(), before + 2);
+    QCOMPARE(backups.first().trackCount, 4);  // newest first: taken after the delete
+
+    // Unchanged files are hard-linked, not copied (Device/ never changes).
+    const QString shared = QDir(backups.first().path).filePath(QStringLiteral("iPod_Control/Device/SysInfo"));
+    if (QFileInfo::exists(shared)) {
+        QVERIFY(std::filesystem::hard_link_count(std::filesystem::path(shared.toStdU16String())) > 1);
+    }
+
+    // Restore the backup taken before the delete: the song comes back.
+    BackupInfo first;
+    for (const BackupInfo& b : backups) {
+        if (b.trackCount == 5) first = b;
+    }
+    QVERIFY(!first.path.isEmpty());
+    QVERIFY2(BackupManager::restore(first, dir, &error), qPrintable(error));
+    Session reopened(dir);
+    QCOMPARE(reopened.snapshot->tracks.size(), 5);
+    qputenv("MAMPOD_DATA_DIR", m_tmp.filePath(QStringLiteral("data")).toUtf8());
+}
+
+void CoreTest::writesBlockedWithoutChecksumVersion() {
+    const QString dir = m_tmp.filePath(QStringLiteral("classic"));
+    if (!IpodDatabase::looksLikeIpod(dir)) QSKIP("depends on classicArtworkSurvivesWrite");
+    // Device information that does not declare the database version: libgpod
+    // would write an unsigned database, which the iPod rejects.
+    QByteArray xml = test::classicSysInfoXml();
+    xml.replace("<key>DBVersion</key><integer>3</integer>", "");
+    const QString xmlFile = m_tmp.filePath(QStringLiteral("no-dbversion-sysinfo.xml"));
+    {
+        QFile f(xmlFile);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(xml);
+    }
+    qputenv("MAMPOD_SYSINFO_XML", xmlFile.toUtf8());
+    Session s(dir);
+    QVERIFY(s.snapshot);
+    QVERIFY(!s.snapshot->device.canWrite);
+    QVERIFY(s.snapshot->device.writeBlocker.contains(QStringLiteral("sign")));
+}
+
+void CoreTest::exporterPathsAndFiles() {
+    Track t;
+    t.artist = QStringLiteral("AC/DC");
+    t.album = QStringLiteral("Back: In Black?");
+    t.title = QStringLiteral("Hells Bells*");
+    t.trackNumber = 1;
+    t.ipodPath = QStringLiteral(":iPod_Control:Music:F01:ABCD.m4a");
+    QCOMPARE(Exporter::relativePathFor(t), QStringLiteral("AC_DC/Back_ In Black_/01 Hells Bells_.m4a"));
+    t.compilation = true;
+    QVERIFY(Exporter::relativePathFor(t).startsWith(QStringLiteral("Compilations/")));
+
+    Track empty;
+    empty.ipodPath = QStringLiteral(":iPod_Control:Music:F01:X.mp3");
+    QCOMPARE(Exporter::relativePathFor(empty), QStringLiteral("Unknown Artist/Unknown Album/Track.mp3"));
+
+    const QString folder = freshDir(QStringLiteral("export"));
+    QVERIFY(Exporter::writeM3u(QStringLiteral("My: List"), {t}, folder, nullptr));
+    QFile m3u(QDir(folder).filePath(QStringLiteral("My_ List.m3u8")));
+    QVERIFY(m3u.open(QIODevice::ReadOnly));
+    const QString text = QString::fromUtf8(m3u.readAll());
+    QVERIFY(text.startsWith(QStringLiteral("#EXTM3U")));
+    QVERIFY(text.contains(QStringLiteral("Hells Bells_.m4a")));
+}
+
+QTEST_MAIN(CoreTest)
+#include "tst_core.moc"

@@ -1,8 +1,49 @@
 # mamPod
 
+[![CI](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml/badge.svg)](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml)
+[![Release](https://github.com/matmar2134/mamPod/actions/workflows/release.yml/badge.svg)](https://github.com/matmar2134/mamPod/actions/workflows/release.yml)
+
 A free and open-source iPod manager for Windows, macOS, and Linux. Use it instead of iTunes.
 
 > **Status: early development, Windows only.** mamPod can browse, play, edit and add music on an iPod, but it is not yet tested widely. It backs up the iPod's database before every change. Keep your own copy of your music too.
+
+## Getting started (Windows)
+
+You need Windows 10 or 11 (64-bit) and an iPod that Windows shows as a drive. You don't need iTunes, the Apple Devices app or any drivers.
+
+1. **Download** the latest `mamPod-<version>-windows-x64.zip` from [Releases](https://github.com/matmar2134/mamPod/releases). Use a numbered release; the **Staging** pre-release is the newest test build.
+2. **Unzip** it anywhere you like, for example `Documents\mamPod`. Keep the files together: `mamPod.exe` needs the DLLs next to it.
+3. **Run `mamPod\mamPod.exe`.** mamPod is not code-signed yet, so Windows may show "Windows protected your PC". Click **More info → Run anyway**.
+4. **Plug in your iPod.** mamPod finds it within a few seconds and shows its songs, playlists and details.
+
+### Your first change
+
+The first time you change something (add songs, edit, make a playlist), mamPod explains that it backs up the iPod's database first. If your iPod has recorded plays since it was last synced, mamPod also offers to export them for Last.fm or ListenBrainz before they are merged into the play counts.
+
+When you are done, click **Eject** and wait for "It is now safe to disconnect your iPod" before unplugging.
+
+### Everyday tasks
+
+| To... | Do this |
+| --- | --- |
+| Add music | Drag files or folders onto the window, or **File → Add Songs…** (Ctrl+Shift+A). FLAC, Ogg, Opus, WMA and similar formats are converted automatically. |
+| Play a song | Double-click it, or select it and press Enter. Space pauses. |
+| Edit song info | Select one or more songs, then **Edit → Song Info…** (Ctrl+I) |
+| Make a playlist | **Playlist → New Playlist from Selection…** (Ctrl+Shift+N), or drag songs onto a playlist |
+| Delete songs | Select them and press **Shift+Delete** (Delete alone removes them from the current playlist) |
+| Copy songs to the computer | **File → Copy Selected Songs to Computer…** or **Copy All Songs…** |
+| Undo a change | **Device → Backups…**, pick the backup from before the change, **Restore…** |
+| Change conversion or theme | **Edit → Preferences…** |
+
+### Troubleshooting
+
+- **The iPod doesn't appear.** Check that it shows up as a drive in File Explorer. If it doesn't:
+  - Try another USB port or cable.
+  - It may be formatted for Mac (HFS+), which Windows cannot read. The only fix is to restore it with iTunes or Apple Devices on Windows, which **erases** it. Copy your music off it on a Mac first.
+- **"Read-only: …" in the bottom-right corner.** mamPod shows why it won't change this iPod, for example a model it can't sign the database for yet. Browsing, playback and copying songs off still work.
+- **The iPod shows "No Music", or something looks wrong after a change.** Open **Device → Backups…** in mamPod, choose the backup from before the change, and click **Restore…**.
+- **"mamPod is already running."** Only one copy runs at a time, so two copies can't change the same iPod at once. Look for it in the taskbar.
+- **Where are my backups and settings?** Backups are in `%LOCALAPPDATA%\mamPod\backups`, one folder per iPod. Settings are in the registry under `HKEY_CURRENT_USER\Software\mamPod`. To remove mamPod, delete its folder and those two locations.
 
 ## What is mamPod?
 
@@ -97,9 +138,10 @@ mamPod aims to be fast, modern, and built for iPods first.
 
 | Device | Status |
 | --- | --- |
-| iPod classic 6th gen (MB147LL, firmware 1.1.2, upgraded to 128 GB) | Primary test device: read, play and checksum verified |
+| iPod classic 6th gen (MB147LL, firmware 1.1.2, upgraded to 128 GB) | Primary test device: reading, playback, adding, editing, playlists, artwork and restore verified |
+| iPod nano 3rd gen (MA978, firmware 1.1.3) | Second test device: checksum verified, playlists written |
 | iPod video 5th/5.5th gen | Tested with generated test databases |
-| Other iPod classic models, iPod nano 3rd/4th gen | Should work (same checksum as the 6th gen); untested |
+| Other iPod classic models, iPod nano 4th gen | Should work (same checksum as the 6th gen); untested |
 | Older iPods (1st–4th gen, mini, photo, nano 1st/2nd gen) | Should work (no checksum); untested |
 | iPod nano 5th gen | Read-only unless the iPod has a `HashInfo` file |
 | iPod nano 6th/7th gen, iPod shuffle | Read-only |
@@ -128,9 +170,9 @@ mamPod isn't the only effort in this space, and it benefits from the work of oth
 - [Strawberry](https://www.strawberrymusicplayer.org/): music player with iPod sync through a maintained libgpod fork
 - [podkit](https://jvgomg.github.io/podkit/similar-projects): keeps a list of related projects
 
-## Building
+## For developers
 
-### Windows
+### Building on Windows
 
 1. Install [MSYS2](https://www.msys2.org/) (to `C:\msys64`), open the **MSYS2 UCRT64** shell, and install the toolchain and libraries:
 
@@ -150,7 +192,15 @@ mamPod isn't the only effort in this space, and it benefits from the work of oth
    ./scripts/deploy-windows.sh
    ```
 
-   This creates a self-contained `dist/mamPod` folder (including `ffmpeg.exe` and all license texts). Run `dist/mamPod/mamPod.exe`.
+   This builds, then creates a self-contained `dist/mamPod` folder (including `ffmpeg.exe`, all license texts and a list of every bundled package). Run `dist/mamPod/mamPod.exe`. Set `DIST_DIR` to package somewhere else.
+
+3. Run the tests:
+
+   ```sh
+   ctest --test-dir build --output-on-failure
+   ```
+
+   The tests build fake iPods (including an iPod classic 6G with a signed database and album art) in a temporary folder, generate audio with ffmpeg, and check adding, converting, editing, deleting, playlists, artwork, play counts, backups and exports, plus a UI smoke test. They never touch a real iPod.
 
 The changes mamPod needs in libgpod are numbered patch files in [`patches/libgpod/`](patches/libgpod), and CMake applies them in order at configure time:
 
@@ -162,10 +212,9 @@ The changes mamPod needs in libgpod are numbered patch files in [`patches/libgpo
 | `0004-windows-binary-io` | Opens artwork, preferences and database files in binary mode on Windows |
 | `0005-artwork-append-offset` | Fixes artwork offsets in append mode, which on Windows deleted or mixed up album art on later writes |
 | `0006-parse-with-sysinfo-extended` | Adds `itdb_parse_with_sysinfo_extended()`. Device information must be known *before* the artwork database is parsed; supplying it afterwards left existing album art unrecognized, and the next write deleted it |
-
 | `0007-windows-play-counts-rename` | On Windows, renaming `Play Counts` to `Play Counts.bak` failed when an old `.bak` existed, leaving already-merged plays to be counted again |
 
-As a safety net, mamPod refuses to write to an iPod if songs are marked as having artwork but none of it can be read.
+As safety nets, mamPod refuses to write to an iPod if songs are marked as having artwork but none of it can be read, or if an iPod that needs a signed database reports device information that does not say how to sign it.
 
 These are candidates to send upstream to the Strawberry libgpod fork.
 
@@ -197,15 +246,38 @@ Developer tools (built with `cmake --build build --target <name>`):
 | `sysinfo_dump` | Prints, and optionally saves, the device information an iPod reports |
 | `make_test_ipod` | Creates a fake iPod with a generated library |
 
-Set `MAMPOD_DATA_DIR` to keep test backups out of your user profile.
+Environment variables for testing:
+
+| Variable | Effect |
+| --- | --- |
+| `MAMPOD_DATA_DIR` | Keeps backups in this folder instead of `%LOCALAPPDATA%\mamPod` |
+| `MAMPOD_NO_DEVICE_WATCH` | Stops the app from detecting connected iPods |
+| `MAMPOD_SYSINFO_XML` | Path to a SysInfoExtended file to use as if it were read from the device |
 
 ### macOS and Linux
 
 Not supported yet.
 
+### CI/CD and releases
+
+GitHub Actions builds and tests everything on Windows:
+
+| Workflow | When | What |
+| --- | --- | --- |
+| [CI](.github/workflows/ci.yml) | Every pull request | Builds mamPod and runs the tests. `main` is protected: a pull request can only be merged once **Build and test (Windows)** passes. |
+| [Release](.github/workflows/release.yml) | Every merge to `main` | Runs the tests again, packages the zip, and deploys it to **staging** (the `staging` pre-release, replaced each time). It then waits for **approval** before deploying to **production** (release `v<version>`). |
+
+To publish a release:
+
+1. In a pull request, raise the version in `project(mamPod VERSION ...)` in `CMakeLists.txt`.
+2. Merge it. The Release workflow tests, packages and updates the staging pre-release.
+3. Try the staging build. Then open the workflow run under **Actions** and choose **Review deployments → production → Approve**. The release `v<version>` is created with the zip and generated release notes.
+
+If the version was not raised, the production step stops with a message instead of overwriting an existing release. Deployments that are not approved expire after 30 days.
+
 ## Contributing
 
-Contribution guidelines will be added once the project has a codebase. Issues and ideas are welcome in the meantime.
+Issues and pull requests are welcome. Every pull request is built and tested automatically. Please add or update tests in [`tests/`](tests) for changes to how mamPod reads or writes iPods.
 
 ## License
 

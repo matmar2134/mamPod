@@ -108,9 +108,8 @@ if(WIN32)
   target_link_libraries(mampod_core PUBLIC setupapi cfgmgr32)
 endif()
 
-# --- mamPod application ---------------------------------------------------------
-qt_add_executable(mampod WIN32
-  src/main.cpp
+# --- UI (a library so the tests can drive it too) ------------------------------
+add_library(mampod_ui STATIC
   src/app/BackupsDialog.cpp
   src/app/BackupsDialog.h
   src/app/DeviceInfoPanel.cpp
@@ -130,15 +129,25 @@ qt_add_executable(mampod WIN32
   src/library/TrackTableModel.cpp
   src/library/TrackTableModel.h
 )
+set_target_properties(mampod_ui PROPERTIES AUTOMOC ON)
+target_link_libraries(mampod_ui PUBLIC mampod_core Qt6::Widgets Qt6::Concurrent Qt6::Multimedia)
 
-set_target_properties(mampod PROPERTIES OUTPUT_NAME "mamPod" AUTOMOC ON)
-target_link_libraries(mampod PRIVATE
-  mampod_core Qt6::Widgets Qt6::Concurrent Qt6::Multimedia
-)
+# --- mamPod application ---------------------------------------------------------
+qt_add_executable(mampod WIN32 src/main.cpp)
+set_target_properties(mampod PROPERTIES OUTPUT_NAME "mamPod")
+target_link_libraries(mampod PRIVATE mampod_ui)
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(mampod PRIVATE -Wall -Wextra)
-  target_compile_options(mampod_core PRIVATE -Wall -Wextra)
+  foreach(target mampod mampod_core mampod_ui)
+    target_compile_options(${target} PRIVATE -Wall -Wextra)
+  endforeach()
+endif()
+
+# --- Tests ------------------------------------------------------------------------
+option(MAMPOD_BUILD_TESTS "Build the automated tests" ON)
+if(MAMPOD_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
 endif()
 
 # Developer tool: creates a fake iPod folder for testing without hardware.

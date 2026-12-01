@@ -1,0 +1,168 @@
+# Continuous delivery for mamPod.
+#
+# On every merge to `main`:
+#   1. test        - the full CI build and tests
+#   2. package     - builds the Windows package (a zip of dist/mamPod)
+#   3. staging     - publishes it as the "staging" pre-release (replaced on
+#                    every merge), for testers
+#   4. production  - publishes it as release v<version>. This job uses the
+#                    `production` environment, which requires a maintainer's
+#                    approval in GitHub before it runs. The version comes from
+#                    project(VERSION ...) in CMakeLists.txt and must be new.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    uses: ./.github/workflows/ci.yml
+
+  package:
+    name: Package (Windows)
+    needs: test
+    runs-on: windows-latest
+    timeout-minutes: 60
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      zip: ${{ steps.zip.outputs.name }}
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          cache: true
+          install: >-
+            git
+            mingw-w64-ucrt-x86_64-toolchain
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+            mingw-w64-ucrt-x86_64-qt6-base
+            mingw-w64-ucrt-x86_64-qt6-tools
+            mingw-w64-ucrt-x86_64-qt6-multimedia
+            mingw-w64-ucrt-x86_64-glib2
+            mingw-w64-ucrt-x86_64-gdk-pixbuf2
+            mingw-w64-ucrt-x86_64-libplist
+            mingw-w64-ucrt-x86_64-libxml2
+            mingw-w64-ucrt-x86_64-sqlite3
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-taglib
+            mingw-w64-ucrt-x86_64-ffmpeg
+
+      - name: Read the version from CMakeLists.txt
+        id: version
+        run: |
+          version=$(sed -n 's/^ *VERSION \([0-9][0-9.]*\)$/\1/p' CMakeLists.txt | head -1)
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Build the self-contained package
+        run: ./scripts/deploy-windows.sh
+
+      - name: Zip it
+        id: zip
+        run: |
+          name="mamPod-${{ steps.version.outputs.version }}-windows-x64.zip"
+          (cd dist && 7z a -tzip -mx=7 "../$name" mamPod > /dev/null)
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          ls -la "$name"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mamPod-windows
+          path: ${{ steps.zip.outputs.name }}
+          retention-days: 30
+
+  staging:
+    name: Deploy to staging
+    needs: package
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/staging
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mamPod-windows
+
+      - name: Publish the "staging" pre-release
+        run: |
+          gh release delete staging --cleanup-tag --yes 2>/dev/null || true
+          cat > notes.md <<EOF
+          Latest build of \`main\` (${GITHUB_SHA::7}), for testing. Replaced on every merge.
+
+          **Not a stable release.** The automatic database backup protects the iPod's song list and artwork, but keep your own copy of your music.
+
+          To install: download \`${{ needs.package.outputs.zip }}\`, unzip it anywhere, and run \`mamPod\\mamPod.exe\`. See the README for details.
+          EOF
+          gh release create staging "${{ needs.package.outputs.zip }}" \
+            --prerelease \
+            --target "$GITHUB_SHA" \
+            --title "Staging build (main @ ${GITHUB_SHA::7})" \
+            --notes-file notes.md
+
+  production:
+    name: Deploy to production
+    needs: [package, staging]
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/v${{ needs.package.outputs.version }}
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      VERSION: ${{ needs.package.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mamPod-windows
+
+      - name: Check that this version has not been released yet
+        run: |
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            echo "::error::v$VERSION is already released. Raise project(VERSION ...) in CMakeLists.txt to publish a new release."
+            exit 1
+          fi
+
+      - name: Publish release v${{ needs.package.outputs.version }}
+        run: |
+          cat > notes.md <<EOF
+          ## Install
+
+          1. Download \`${{ needs.package.outputs.zip }}\` below.
+          2. Unzip it anywhere (for example \`Documents\\mamPod\`).
+          3. Run \`mamPod\\mamPod.exe\`. Windows may warn that the app is from an unknown publisher, because it is not code-signed: choose **More info -> Run anyway**.
+
+          Windows 10 or 11 (64-bit). No iTunes or drivers needed.
+
+          Third-party licenses and the versions of every bundled component are in the \`licenses\` folder of the download.
+          EOF
+          gh release create "v$VERSION" "${{ needs.package.outputs.zip }}" \
+            --target "$GITHUB_SHA" \
+            --title "mamPod $VERSION" \
+            --notes-file notes.md \
+            --generate-notes

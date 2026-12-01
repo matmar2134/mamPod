@@ -1,0 +1,72 @@
+<!--
+  Windows installer for mamPod (WiX Toolset 5).
+
+  Packs everything in dist/mamPod (the output of scripts/deploy-windows.sh)
+  into one MSI that installs to Program Files, adds a Start menu shortcut and
+  registers an uninstaller under Settings -> Apps. Built by
+  scripts/build-msi.ps1; see the README.
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="mamPod"
+           Manufacturer="mamPod contributors"
+           Version="$(Version)"
+           UpgradeCode="6f3b2a1e-8d4c-4f6a-9b2e-5c7d1a0e3f48"
+           Scope="perMachine"
+           Compressed="yes">
+
+    <!-- Installing a newer version replaces the old one; the user's backups
+         and settings live elsewhere and are kept. -->
+    <MajorUpgrade DowngradeErrorMessage="A newer version of mamPod is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/matmar2134/mamPod" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/matmar2134/mamPod#getting-started-windows" />
+    <Property Id="ARPCOMMENTS" Value="Manage the music on your iPod without iTunes." />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="mamPod" />
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+    </Feature>
+
+    <ComponentGroup Id="AppFiles" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable">
+        <File Id="MamPodExe" Source="$(DistDir)\mamPod.exe" KeyPath="yes" />
+      </Component>
+      <Files Include="$(DistDir)\**">
+        <Exclude Files="$(DistDir)\mamPod.exe" />
+      </Files>
+    </ComponentGroup>
+
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Component Id="StartMenuShortcut" Guid="b7d0c3e2-41a9-4e5f-8c61-2f9a7e4d1b03">
+        <Shortcut Id="MamPodShortcut"
+                  Name="mamPod"
+                  Description="Manage the music on your iPod"
+                  Target="[#MamPodExe]"
+                  WorkingDirectory="INSTALLFOLDER" />
+        <RegistryValue Root="HKCU" Key="Software\mamPod\Installer" Name="StartMenuShortcut"
+                       Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </StandardDirectory>
+
+    <!-- Welcome, license, install folder, progress, finish. -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
+
+    <!-- Offer to start mamPod on the last page. -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start mamPod" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <Property Id="WixShellExecTarget" Value="[#MamPodExe]" />
+    <CustomAction Id="LaunchMamPod" DllEntry="WixShellExec" Impersonate="yes"
+                  BinaryRef="Wix4UtilCA_X64" />
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchMamPod"
+               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+    </UI>
+  </Package>
+</Wix>

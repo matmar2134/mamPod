@@ -2,7 +2,7 @@
 #
 # On every merge to `main`:
 #   1. test        - the full CI build and tests
-#   2. package     - builds the Windows package (a zip of dist/mamPod)
+#   2. package     - builds the Windows package: an installer (.msi) and a zip
 #   3. staging     - publishes it as the "staging" pre-release (replaced on
 #                    every merge), for testers
 #   4. production  - publishes it as release v<version>. This job uses the
@@ -35,6 +35,7 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       zip: ${{ steps.zip.outputs.name }}
+      msi: ${{ steps.msi.outputs.name }}
     defaults:
       run:
         shell: msys2 {0}
@@ -90,10 +91,21 @@ jobs:
           "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           Get-Item $name | Format-List Name, Length
 
+      - name: Build the installer (.msi)
+        id: msi
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          $name = "mamPod-${{ steps.version.outputs.version }}-windows-x64.msi"
+          ./scripts/build-msi.ps1 -Version "${{ steps.version.outputs.version }}" -Output $name
+          "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
       - uses: actions/upload-artifact@v4
         with:
           name: mamPod-windows
-          path: ${{ steps.zip.outputs.name }}
+          path: |
+            ${{ steps.zip.outputs.name }}
+            ${{ steps.msi.outputs.name }}
           retention-days: 30
 
   staging:
@@ -121,9 +133,9 @@ jobs:
 
           **Not a stable release.** The automatic database backup protects the iPod's song list and artwork, but keep your own copy of your music.
 
-          To install: download \`${{ needs.package.outputs.zip }}\`, unzip it anywhere, and run \`mamPod\\mamPod.exe\`. See the README for details.
+          To install: download and run \`${{ needs.package.outputs.msi }}\`. Or, without installing, download \`${{ needs.package.outputs.zip }}\`, unzip it anywhere, and run \`mamPod\\mamPod.exe\`. See the README for details.
           EOF
-          gh release create staging "${{ needs.package.outputs.zip }}" \
+          gh release create staging "${{ needs.package.outputs.msi }}" "${{ needs.package.outputs.zip }}" \
             --prerelease \
             --target "$GITHUB_SHA" \
             --title "Staging build (main @ ${GITHUB_SHA::7})" \
@@ -159,15 +171,16 @@ jobs:
           cat > notes.md <<EOF
           ## Install
 
-          1. Download \`${{ needs.package.outputs.zip }}\` below.
-          2. Unzip it anywhere (for example \`Documents\\mamPod\`).
-          3. Run \`mamPod\\mamPod.exe\`. Windows may warn that the app is from an unknown publisher, because it is not code-signed: choose **More info -> Run anyway**.
+          1. Download \`${{ needs.package.outputs.msi }}\` below and run it. Windows may warn that the installer is from an unknown publisher, because it is not code-signed yet: choose **More info -> Run anyway**.
+          2. Start mamPod from the Start menu.
 
-          Windows 10 or 11 (64-bit). No iTunes or drivers needed.
+          No installer wanted? Download \`${{ needs.package.outputs.zip }}\` instead, unzip it anywhere, and run \`mamPod\\mamPod.exe\`.
+
+          Windows 10 or 11 (64-bit). No iTunes or drivers needed. On Windows 11 with **Smart App Control** turned on, Windows refuses to run mamPod until it is code-signed: see Troubleshooting in the README.
 
           Third-party licenses and the versions of every bundled component are in the \`licenses\` folder of the download.
           EOF
-          gh release create "v$VERSION" "${{ needs.package.outputs.zip }}" \
+          gh release create "v$VERSION" "${{ needs.package.outputs.msi }}" "${{ needs.package.outputs.zip }}" \
             --target "$GITHUB_SHA" \
             --title "mamPod $VERSION" \
             --notes-file notes.md \

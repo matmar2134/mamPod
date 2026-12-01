@@ -76,13 +76,19 @@ jobs:
       - name: Build the self-contained package
         run: ./scripts/deploy-windows.sh
 
+      # 7-Zip is installed on the runner but not visible inside the MSYS2
+      # shell, so this step runs in PowerShell.
       - name: Zip it
         id: zip
+        shell: pwsh
         run: |
-          name="mamPod-${{ steps.version.outputs.version }}-windows-x64.zip"
-          (cd dist && 7z a -tzip -mx=7 "../$name" mamPod > /dev/null)
-          echo "name=$name" >> "$GITHUB_OUTPUT"
-          ls -la "$name"
+          $name = "mamPod-${{ steps.version.outputs.version }}-windows-x64.zip"
+          Push-Location dist
+          7z a -tzip -mx=7 "../$name" mamPod | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z failed with exit code $LASTEXITCODE" }
+          Pop-Location
+          "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Get-Item $name | Format-List Name, Length
 
       - uses: actions/upload-artifact@v4
         with:

@@ -11,9 +11,9 @@ A free and open-source iPod manager for Windows, macOS, and Linux. Use it instea
 
 You need Windows 10 or 11 (64-bit) and an iPod that Windows shows as a drive. You don't need iTunes, the Apple Devices app or any drivers.
 
-1. **Download** the latest `mamPod-<version>-windows-x64.zip` from [Releases](https://github.com/matmar2134/mamPod/releases). Use a numbered release; the **Staging** pre-release is the newest test build.
-2. **Unzip** it anywhere you like, for example `Documents\mamPod`. Keep the files together: `mamPod.exe` needs the DLLs next to it.
-3. **Run `mamPod\mamPod.exe`.** mamPod is not code-signed yet, so Windows may show "Windows protected your PC". Click **More info → Run anyway**.
+1. **Download** the latest `mamPod-<version>-windows-x64.msi` from [Releases](https://github.com/matmar2134/mamPod/releases). Use a numbered release; the **Staging** pre-release is the newest test build.
+2. **Run the installer.** mamPod is not code-signed yet, so Windows may show "Windows protected your PC". Click **More info → Run anyway**. The installer puts mamPod in Program Files with everything it needs (nothing else to install), adds it to the Start menu, and can be removed from **Settings → Apps**. On Windows 11, if you get a "Bad Image" error, see [Troubleshooting](#troubleshooting).
+3. **Start mamPod** from the Start menu.
 4. **Plug in your iPod.** mamPod finds it within a few seconds and shows its songs, playlists and details.
 
 ### Your first change
@@ -37,13 +37,15 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
 
 ### Troubleshooting
 
+- **"Bad Image … libwinpthread-1.dll (or another DLL) is either not designed to run on Windows … Error status 0xc0e90002".** The files are fine: this is Windows 11's **Smart App Control** refusing to load files that aren't code-signed, which mamPod's aren't yet. Smart App Control has no per-app exception. To run mamPod, open **Windows Security → App & browser control → Smart App Control settings** and turn it **Off**. Note that this lowers Windows' protection against unknown apps for every program, not just mamPod.
 - **The iPod doesn't appear.** Check that it shows up as a drive in File Explorer. If it doesn't:
   - Try another USB port or cable.
   - It may be formatted for Mac (HFS+), which Windows cannot read. The only fix is to restore it with iTunes or Apple Devices on Windows, which **erases** it. Copy your music off it on a Mac first.
 - **"Read-only: …" in the bottom-right corner.** mamPod shows why it won't change this iPod, for example a model it can't sign the database for yet. Browsing, playback and copying songs off still work.
 - **The iPod shows "No Music", or something looks wrong after a change.** Open **Device → Backups…** in mamPod, choose the backup from before the change, and click **Restore…**.
 - **"mamPod is already running."** Only one copy runs at a time, so two copies can't change the same iPod at once. Look for it in the taskbar.
-- **Where are my backups and settings?** Backups are in `%LOCALAPPDATA%\mamPod\backups`, one folder per iPod. Settings are in the registry under `HKEY_CURRENT_USER\Software\mamPod`. To remove mamPod, delete its folder and those two locations.
+- **Where are my backups and settings?** Backups are in `%LOCALAPPDATA%\mamPod\backups`, one folder per iPod. Settings are in the registry under `HKEY_CURRENT_USER\Software\mamPod`. Uninstalling mamPod keeps them; delete those two locations to remove them too.
+- **I'd rather not install anything.** Download the `.zip` from the same release instead, unzip it anywhere and run `mamPod\mamPod.exe`. Keep the files together: `mamPod.exe` needs the DLLs next to it. To remove it, delete the folder.
 
 ## What is mamPod?
 
@@ -265,13 +267,13 @@ GitHub Actions builds and tests everything on Windows:
 | Workflow | When | What |
 | --- | --- | --- |
 | [CI](.github/workflows/ci.yml) | Every pull request | Builds mamPod and runs the tests. `main` is protected: a pull request can only be merged once **Build and test (Windows)** passes. |
-| [Release](.github/workflows/release.yml) | Every merge to `main` | Runs the tests again, packages the zip, and deploys it to **staging** (the `staging` pre-release, replaced each time). It then waits for **approval** before deploying to **production** (release `v<version>`). |
+| [Release](.github/workflows/release.yml) | Every merge to `main` | Runs the tests again, builds the installer (`.msi`, with [WiX](https://wixtoolset.org) via `scripts/build-msi.ps1`) and the zip, and deploys them to **staging** (the `staging` pre-release, replaced each time). It then waits for **approval** before deploying to **production** (release `v<version>`). |
 
 To publish a release:
 
 1. In a pull request, raise the version in `project(mamPod VERSION ...)` in `CMakeLists.txt`.
 2. Merge it. The Release workflow tests, packages and updates the staging pre-release.
-3. Try the staging build. Then open the workflow run under **Actions** and choose **Review deployments → production → Approve**. The release `v<version>` is created with the zip and generated release notes.
+3. Try the staging build. Then open the workflow run under **Actions** and choose **Review deployments → production → Approve**. The release `v<version>` is created with the installer, the zip and generated release notes.
 
 If the version was not raised, the production step stops with a message instead of overwriting an existing release. Deployments that are not approved expire after 30 days.
 

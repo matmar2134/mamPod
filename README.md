@@ -108,7 +108,7 @@ The first development build is read-only. It detects a connected iPod, reads its
    pacman -S --needed git \
      mingw-w64-ucrt-x86_64-{toolchain,cmake,ninja,pkgconf} \
      mingw-w64-ucrt-x86_64-{qt6-base,qt6-tools} \
-     mingw-w64-ucrt-x86_64-{glib2,gdk-pixbuf2,libplist,sqlite3,zlib}
+     mingw-w64-ucrt-x86_64-{glib2,gdk-pixbuf2,libplist,libxml2,sqlite3,zlib}
    ```
 
 2. Clone with the libgpod submodule and build:
@@ -121,7 +121,14 @@ The first development build is read-only. It detects a connected iPod, reads its
 
    This creates a self-contained `dist/mamPod` folder. Run `dist/mamPod/mamPod.exe`.
 
-The Windows fixes mamPod needs in libgpod are in [`patches/`](patches). CMake applies them automatically at configure time.
+The changes mamPod needs in libgpod are in [`patches/`](patches). CMake applies them automatically at configure time.
+
+Many iPods have an empty `SysInfo` file and no `SysInfoExtended` file, which leaves libgpod unable to identify the model. On Windows, mamPod reads the same information directly from the device with read-only SCSI INQUIRY commands (no administrator rights needed) and passes it to libgpod in memory. To see what your iPod reports:
+
+```sh
+cmake --build build --target sysinfo_dump
+PATH="build/third_party/libgpod:$PATH" ./build/sysinfo_dump.exe 'G:\'
+```
 
 ### Testing without an iPod
 
@@ -147,7 +154,7 @@ Contribution guidelines will be added once the project has a codebase. Issues an
 
 mamPod is free software, licensed under the **GNU General Public License v3.0 or later**. See [LICENSE](LICENSE).
 
-mamPod bundles third-party components under their own licenses, all compatible with the GPL v3: Qt 6 (used under GPL v3), FFmpeg (GPL v3 build), x264 (GPL v2+), libgpod, GLib, gdk-pixbuf and libplist (LGPL v2.1+), zlib, and SQLite (public domain). Their license texts are in [`licenses/`](licenses), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) explains how source code for each one is provided with every release.
+mamPod bundles third-party components under their own licenses, all compatible with the GPL v3: Qt 6 (used under GPL v3), FFmpeg (GPL v3 build), x264 (GPL v2+), libgpod, GLib, gdk-pixbuf and libplist (LGPL v2.1+), libxml2 (MIT), zlib, and SQLite (public domain). Their license texts are in [`licenses/`](licenses), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) explains how source code for each one is provided with every release.
 
 Copyright (C) 2026 Matt Marana
 

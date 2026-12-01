@@ -52,14 +52,23 @@ void DeviceInfoPanel::setDevice(const DeviceInfo& info, int trackCount) {
     const QLocale locale;
     m_name->setText(info.name.isEmpty() ? tr("iPod") : info.name);
 
-    QString model = info.generation.isEmpty() ? info.model : info.generation;
-    if (info.nominalCapacityGb > 0) model += tr(" · %1 GB").arg(info.nominalCapacityGb);
+    QString model = info.generation;
+    if (!model.isEmpty() && info.nominalCapacityGb > 0) model += tr(" · %1 GB model").arg(info.nominalCapacityGb);
     m_model->setText(model.isEmpty() ? tr("Unknown model") : model);
 
     QStringList details;
+    // Storage well beyond the factory capacity means an SD/flash/HDD upgrade.
+    const double actualGb = double(info.totalBytes) / 1e9;
+    if (info.nominalCapacityGb > 0 && actualGb > info.nominalCapacityGb * 1.15) {
+        details << tr("Upgraded storage: %1").arg(locale.formattedDataSize(info.totalBytes, 1));
+    }
     details << tr("Drive: %1 (%2)").arg(QDir::toNativeSeparators(info.mountPoint),
                                          info.fileSystem.isEmpty() ? tr("unknown") : info.fileSystem);
-    if (!info.modelNumber.isEmpty()) details << tr("Model number: %1").arg(info.modelNumber);
+    if (!info.modelNumber.isEmpty()) {
+        details << (info.model.isEmpty() || info.model == QLatin1String("Invalid")
+                        ? tr("Model number: %1").arg(info.modelNumber)
+                        : tr("Model: %1, %2").arg(info.model, info.modelNumber));
+    }
     details << tr("Firmware: %1").arg(info.firmware.isEmpty() ? tr("unknown") : info.firmware);
     if (!info.serial.isEmpty()) details << tr("Serial: %1").arg(info.serial);
     details << tr("Songs: %1").arg(locale.toString(trackCount));

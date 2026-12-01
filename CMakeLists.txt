@@ -46,6 +46,13 @@ unset(CMAKE_POLICY_VERSION_MINIMUM)
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(GLIB REQUIRED IMPORTED_TARGET glib-2.0 gobject-2.0)
 
+# The fork's build never enables libxml2, which silently turns libgpod's
+# SysInfoExtended (device information) parser into a stub. Without it libgpod
+# cannot identify many iPods or pick the right artwork formats.
+pkg_check_modules(LIBXML2 REQUIRED IMPORTED_TARGET libxml-2.0)
+target_compile_definitions(gpod PRIVATE HAVE_LIBXML)
+target_link_libraries(gpod PRIVATE PkgConfig::LIBXML2)
+
 add_library(mampod_gpod INTERFACE)
 # itdb.h includes the generated config.h, so its build directory is needed too.
 target_include_directories(mampod_gpod INTERFACE
@@ -68,6 +75,9 @@ qt_add_executable(mampod WIN32
   src/device/DeviceWatcher.h
   src/device/IpodDatabase.cpp
   src/device/IpodDatabase.h
+  src/device/SysInfoReader.cpp
+  src/device/SysInfoReader.h
+  $<IF:$<PLATFORM_ID:Windows>,src/device/SysInfoReader_win.cpp,src/device/SysInfoReader_stub.cpp>
   src/library/Track.h
   src/library/TrackTableModel.cpp
   src/library/TrackTableModel.h
@@ -93,5 +103,14 @@ endif()
 # Developer tool: creates a fake iPod folder for testing without hardware.
 add_executable(make_test_ipod EXCLUDE_FROM_ALL tools/make_test_ipod.cpp)
 target_link_libraries(make_test_ipod PRIVATE mampod_gpod)
+
+# Developer tool: prints the device information read from a connected iPod.
+add_executable(sysinfo_dump EXCLUDE_FROM_ALL
+  tools/sysinfo_dump.cpp
+  src/device/SysInfoReader.cpp
+  $<IF:$<PLATFORM_ID:Windows>,src/device/SysInfoReader_win.cpp,src/device/SysInfoReader_stub.cpp>
+)
+target_include_directories(sysinfo_dump PRIVATE src)
+target_link_libraries(sysinfo_dump PRIVATE Qt6::Core mampod_gpod)
 
 install(TARGETS mampod gpod RUNTIME DESTINATION .)

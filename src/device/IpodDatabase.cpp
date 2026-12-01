@@ -1,5 +1,7 @@
 #include "device/IpodDatabase.h"
 
+#include "device/SysInfoReader.h"
+
 #include <QDir>
 #include <QFileInfo>
 #include <QHash>
@@ -34,11 +36,26 @@ QString prettyFirmware(const QString& raw) {
     return match.hasMatch() ? match.captured(1) : raw;
 }
 
+// libgpod's generation strings are terse ("Classic"); use the names people
+// know these models by.
+QString friendlyGeneration(Itdb_IpodGeneration generation) {
+    switch (generation) {
+        case ITDB_IPOD_GENERATION_VIDEO_1: return QStringLiteral("iPod video (5th gen)");
+        case ITDB_IPOD_GENERATION_VIDEO_2: return QStringLiteral("iPod video (5.5th gen)");
+        case ITDB_IPOD_GENERATION_CLASSIC_1: return QStringLiteral("iPod classic (6th gen)");
+        case ITDB_IPOD_GENERATION_CLASSIC_2: return QStringLiteral("iPod classic (6.5th gen)");
+        case ITDB_IPOD_GENERATION_CLASSIC_3: return QStringLiteral("iPod classic (7th gen)");
+        case ITDB_IPOD_GENERATION_UNKNOWN: return {};
+        default: return QStringLiteral("iPod %1").arg(fromUtf8(itdb_info_get_ipod_generation_string(generation)));
+    }
+}
+
 struct ItdbDeleter {
     void operator()(Itdb_iTunesDB* db) const { itdb_free(db); }
 };
 
-DeviceInfo readDeviceInfo(Itdb_iTunesDB* db, const QString& mountPoint) {
+DeviceInfo readDeviceInfo(Itdb_iTunesDB* db, const QString& mountPoint,
+                          const QHash<QString, QString>& extended) {
     DeviceInfo info;
     info.mountPoint = mountPoint;
 
@@ -49,14 +66,20 @@ DeviceInfo readDeviceInfo(Itdb_iTunesDB* db, const QString& mountPoint) {
     const Itdb_Device* device = db->device;
     if (const Itdb_IpodInfo* ipod = itdb_device_get_ipod_info(device)) {
         info.model = fromUtf8(itdb_info_get_ipod_model_name_string(ipod->ipod_model));
-        info.generation = fromUtf8(itdb_info_get_ipod_generation_string(ipod->ipod_generation));
+        info.generation = friendlyGeneration(ipod->ipod_generation);
         info.modelNumber = fromUtf8(ipod->model_number);
+        // libgpod drops the leading "M" from Apple model numbers ("B147").
+        if (info.modelNumber.size() == 4 && info.modelNumber[0].isLetter()) info.modelNumber.prepend(u'M');
         info.nominalCapacityGb = ipod->capacity;
     }
 
-    info.firmware = prettyFirmware(sysinfo(device, "visibleBuildID"));
-    info.serial = sysinfo(device, "pszSerialNumber");
+    // Prefer the device's own SysInfoExtended values; fall back to SysInfo.
+    info.firmware = extended.value(QStringLiteral("VisibleBuildID"));
+    if (info.firmware.isEmpty()) info.firmware = prettyFirmware(sysinfo(device, "visibleBuildID"));
+    info.serial = extended.value(QStringLiteral("SerialNumber"));
+    if (info.serial.isEmpty()) info.serial = sysinfo(device, "pszSerialNumber");
     info.firewireGuid = sysinfo(device, "FirewireGuid");
+    if (info.modelNumber == QLatin1String("Invalid")) info.modelNumber.clear();
     info.supportsArtwork = itdb_device_supports_artwork(device);
     info.supportsVideo = itdb_device_supports_video(device);
     info.supportsPodcasts = itdb_device_supports_podcast(device);
@@ -114,8 +137,17 @@ LoadResult IpodDatabase::load(const QString& mountPoint) {
     }
     if (error) g_error_free(error);
 
+    // Many iPods have an empty SysInfo and no SysInfoExtended file, which
+    // leaves libgpod unable to identify the model. Ask the device directly and
+    // hand the result to libgpod in memory; nothing is written to the iPod.
+    QHash<QString, QString> extended;
+    const QByteArray sysInfoXml = SysInfoReader::readFromDevice(mountPoint);
+    if (!sysInfoXml.isEmpty() && itdb_device_set_sysinfo_extended_xml(db->device, sysInfoXml.constData(), nullptr)) {
+        extended = SysInfoReader::topLevelValues(sysInfoXml);
+    }
+
     IpodSnapshot snapshot;
-    snapshot.device = readDeviceInfo(db.get(), mountPoint);
+    snapshot.device = readDeviceInfo(db.get(), mountPoint, extended);
 
     QHash<const Itdb_Track*, int> indexOf;
     snapshot.tracks.reserve(static_cast<int>(g_list_length(db->tracks)));

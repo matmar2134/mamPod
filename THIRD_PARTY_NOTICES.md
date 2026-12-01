@@ -11,6 +11,7 @@ mamPod is licensed under the GNU General Public License v3.0 or later (see [LICE
 | [GLib](https://gitlab.gnome.org/GNOME/glib) | Required by libgpod | LGPL-2.1-or-later | [licenses/glib](licenses/glib) | https://gitlab.gnome.org/GNOME/glib |
 | [gdk-pixbuf](https://gitlab.gnome.org/GNOME/gdk-pixbuf) | Album art processing (via libgpod) | LGPL-2.1-or-later | [licenses/gdk-pixbuf](licenses/gdk-pixbuf) | https://gitlab.gnome.org/GNOME/gdk-pixbuf |
 | [libplist](https://github.com/libimobiledevice/libplist) | Required by libgpod (device property lists) | LGPL-2.1-or-later | [licenses/libplist](licenses/libplist) | https://github.com/libimobiledevice/libplist |
+| [libxml2](https://gitlab.gnome.org/GNOME/libxml2) | Required by libgpod (parsing iPod device information) | MIT | [licenses/libxml2](licenses/libxml2) | https://gitlab.gnome.org/GNOME/libxml2 |
 | [SQLite](https://sqlite.org/) | Required by libgpod | Public domain | n/a | https://sqlite.org/download.html |
 | [zlib](https://zlib.net/) | Required by libgpod | zlib License | [licenses/zlib](licenses/zlib) | https://zlib.net/ |
 
@@ -25,7 +26,7 @@ For every binary release of mamPod:
 
 ## Modifications
 
-mamPod applies small Windows portability patches to libgpod. They are kept as plain patch files in [`patches/`](patches) and are distributed with the source.
+mamPod applies small patches to libgpod: Windows portability fixes, and a function for passing device information read directly from the iPod. They are kept as plain patch files in [`patches/`](patches) and are distributed with the source.
 
 ## Runtime libraries (before the first release)
 

@@ -80,7 +80,12 @@ Starting with the iPod classic 6th gen and the iPod nano 3rd gen, Apple signs th
 
 ## Tech stack
 
-To be decided. FFmpeg will handle audio and video conversion. Libraries for reading and writing iTunesDB and ArtworkDB are still being evaluated.
+The application language and UI framework are still to be decided. The core dependencies are:
+
+- **[libgpod](https://github.com/strawberrymusicplayer/strawberry-libgpod)** (Strawberry's maintained fork) for reading and writing the iPod's database (iTunesDB), artwork database (ArtworkDB), and the device checksums (hash58/hash72)
+- **[FFmpeg](https://ffmpeg.org/)**, bundled with mamPod, for audio and video conversion, built as GPL v3 (`--enable-gpl --enable-version3`) with x264 for H.264 video. It is never built with `--enable-nonfree`.
+
+See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for every bundled component and its license.
 
 ## Similar projects
 
@@ -101,7 +106,11 @@ Contribution guidelines will be added once the project has a codebase. Issues an
 
 ## License
 
-To be decided. The final license must be compatible with FFmpeg (LGPL/GPL) and any iPod database libraries that ship with mamPod.
+mamPod is free software, licensed under the **GNU General Public License v3.0 or later**. See [LICENSE](LICENSE).
+
+mamPod bundles third-party components under their own licenses, all compatible with the GPL v3: FFmpeg (GPL v3 build), x264 (GPL v2+), libgpod, GLib and gdk-pixbuf (LGPL v2.1+), zlib, and SQLite (public domain). Their license texts are in [`licenses/`](licenses), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) explains how source code for each one is provided with every release.
+
+Copyright (C) 2026 Matt Marana
 
 ## Disclaimer
 

@@ -8,6 +8,7 @@
 #include "media/Transcoder.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QFileInfo>
 #include <QSet>
@@ -180,15 +181,24 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
         return;
     }
 
+    QElapsedTimer clock;
+    clock.start();
+    QStringList timing;
+    auto lap = [&](const char* stage) {
+        timing << QStringLiteral("%1 %2 ms").arg(QLatin1String(stage)).arg(clock.restart());
+    };
+
     Q_EMIT progress(tr("Backing up the iPod database…"), 0, 0);
     if (!backupBeforeWrite(description, &result)) {
         Q_EMIT changesApplied(result, m_snapshot);
         return;
     }
+    lap("backup");
 
     const int deleted = deleteTracks(changes.deleteTracks, &result);
     const int edited = editTracks(changes.edits, &result);
     const QList<quint64> added = addFiles(changes.addFiles, changes.addOptions, &result);
+    lap("changes");
 
     QList<PlaylistChange> playlistChanges = changes.playlists;
     if (changes.addToPlaylist != 0 && !added.isEmpty()) {
@@ -222,6 +232,8 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
         return;
     }
 
+    lap("write");
+
     QStringList summary;
     if (deleted) summary << tr("%1 deleted").arg(plural(deleted, "song", "songs"));
     if (edited) summary << tr("%1 updated").arg(plural(edited, "song", "songs"));
@@ -232,6 +244,14 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
     result.message = summary.isEmpty() ? tr("No changes") : summary.join(QStringLiteral(", "));
 
     publish();
+    lap("snapshot");
+
+    // Keep a local copy of what was just written (still cached by the OS),
+    // so the next backup does not have to read it back over USB.
+    const DeviceInfo& info = m_snapshot->device;
+    BackupManager::refreshBaseline(m_mountPoint, info.serial.isEmpty() ? info.name : info.serial);
+    lap("baseline");
+    result.timing = timing.join(QStringLiteral(", "));
     Q_EMIT changesApplied(result, m_snapshot);
 }
 

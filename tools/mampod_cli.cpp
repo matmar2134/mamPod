@@ -89,6 +89,7 @@ int main(int argc, char** argv) {
         out << (result.ok ? "OK: " : "FAILED: ") << result.message << '\n';
         for (const QString& w : result.warnings) out << "  warning: " << w << '\n';
         if (!result.backupPath.isEmpty()) out << "  backup: " << result.backupPath << '\n';
+        if (!result.timing.isEmpty()) out << "  timing: " << result.timing << '\n';
         return result.ok ? 0 : 1;
     };
 

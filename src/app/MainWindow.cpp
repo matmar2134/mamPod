@@ -159,7 +159,11 @@ void MainWindow::buildActions() {
 
     m_openAction = make(tr("&Open iPod Folder…"), &MainWindow::openFolder, QKeySequence::Open);
     m_reloadAction = make(tr("&Reload"), [this] {
-        if (m_snapshot) loadDevice(m_snapshot->device.mountPoint);
+        if (m_snapshot) {
+            loadDevice(m_snapshot->device.mountPoint);
+        } else if (m_deviceCombo->currentIndex() >= 0) {
+            loadDevice(m_deviceCombo->currentData().toString());
+        }
     }, QKeySequence::Refresh);
     m_reloadAction->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
 
@@ -431,7 +435,13 @@ void MainWindow::connectSession() {
                                           .arg(result.message, plural(result.warnings.size(), "item", "items")),
                                       result.warnings, QMessageBox::Warning);
                 } else {
-                    statusBar()->showMessage(result.message, 8000);
+                    // e.g. "1 song added · saved in 1.4 s". The per-stage
+                    // breakdown goes to the debug log.
+                    statusBar()->showMessage(
+                        tr("%1 · saved in %2 s")
+                            .arg(result.message, QLocale().toString(m_saveTimer.elapsed() / 1000.0, 'f', 1)),
+                        10000);
+                    qInfo("save timing: %s", qPrintable(result.timing));
                 }
             });
     connect(m_session, &DeviceSession::backupFinished, this, [this](bool ok, const QString& message) {
@@ -462,6 +472,14 @@ void MainWindow::connectSession() {
                     m_infoPanel->clear();
                     updateActions();
                     showEmptyState(tr("It is now safe to disconnect your iPod."));
+                    statusBar()->showMessage(tr("It is now safe to disconnect the iPod at %1.")
+                                                 .arg(QDir::toNativeSeparators(mountPoint)),
+                                             10000);
+                    // Switch to another connected iPod, if there is one.
+                    if (m_deviceCombo->count() > 0) {
+                        m_deviceCombo->setCurrentIndex(0);
+                        loadDevice(m_deviceCombo->itemData(0).toString());
+                    }
                 } else {
                     QMessageBox::warning(this, tr("Could Not Eject"), message);
                     loadDevice(mountPoint);
@@ -480,6 +498,7 @@ void MainWindow::onIpodConnected(const QString& mountPoint) {
         m_deviceCombo->setCurrentIndex(m_deviceCombo->findData(mountPoint));
         loadDevice(mountPoint);
     }
+    updateActions();
 }
 
 void MainWindow::onIpodDisconnected(const QString& mountPoint) {
@@ -666,7 +685,7 @@ void MainWindow::updateActions() {
     const Playlist* pl = open ? currentPlaylist() : nullptr;
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
 
-    m_reloadAction->setEnabled(open);
+    m_reloadAction->setEnabled(open || (!m_busy && m_deviceCombo && m_deviceCombo->count() > 0));
     m_addFilesAction->setEnabled(writable);
     m_addFolderAction->setEnabled(writable);
     m_exportSelectedAction->setEnabled(hasSelection);
@@ -768,6 +787,7 @@ void MainWindow::apply(const ChangeSet& changes, const QString& description) {
     if (!changes.deleteTracks.isEmpty() && changes.deleteTracks.contains(m_player->currentTrackId())) m_player->stop();
 
     beginBusy(description, !changes.addFiles.isEmpty());
+    m_saveTimer.start();
     QMetaObject::invokeMethod(m_session, [s = m_session, changes, description] { s->applyChanges(changes, description); });
 }
 

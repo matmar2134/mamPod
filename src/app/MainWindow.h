@@ -3,6 +3,7 @@
 #include "device/ChangeSet.h"
 #include "library/Track.h"
 
+#include <QElapsedTimer>
 #include <QMainWindow>
 
 #include <atomic>
@@ -143,6 +144,7 @@ private:
     int m_restorePlaylistKind = -1;
     quint64 m_artworkTrackId = 0;
     bool m_busy = false;
+    QElapsedTimer m_saveTimer;
     std::shared_ptr<std::atomic<bool>> m_exportCancel;
 };
 

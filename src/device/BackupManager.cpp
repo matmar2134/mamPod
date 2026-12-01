@@ -18,6 +18,7 @@ namespace {
 
 const char* const kFolders[] = {"iPod_Control/iTunes", "iPod_Control/Artwork", "iPod_Control/Device"};
 constexpr auto kManifest = "manifest.json";
+constexpr auto kBaseline = "_baseline";
 
 QString sanitize(QString s) {
     static const QRegularExpression bad(QStringLiteral(R"([<>:"/\\|?*\x00-\x1f])"));
@@ -28,6 +29,10 @@ QString sanitize(QString s) {
 
 std::filesystem::path toPath(const QString& s) {
     return std::filesystem::path(s.toStdU16String());
+}
+
+QString deviceDirectory(const QString& deviceKey) {
+    return QDir(BackupManager::rootDirectory()).filePath(sanitize(deviceKey));
 }
 
 QJsonObject readManifest(const QString& dir) {
@@ -48,6 +53,52 @@ BackupInfo infoFromManifest(const QString& dir, const QJsonObject& m) {
     return info;
 }
 
+// Copies the iPod's database folders into `dir`. A file whose size and
+// modification time match its copy in one of `references` is hard-linked to
+// that copy instead of being read from the iPod again.
+bool snapshotInto(const QString& dir, const QString& mountPoint, const QStringList& references, QJsonArray* files,
+                  qint64* bytes, QString* error) {
+    const QDir source(mountPoint);
+    for (const char* folder : kFolders) {
+        const QString from = source.filePath(QLatin1String(folder));
+        if (!QFileInfo(from).isDir()) continue;
+        QDirIterator it(from, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            const QFileInfo file(it.next());
+            const QString relative = source.relativeFilePath(file.absoluteFilePath());
+            const QString target = QDir(dir).filePath(relative);
+            QDir().mkpath(QFileInfo(target).absolutePath());
+
+            bool linked = false;
+            for (const QString& reference : references) {
+                if (reference.isEmpty()) continue;
+                const QFileInfo old(QDir(reference).filePath(relative));
+                if (old.exists() && old.size() == file.size() && old.lastModified() == file.lastModified()) {
+                    std::error_code ec;
+                    std::filesystem::create_hard_link(toPath(old.absoluteFilePath()), toPath(target), ec);
+                    if (!ec) {
+                        linked = true;
+                        break;
+                    }
+                }
+            }
+            if (!linked) {
+                if (!QFile::copy(file.absoluteFilePath(), target)) {
+                    if (error) *error = QStringLiteral("Could not copy %1").arg(relative);
+                    return false;
+                }
+                QFile copied(target);
+                if (copied.open(QIODevice::ReadWrite)) {
+                    copied.setFileTime(file.lastModified(), QFileDevice::FileModificationTime);
+                }
+            }
+            if (files) files->append(QJsonObject{{QStringLiteral("path"), relative}, {QStringLiteral("size"), file.size()}});
+            if (bytes) *bytes += file.size();
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 QString BackupManager::rootDirectory() {
@@ -62,13 +113,15 @@ QString BackupManager::rootDirectory() {
 
 BackupInfo BackupManager::create(const QString& mountPoint, const QString& deviceKey, const QString& deviceName,
                                  int trackCount, const QString& label, QString* error) {
-    const QString deviceDir = QDir(rootDirectory()).filePath(sanitize(deviceKey));
+    const QString deviceDir = deviceDirectory(deviceKey);
     const QList<BackupInfo> existing = list(deviceKey);
     const QString previous = existing.isEmpty() ? QString() : existing.first().path;
+    const QString baseline = QDir(deviceDir).filePath(QLatin1String(kBaseline));
 
     const QDateTime now = QDateTime::currentDateTime();
-    QString dir = QDir(deviceDir).filePath(now.toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss")));
-    for (int n = 2; QFileInfo::exists(dir); ++n) dir = QDir(deviceDir).filePath(now.toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss")) + QStringLiteral("_%1").arg(n));
+    const QString stamp = now.toString(QStringLiteral("yyyy-MM-dd_HH-mm-ss"));
+    QString dir = QDir(deviceDir).filePath(stamp);
+    for (int n = 2; QFileInfo::exists(dir); ++n) dir = QDir(deviceDir).filePath(stamp + QStringLiteral("_%1").arg(n));
     if (!QDir().mkpath(dir)) {
         if (error) *error = QStringLiteral("Could not create %1").arg(dir);
         return {};
@@ -76,42 +129,9 @@ BackupInfo BackupManager::create(const QString& mountPoint, const QString& devic
 
     QJsonArray files;
     qint64 bytes = 0;
-    const QDir source(mountPoint);
-    for (const char* folder : kFolders) {
-        const QString from = source.filePath(QLatin1String(folder));
-        if (!QFileInfo(from).isDir()) continue;
-        QDirIterator it(from, QDir::Files | QDir::Hidden | QDir::System, QDirIterator::Subdirectories);
-        while (it.hasNext()) {
-            const QFileInfo file(it.next());
-            const QString relative = source.relativeFilePath(file.absoluteFilePath());
-            const QString target = QDir(dir).filePath(relative);
-            QDir().mkpath(QFileInfo(target).absolutePath());
-
-            // Unchanged since the previous backup: hard-link instead of copying.
-            bool linked = false;
-            if (!previous.isEmpty()) {
-                const QFileInfo old(QDir(previous).filePath(relative));
-                if (old.exists() && old.size() == file.size() &&
-                    old.lastModified() == file.lastModified()) {
-                    std::error_code ec;
-                    std::filesystem::create_hard_link(toPath(old.absoluteFilePath()), toPath(target), ec);
-                    linked = !ec;
-                }
-            }
-            if (!linked) {
-                if (!QFile::copy(file.absoluteFilePath(), target)) {
-                    if (error) *error = QStringLiteral("Could not copy %1").arg(relative);
-                    QDir(dir).removeRecursively();
-                    return {};
-                }
-                QFile copied(target);
-                if (copied.open(QIODevice::ReadWrite)) {
-                    copied.setFileTime(file.lastModified(), QFileDevice::FileModificationTime);
-                }
-            }
-            files.append(QJsonObject{{QStringLiteral("path"), relative}, {QStringLiteral("size"), file.size()}});
-            bytes += file.size();
-        }
+    if (!snapshotInto(dir, mountPoint, {baseline, previous}, &files, &bytes, error)) {
+        QDir(dir).removeRecursively();
+        return {};
     }
 
     const QJsonObject manifest{
@@ -137,11 +157,30 @@ BackupInfo BackupManager::create(const QString& mountPoint, const QString& devic
     return infoFromManifest(dir, manifest);
 }
 
+void BackupManager::refreshBaseline(const QString& mountPoint, const QString& deviceKey) {
+    const QDir deviceDir(deviceDirectory(deviceKey));
+    const QString baseline = deviceDir.filePath(QLatin1String(kBaseline));
+    const QString next = baseline + QStringLiteral(".new");
+    QDir(next).removeRecursively();
+    if (!QDir().mkpath(next)) return;
+
+    const QList<BackupInfo> existing = list(deviceKey);
+    const QString previous = existing.isEmpty() ? QString() : existing.first().path;
+    QString error;
+    if (!snapshotInto(next, mountPoint, {baseline, previous}, nullptr, nullptr, &error)) {
+        QDir(next).removeRecursively();
+        return;
+    }
+    QDir(baseline).removeRecursively();
+    QDir().rename(next, baseline);
+}
+
 QList<BackupInfo> BackupManager::list(const QString& deviceKey) {
     QList<BackupInfo> result;
-    const QDir deviceDir(QDir(rootDirectory()).filePath(sanitize(deviceKey)));
+    const QDir deviceDir(deviceDirectory(deviceKey));
     const auto entries = deviceDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot, QDir::Name | QDir::Reversed);
     for (const QString& name : entries) {
+        if (name.startsWith(u'_')) continue;  // the baseline is not a backup
         const QString dir = deviceDir.filePath(name);
         const QJsonObject m = readManifest(dir);
         if (!m.isEmpty()) result.append(infoFromManifest(dir, m));
@@ -169,6 +208,17 @@ bool BackupManager::restore(const BackupInfo& backup, const QString& mountPoint,
             return false;
         }
     }
+    // A "Play Counts.bak" left from a later write would otherwise sit next to
+    // the restored "Play Counts"; it only records plays that were merged
+    // into a database that no longer exists.
+    const QString staleBackup = QDir(mountPoint).filePath(QStringLiteral("iPod_Control/iTunes/Play Counts.bak"));
+    bool backupHasIt = false;
+    for (const QJsonValue& v : files) {
+        if (v.toObject().value(QStringLiteral("path")).toString() == QLatin1String("iPod_Control/iTunes/Play Counts.bak")) {
+            backupHasIt = true;
+        }
+    }
+    if (!backupHasIt) QFile::remove(staleBackup);
     return true;
 }
 

@@ -34,6 +34,11 @@ public:
 
     static QList<BackupInfo> list(const QString& deviceKey);  // newest first
 
+    // Refreshes a hidden local copy of the database files right after a
+    // write, while Windows still has them cached. The next backup can then
+    // hard-link unchanged files instead of reading them over USB again.
+    static void refreshBaseline(const QString& mountPoint, const QString& deviceKey);
+
     // Copies a backup's files back onto the iPod.
     static bool restore(const BackupInfo& backup, const QString& mountPoint, QString* error);
 

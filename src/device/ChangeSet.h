@@ -75,6 +75,7 @@ struct ChangeResult {
     QString message;              // summary or error
     QStringList warnings;         // per-file problems that did not stop the write
     QString backupPath;
+    QString timing;               // per-stage durations, for diagnostics
 };
 
 }  // namespace mampod

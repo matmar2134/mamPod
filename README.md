@@ -163,6 +163,8 @@ The changes mamPod needs in libgpod are numbered patch files in [`patches/libgpo
 | `0005-artwork-append-offset` | Fixes artwork offsets in append mode, which on Windows deleted or mixed up album art on later writes |
 | `0006-parse-with-sysinfo-extended` | Adds `itdb_parse_with_sysinfo_extended()`. Device information must be known *before* the artwork database is parsed; supplying it afterwards left existing album art unrecognized, and the next write deleted it |
 
+| `0007-windows-play-counts-rename` | On Windows, renaming `Play Counts` to `Play Counts.bak` failed when an old `.bak` existed, leaving already-merged plays to be counted again |
+
 As a safety net, mamPod refuses to write to an iPod if songs are marked as having artwork but none of it can be read.
 
 These are candidates to send upstream to the Strawberry libgpod fork.

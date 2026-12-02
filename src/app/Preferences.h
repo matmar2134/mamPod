@@ -37,6 +37,7 @@ private:
     QComboBox* m_accent;
     QComboBox* m_lossless;
     QComboBox* m_bitrate;
+    QComboBox* m_cache;
     QCheckBox* m_skipDuplicates;
 };
 

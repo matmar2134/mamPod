@@ -1,0 +1,210 @@
+#include "library/SyncPlan.h"
+
+#include "media/Transcoder.h"
+
+#include <QHash>
+#include <QSet>
+
+#include <algorithm>
+#include <cstdlib>
+
+namespace mampod {
+namespace {
+
+QString folded(const QString& s) {
+    return s.trimmed().toCaseFolded();
+}
+
+// The same rules as adding songs and rebuilding: same artist and title, or
+// same artist, album and track number, with nearly the same length.
+QString titleKey(const Track& t) {
+    if (t.title.trimmed().isEmpty()) return {};
+    return folded(t.artist) + u'\x1f' + folded(t.title);
+}
+
+QString trackKey(const Track& t) {
+    if (t.album.trimmed().isEmpty() || t.trackNumber <= 0) return {};
+    return folded(t.artist) + u'\x1f' + folded(t.album) + u'\x1f' + QString::number(t.trackNumber);
+}
+
+bool selectedBy(const Track& t, const QSet<QString>& artists, const QSet<QString>& albums, const QSet<QString>& genres) {
+    if (!artists.isEmpty() && (artists.contains(folded(t.artist)) || artists.contains(folded(t.albumArtist))))
+        return true;
+    if (!albums.isEmpty() &&
+        albums.contains(SyncSettings::albumKey(t.albumArtist.isEmpty() ? t.artist : t.albumArtist, t.album)))
+        return true;
+    return !genres.isEmpty() && genres.contains(folded(t.genre));
+}
+
+// The library's values for the fields sync keeps in step, where the iPod's
+// differ. Ratings and play counts are stage 3.
+QHash<TrackField, QVariant> differingFields(const Track& lib, const Track& ipod) {
+    QHash<TrackField, QVariant> fields;
+    auto text = [&](TrackField field, const QString& a, const QString& b) {
+        if (a != b) fields.insert(field, a);
+    };
+    auto number = [&](TrackField field, int a, int b) {
+        if (a != b) fields.insert(field, a);
+    };
+    text(TrackField::Title, lib.title, ipod.title);
+    text(TrackField::Artist, lib.artist, ipod.artist);
+    text(TrackField::AlbumArtist, lib.albumArtist, ipod.albumArtist);
+    text(TrackField::Album, lib.album, ipod.album);
+    text(TrackField::Genre, lib.genre, ipod.genre);
+    text(TrackField::Composer, lib.composer, ipod.composer);
+    text(TrackField::Comment, lib.comment, ipod.comment);
+    number(TrackField::Year, lib.year, ipod.year);
+    number(TrackField::TrackNumber, lib.trackNumber, ipod.trackNumber);
+    number(TrackField::TrackCount, lib.trackCount, ipod.trackCount);
+    number(TrackField::DiscNumber, lib.discNumber, ipod.discNumber);
+    number(TrackField::DiscCount, lib.discCount, ipod.discCount);
+    if (lib.compilation != ipod.compilation) fields.insert(TrackField::Compilation, lib.compilation);
+    return fields;
+}
+
+}  // namespace
+
+QString SyncSettings::albumKey(const QString& artist, const QString& album) {
+    return folded(artist) + u'\x1f' + folded(album);
+}
+
+qint64 estimatedSizeOnIpod(const Track& t, const AddOptions& options) {
+    const QString& path = t.localPath;
+    if (path.isEmpty() || Transcoder::isNativeFormat(path)) return t.sizeBytes;
+    // Lossless files become ALAC (about the same size as FLAC); everything
+    // else, and lossless with the AAC setting, becomes AAC.
+    if (Transcoder::isLossless(path) && options.losslessTarget == LosslessTarget::Alac) return t.sizeBytes;
+    const qint64 aac = qint64(options.aacBitrateKbps) * 1000 / 8 * t.lengthMs / 1000;
+    return aac > 0 ? aac + 64 * 1024 : t.sizeBytes;  // plus artwork and headers
+}
+
+SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, const SyncSettings& settings,
+                       const QList<SyncLink>& links, const AddOptions& options) {
+    SyncPlan plan;
+    plan.freeBytes = ipod.device.freeBytes;
+
+    QHash<quint64, int> libraryIndex;
+    for (int i = 0; i < library.tracks.size(); ++i) libraryIndex.insert(library.tracks[i].id, i);
+    QHash<quint64, int> ipodIndex;
+    for (int i = 0; i < ipod.tracks.size(); ++i) ipodIndex.insert(ipod.tracks[i].id, i);
+
+    // Links to songs still on the iPod.
+    QHash<quint64, SyncLink> linkByIpod;
+    QHash<quint64, quint64> ipodByLibrary;
+    for (const SyncLink& link : links) {
+        if (!ipodIndex.contains(link.ipodTrackId)) continue;
+        linkByIpod.insert(link.ipodTrackId, link);
+        if (link.libraryTrackId && libraryIndex.contains(link.libraryTrackId))
+            ipodByLibrary.insert(link.libraryTrackId, link.ipodTrackId);
+    }
+
+    // 1. Wanted library songs, in library order.
+    QList<int> wanted;
+    switch (settings.mode) {
+    case SyncMode::Manual:
+        // Only what's already linked; those are kept up to date.
+        for (int i = 0; i < library.tracks.size(); ++i) {
+            if (ipodByLibrary.contains(library.tracks[i].id)) wanted.append(i);
+        }
+        break;
+    case SyncMode::Everything:
+        for (int i = 0; i < library.tracks.size(); ++i) wanted.append(i);
+        break;
+    case SyncMode::Selected: {
+        QSet<quint64> fromPlaylists;
+        const QSet<quint64> chosen(settings.playlists.begin(), settings.playlists.end());
+        for (const Playlist& p : library.playlists) {
+            if (p.kind != Playlist::Kind::Normal || !chosen.contains(p.id)) continue;
+            for (int index : p.trackIndexes) fromPlaylists.insert(library.tracks.value(index).id);
+        }
+        QSet<QString> artists, albums, genres;
+        for (const QString& a : settings.artists) artists.insert(folded(a));
+        for (const QString& a : settings.albums) albums.insert(a);
+        for (const QString& g : settings.genres) genres.insert(folded(g));
+        for (int i = 0; i < library.tracks.size(); ++i) {
+            const Track& t = library.tracks[i];
+            if (fromPlaylists.contains(t.id) || selectedBy(t, artists, albums, genres)) wanted.append(i);
+        }
+        break;
+    }
+    }
+
+    // 2. Unlinked iPod songs, indexed for adoption.
+    QHash<QString, QList<int>> unlinkedByTitle, unlinkedByTrack;
+    for (int i = 0; i < ipod.tracks.size(); ++i) {
+        const Track& t = ipod.tracks[i];
+        if (linkByIpod.contains(t.id)) continue;
+        if (const QString key = titleKey(t); !key.isEmpty()) unlinkedByTitle[key].append(i);
+        if (const QString key = trackKey(t); !key.isEmpty()) unlinkedByTrack[key].append(i);
+    }
+    QSet<quint64> adopted;  // iPod track ids
+    auto findAdoptable = [&](const Track& lib) -> int {
+        auto pick = [&](const QList<int>& candidates, qint64 tolerance) {
+            for (int i : candidates) {
+                const Track& t = ipod.tracks[i];
+                if (!adopted.contains(t.id) && std::abs(t.lengthMs - lib.lengthMs) <= tolerance) return i;
+            }
+            return -1;
+        };
+        int found = pick(unlinkedByTitle.value(titleKey(lib)), 3000);
+        if (found < 0) found = pick(unlinkedByTrack.value(trackKey(lib)), 2000);
+        return found;
+    };
+
+    // 3. Each wanted song: already there, adoptable, or to add.
+    QSet<quint64> keptIpod;  // iPod songs that stay
+    for (int li : std::as_const(wanted)) {
+        const Track& lib = library.tracks[li];
+        if (const quint64 ipodId = ipodByLibrary.value(lib.id)) {
+            keptIpod.insert(ipodId);
+            const SyncLink& link = linkByIpod[ipodId];
+            const Track& onIpod = ipod.tracks[ipodIndex.value(ipodId)];
+            if (!lib.missing && (lib.sizeBytes != link.sourceSize || lib.sourceModifiedMs != link.sourceModifiedMs)) {
+                plan.updateFiles.append(link);
+            } else if (auto fields = differingFields(lib, onIpod); !fields.isEmpty()) {
+                plan.updateInfo.append(TrackEdit{{ipodId}, fields, {}, false});
+            }
+            continue;
+        }
+        if (const int found = findAdoptable(lib); found >= 0) {
+            const Track& onIpod = ipod.tracks[found];
+            adopted.insert(onIpod.id);
+            keptIpod.insert(onIpod.id);
+            plan.adopt.append({lib.id, onIpod.id});
+            if (auto fields = differingFields(lib, onIpod); !fields.isEmpty())
+                plan.updateInfo.append(TrackEdit{{onIpod.id}, fields, {}, false});
+            continue;
+        }
+        if (lib.missing) {
+            plan.missing.append(lib.id);
+            continue;
+        }
+        plan.add.append(lib.id);
+        plan.bytesToAdd += estimatedSizeOnIpod(lib, options);
+    }
+
+    // 4. iPod songs that aren't wanted.
+    for (const Track& t : ipod.tracks) {
+        if (keptIpod.contains(t.id)) continue;
+        if (linkByIpod.contains(t.id)) {
+            // Copied from the library. In Manual mode, a song removed from the
+            // library stays on the iPod (the user put it there by hand).
+            if (settings.mode == SyncMode::Manual) continue;
+            plan.remove.append(t.id);
+            plan.bytesToRemove += t.sizeBytes;
+        } else if (settings.removeUnknown && settings.mode != SyncMode::Manual) {
+            plan.removeUnknown.append(t.id);
+            plan.bytesToRemove += t.sizeBytes;
+        } else {
+            ++plan.keepUnknown;
+        }
+    }
+    // Replacing a file: the old copy goes, the new one comes.
+    for (const SyncLink& link : std::as_const(plan.updateFiles)) {
+        plan.bytesToRemove += ipod.tracks[ipodIndex.value(link.ipodTrackId)].sizeBytes;
+        plan.bytesToAdd += estimatedSizeOnIpod(library.tracks[libraryIndex.value(link.libraryTrackId)], options);
+    }
+    return plan;
+}
+
+}  // namespace mampod

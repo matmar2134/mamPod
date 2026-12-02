@@ -1,0 +1,89 @@
+#pragma once
+
+#include "device/ChangeSet.h"
+#include "library/Track.h"
+
+#include <QList>
+#include <QString>
+#include <QStringList>
+
+namespace mampod {
+
+// What sync puts on an iPod (docs/library-and-sync.md, "What goes on the iPod").
+enum class SyncMode {
+    Manual,      // nothing automatic: only songs dragged over, kept up to date
+    Everything,  // the whole library
+    Selected,    // chosen playlists, artists, albums and genres
+};
+
+struct SyncSettings {
+    SyncMode mode = SyncMode::Manual;
+    // Selected mode. Playlists are library playlist ids; artists match the
+    // artist or album artist; albums use albumKey(); all case-insensitive.
+    QList<quint64> playlists;
+    QStringList artists;
+    QStringList albums;
+    QStringList genres;
+    // Remove iPod songs that didn't come from the library. Off by default.
+    bool removeUnknown = false;
+
+    static QString albumKey(const QString& artist, const QString& album);
+    bool operator==(const SyncSettings&) const = default;
+};
+
+// Which library song an iPod song was copied from (a device_tracks row).
+struct SyncLink {
+    quint64 ipodTrackId = 0;
+    quint64 libraryTrackId = 0;    // 0: came from the library, but that song was removed
+    qint64 sourceSize = 0;         // the library file when it was copied
+    qint64 sourceModifiedMs = 0;
+    bool operator==(const SyncLink&) const = default;
+};
+
+struct SyncPlan {
+    // Wanted library songs that aren't on the iPod yet.
+    QList<quint64> add;
+    // iPod songs that match a wanted library song (copied by iTunes or before
+    // the library existed): linked instead of copied again.
+    struct Adoption {
+        quint64 libraryTrackId = 0;
+        quint64 ipodTrackId = 0;
+    };
+    QList<Adoption> adopt;
+    // Linked songs whose library file changed since it was copied: the iPod
+    // copy is replaced.
+    QList<SyncLink> updateFiles;
+    // Tag changes to bring iPod songs in line with the library (iPod track ids).
+    QList<TrackEdit> updateInfo;
+    // iPod songs copied from the library that are no longer wanted.
+    QList<quint64> remove;
+    // iPod songs that didn't come from the library: removed only when the
+    // settings say so, otherwise kept.
+    QList<quint64> removeUnknown;
+    int keepUnknown = 0;
+    // Wanted songs whose file is missing; skipped.
+    QList<quint64> missing;
+
+    qint64 bytesToAdd = 0;       // estimated, after conversion
+    qint64 bytesToRemove = 0;
+    qint64 freeBytes = 0;        // free space on the iPod now
+
+    qint64 bytesNeeded() const { return bytesToAdd - bytesToRemove; }
+    bool fits() const { return bytesNeeded() <= freeBytes; }
+    bool isEmpty() const {
+        return add.isEmpty() && adopt.isEmpty() && updateFiles.isEmpty() && updateInfo.isEmpty() &&
+               remove.isEmpty() && removeUnknown.isEmpty();
+    }
+};
+
+// Builds the plan without changing anything. `library` is the library
+// snapshot (track ids are library ids), `ipod` the iPod's, `links` the
+// device_tracks rows for this iPod. Links to songs no longer on the iPod are
+// ignored.
+SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, const SyncSettings& settings,
+                       const QList<SyncLink>& links, const AddOptions& options);
+
+// Estimated size of a library song once on the iPod (after conversion).
+qint64 estimatedSizeOnIpod(const Track& libraryTrack, const AddOptions& options);
+
+}  // namespace mampod

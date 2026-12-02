@@ -1,6 +1,7 @@
 #pragma once
 
 #include "device/ChangeSet.h"
+#include "library/SyncPlan.h"
 #include "library/Track.h"
 #include "media/TagReader.h"
 
@@ -76,6 +77,14 @@ public:
     // Builds the snapshot described in LibrarySession.h.
     IpodSnapshot snapshot() const;
 
+    // Sync (stage 2), per iPod. deviceKey is DeviceInfo::backupKey.
+    SyncSettings syncSettings(const QString& deviceKey) const;  // defaults if never set
+    bool setSyncSettings(const QString& deviceKey, const QString& name, const SyncSettings& settings);
+    QList<SyncLink> syncLinks(const QString& deviceKey) const;
+    // Adds or replaces these links, and forgets the given iPod songs.
+    bool setSyncLinks(const QString& deviceKey, const QList<SyncLink>& links,
+                      const QList<quint64>& removeIpodTrackIds = {});
+
     QString lastError() const { return m_lastError; }
 
     static QString fileTypeFor(const QString& path, const AudioTags& tags);
@@ -83,6 +92,7 @@ public:
 private:
     bool exec(const QString& sql);
     bool migrate(int fromVersion);
+    qint64 deviceId(const QString& deviceKey, bool create);
     void backupIfDue(bool force);
 
     QString m_connection;

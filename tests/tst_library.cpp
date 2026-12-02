@@ -4,7 +4,9 @@
 
 #include "FakeIpod.h"
 
+#include "library/LibraryDatabase.h"
 #include "library/LibrarySession.h"
+#include "library/SyncPlan.h"
 #include "media/TagReader.h"
 
 #include <QDir>
@@ -106,6 +108,8 @@ private Q_SLOTS:
     void artworkEdits();
     void playlistsAndRemoval();
     void keptAcrossRestarts();
+    void syncPlans();
+    void syncSettingsAndLinksAreStored();
 
 private:
     QString dbPath() const { return m_tmp.filePath(QStringLiteral("data/library.sqlite")); }
@@ -402,6 +406,176 @@ void LibraryTest::keptAcrossRestarts() {
     QVERIFY(!lib.find(QStringLiteral("One")));
     QVERIFY(lib.find(QStringLiteral("Six")));  // outside the folder: stays
     QVERIFY(QFileInfo::exists(onePath));
+}
+
+namespace {
+
+Track song(quint64 id, const QString& artist, const QString& title, qint64 lengthMs, qint64 size,
+           const QString& path = {}) {
+    Track t;
+    t.id = id;
+    t.artist = artist;
+    t.title = title;
+    t.lengthMs = lengthMs;
+    t.sizeBytes = size;
+    t.localPath = path;
+    t.sourceModifiedMs = 1000;
+    return t;
+}
+
+QList<quint64> ids(const QList<SyncPlan::Adoption>& adoptions) {
+    QList<quint64> result;
+    for (const auto& a : adoptions) result << a.libraryTrackId << a.ipodTrackId;
+    return result;
+}
+
+}  // namespace
+
+void LibraryTest::syncPlans() {
+    IpodSnapshot library;
+    library.tracks << song(1, QStringLiteral("X"), QStringLiteral("A"), 200000, 5000000, QStringLiteral("C:/m/a.mp3"))
+                   << song(2, QStringLiteral("X"), QStringLiteral("B"), 180000, 30000000, QStringLiteral("C:/m/b.flac"))
+                   << song(3, QStringLiteral("Y"), QStringLiteral("C"), 150000, 4000000, QStringLiteral("C:/m/c.mp3"))
+                   << song(4, QStringLiteral("Z"), QStringLiteral("D"), 240000, 6000000, QStringLiteral("C:/m/d.mp3"));
+    library.tracks[2].missing = true;
+    library.tracks[3].genre = QStringLiteral("Jazz");
+    Playlist favourites;
+    favourites.id = 7;
+    favourites.name = QStringLiteral("Favourites");
+    favourites.trackIndexes = {0};
+    library.playlists << favourites;
+
+    IpodSnapshot ipod;
+    ipod.device.freeBytes = 100000000;
+    ipod.tracks << song(10, QStringLiteral("x"), QStringLiteral("A"), 200000, 5000000)    // linked to 1, artist differs
+                << song(11, QStringLiteral("X"), QStringLiteral("B"), 181000, 25000000)   // unlinked copy of 2
+                << song(12, QStringLiteral("W"), QStringLiteral("Gone"), 100000, 3000000) // from the library, removed since
+                << song(13, QStringLiteral("V"), QStringLiteral("Mine"), 90000, 2000000); // not from the library
+    QList<SyncLink> links = {{10, 1, 5000000, 1000}, {12, 0, 3000000, 1000}, {99, 4, 1, 1}};  // 99: no longer on the iPod
+
+    AddOptions options;
+    SyncSettings settings;
+    settings.mode = SyncMode::Everything;
+    SyncPlan plan = buildSyncPlan(library, ipod, settings, links, options);
+    QCOMPARE(plan.add, QList<quint64>({4}));
+    QCOMPARE(plan.missing, QList<quint64>({3}));
+    QCOMPARE(ids(plan.adopt), QList<quint64>({2, 11}));
+    QVERIFY(plan.updateFiles.isEmpty());
+    QCOMPARE(plan.updateInfo.size(), 1);
+    QCOMPARE(plan.updateInfo[0].trackIds, QList<quint64>({10}));
+    QCOMPARE(plan.updateInfo[0].fields.value(TrackField::Artist).toString(), QStringLiteral("X"));
+    QCOMPARE(plan.updateInfo[0].fields.size(), 1);
+    QCOMPARE(plan.remove, QList<quint64>({12}));
+    QVERIFY(plan.removeUnknown.isEmpty());
+    QCOMPARE(plan.keepUnknown, 1);
+    QCOMPARE(plan.bytesToAdd, 6000000);
+    QCOMPARE(plan.bytesToRemove, 3000000);
+    QVERIFY(plan.fits());
+
+    // Removing songs that aren't from the library only when asked.
+    settings.removeUnknown = true;
+    plan = buildSyncPlan(library, ipod, settings, links, options);
+    QCOMPARE(plan.removeUnknown, QList<quint64>({13}));
+    QCOMPARE(plan.keepUnknown, 0);
+
+    // A changed library file is copied again.
+    links[0].sourceSize = 4999999;
+    plan = buildSyncPlan(library, ipod, settings, links, options);
+    QCOMPARE(plan.updateFiles.size(), 1);
+    QCOMPARE(plan.updateFiles[0].ipodTrackId, quint64(10));
+    QVERIFY(plan.updateInfo.isEmpty());  // the new copy brings the new tags
+    QCOMPARE(plan.bytesToRemove, 3000000 + 2000000 + 5000000);
+    links[0].sourceSize = 5000000;
+
+    // Manual: only linked songs, kept up to date; nothing added or removed.
+    settings = {};
+    plan = buildSyncPlan(library, ipod, settings, links, options);
+    QVERIFY(plan.add.isEmpty());
+    QVERIFY(plan.adopt.isEmpty());
+    QVERIFY(plan.remove.isEmpty());
+    QCOMPARE(plan.updateInfo.size(), 1);
+    QCOMPARE(plan.keepUnknown, 2);  // 11 and 13; 12 stays as well
+
+    // Selected: a playlist and a genre.
+    settings.mode = SyncMode::Selected;
+    settings.playlists = {7};
+    settings.genres = {QStringLiteral("jazz")};
+    plan = buildSyncPlan(library, ipod, settings, links, options);
+    QCOMPARE(plan.add, QList<quint64>({4}));
+    QVERIFY(plan.adopt.isEmpty());
+    QCOMPARE(plan.remove, QList<quint64>({12}));
+    QCOMPARE(plan.keepUnknown, 2);
+
+    settings.playlists.clear();
+    settings.genres.clear();
+    settings.albums = {SyncSettings::albumKey(QStringLiteral("X"), QString())};
+    plan = buildSyncPlan(library, ipod, settings, links, options);
+    QCOMPARE(ids(plan.adopt), QList<quint64>({2, 11}));
+    QVERIFY(plan.add.isEmpty());
+
+    // Not enough space.
+    settings.mode = SyncMode::Everything;
+    ipod.device.freeBytes = 1000;
+    QVERIFY(!buildSyncPlan(library, ipod, settings, links, options).fits());
+
+    // Size estimates after conversion.
+    const Track& flac = library.tracks[1];
+    QCOMPARE(estimatedSizeOnIpod(flac, options), flac.sizeBytes);  // ALAC: about the same
+    options.losslessTarget = LosslessTarget::Aac;
+    options.aacBitrateKbps = 256;
+    QCOMPARE(estimatedSizeOnIpod(flac, options), qint64(256000 / 8 * 180 + 64 * 1024));
+    QCOMPARE(estimatedSizeOnIpod(library.tracks[0], options), library.tracks[0].sizeBytes);  // MP3 as is
+}
+
+void LibraryTest::syncSettingsAndLinksAreStored() {
+    const QString path = m_tmp.filePath(QStringLiteral("sync/library.sqlite"));
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QList<quint64> trackIds;
+    {
+        LibraryDatabase db;
+        QString error;
+        QVERIFY2(db.open(path, &error), qPrintable(error));
+        AudioTags tags;
+        tags.title = QStringLiteral("One");
+        trackIds << db.insertTrack(QStringLiteral("C:/m/one.mp3"), 100, 5, tags);
+        tags.title = QStringLiteral("Two");
+        trackIds << db.insertTrack(QStringLiteral("C:/m/two.mp3"), 200, 6, tags);
+        QVERIFY(trackIds[0] && trackIds[1]);
+
+        QCOMPARE(db.syncSettings(QStringLiteral("SERIAL1")), SyncSettings());  // never set: Manual
+        SyncSettings settings;
+        settings.mode = SyncMode::Selected;
+        settings.playlists = {3, 9};
+        settings.artists = {QStringLiteral("Clipse")};
+        settings.albums = {SyncSettings::albumKey(QStringLiteral("Clipse"), QStringLiteral("Hell Hath No Fury"))};
+        settings.genres = {QStringLiteral("Hip-Hop")};
+        settings.removeUnknown = true;
+        QVERIFY2(db.setSyncSettings(QStringLiteral("SERIAL1"), QStringLiteral("polgePod"), settings),
+                 qPrintable(db.lastError()));
+        QCOMPARE(db.syncSettings(QStringLiteral("SERIAL1")), settings);
+        QCOMPARE(db.syncSettings(QStringLiteral("SERIAL2")), SyncSettings());
+
+        const QList<SyncLink> links = {{1001, trackIds[0], 100, 5}, {1002, trackIds[1], 200, 6}};
+        QVERIFY2(db.setSyncLinks(QStringLiteral("SERIAL1"), links), qPrintable(db.lastError()));
+        QCOMPARE(db.syncLinks(QStringLiteral("SERIAL1")), links);
+        QVERIFY(db.syncLinks(QStringLiteral("SERIAL2")).isEmpty());
+
+        // Replaced and forgotten.
+        QVERIFY(db.setSyncLinks(QStringLiteral("SERIAL1"), {{1002, trackIds[1], 250, 7}}, {1001}));
+        QCOMPARE(db.syncLinks(QStringLiteral("SERIAL1")), QList<SyncLink>({{1002, trackIds[1], 250, 7}}));
+
+        // Removing the library song keeps the link, without the library id.
+        QVERIFY(db.removeTracks({trackIds[1]}));
+        QCOMPARE(db.syncLinks(QStringLiteral("SERIAL1")), QList<SyncLink>({{1002, 0, 250, 7}}));
+    }
+    LibraryDatabase reopened;
+    QString error;
+    QVERIFY2(reopened.open(path, &error), qPrintable(error));
+    QCOMPARE(reopened.syncSettings(QStringLiteral("SERIAL1")).mode, SyncMode::Selected);
+    QCOMPARE(reopened.syncLinks(QStringLiteral("SERIAL1")).size(), 1);
+    const IpodSnapshot snapshot = reopened.snapshot();
+    QCOMPARE(snapshot.tracks.size(), 1);
+    QCOMPARE(snapshot.tracks[0].sourceModifiedMs, qint64(5));
 }
 
 QTEST_MAIN(LibraryTest)

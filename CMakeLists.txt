@@ -138,6 +138,8 @@ add_library(mampod_ui STATIC
   src/app/Preferences.h
   src/app/TrackEditDialog.cpp
   src/app/TrackEditDialog.h
+  src/app/TrackTableView.cpp
+  src/app/TrackTableView.h
   src/library/TrackFilterProxy.cpp
   src/library/TrackFilterProxy.h
   src/library/TrackTableModel.cpp

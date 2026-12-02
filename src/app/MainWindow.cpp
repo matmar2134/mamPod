@@ -6,6 +6,7 @@
 #include "app/PlaylistSidebar.h"
 #include "app/Preferences.h"
 #include "app/TrackEditDialog.h"
+#include "app/TrackTableView.h"
 #include "device/DeviceSession.h"
 #include "device/DeviceWatcher.h"
 #include "device/Ejector.h"
@@ -462,7 +463,7 @@ void MainWindow::buildUi() {
     });
 
     // --- Track table -------------------------------------------------------
-    m_table = new QTableView(this);
+    m_table = new TrackTableView(this);
     m_table->setModel(m_proxy);
     m_table->setSortingEnabled(true);
     m_table->sortByColumn(TrackTableModel::Artist, Qt::AscendingOrder);

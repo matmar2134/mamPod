@@ -23,6 +23,7 @@ struct Track {
     QString fileType;
     QString ipodPath;         // ":iPod_Control:Music:F00:ABCD.mp3"
     QString localPath;        // library songs: the file on the computer
+    qint64 sourceModifiedMs = 0;  // library songs: the file's modification time
     int trackNumber = 0;
     int trackCount = 0;
     int discNumber = 0;

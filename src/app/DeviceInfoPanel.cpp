@@ -4,6 +4,7 @@
 #include <QLabel>
 #include <QLocale>
 #include <QProgressBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 
 namespace mampod {
@@ -98,6 +99,13 @@ void DeviceInfoPanel::clear() {
     m_details->clear();
     m_usage->hide();
     m_usageText->hide();
+}
+
+void DeviceInfoPanel::addSyncSettingsAction(QAction* action) {
+    auto* button = new QToolButton(this);
+    button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+    button->setDefaultAction(action);
+    layout()->addWidget(button);
 }
 
 }  // namespace mampod

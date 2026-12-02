@@ -1,5 +1,8 @@
 #include "library/LibraryDatabase.h"
 
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QAtomicInt>
 #include <QDate>
 #include <QDateTime>
@@ -14,7 +17,7 @@
 namespace mampod {
 namespace {
 
-constexpr int kSchemaVersion = 1;
+constexpr int kSchemaVersion = 2;
 constexpr int kBackupsKept = 5;
 
 QAtomicInt g_connectionCounter;
@@ -23,7 +26,7 @@ QAtomicInt g_connectionCounter;
 const char* const kTrackColumns =
     "id, path, title, artist, album_artist, album, genre, composer, comment, year, track_number, "
     "track_count, disc_number, disc_count, compilation, length_ms, bitrate, sample_rate, file_type, "
-    "size, has_artwork, rating, play_count, skip_count, last_played, date_added, missing";
+    "size, has_artwork, rating, play_count, skip_count, last_played, date_added, missing, modified_ms";
 
 Track readTrack(const QSqlQuery& q) {
     Track t;
@@ -54,6 +57,7 @@ Track readTrack(const QSqlQuery& q) {
     if (const qint64 ms = q.value(24).toLongLong(); ms > 0) t.lastPlayed = QDateTime::fromMSecsSinceEpoch(ms);
     if (const qint64 ms = q.value(25).toLongLong(); ms > 0) t.added = QDateTime::fromMSecsSinceEpoch(ms);
     t.missing = q.value(26).toBool();
+    t.sourceModifiedMs = q.value(27).toLongLong();
     t.mediaType = 0x01;  // audio
     return t;
 }
@@ -222,6 +226,41 @@ bool LibraryDatabase::migrate(int fromVersion) {
             "  track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE)",
             "CREATE INDEX playlist_items_by_playlist ON playlist_items(playlist_id, position)",
             "CREATE INDEX playlist_items_by_track ON playlist_items(track_id)",
+        };
+        for (const char* sql : statements) {
+            if (!exec(QString::fromLatin1(sql))) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (ok && fromVersion < 2) {
+        // Sync (stage 2). device_tracks.library_track_id has no foreign key:
+        // when a library song is removed the row stays, with NULL, so sync
+        // still knows the iPod copy came from the library.
+        const char* const statements[] = {
+            "CREATE TABLE devices ("
+            "  id INTEGER PRIMARY KEY,"
+            "  device_key TEXT NOT NULL UNIQUE,"
+            "  name TEXT,"
+            "  sync_mode INTEGER NOT NULL DEFAULT 0,"
+            "  selection TEXT,"
+            "  remove_unknown INTEGER NOT NULL DEFAULT 0,"
+            "  last_sync INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE device_tracks ("
+            "  device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,"
+            "  ipod_track_id INTEGER NOT NULL,"
+            "  library_track_id INTEGER,"
+            "  source_size INTEGER NOT NULL DEFAULT 0,"
+            "  source_modified_ms INTEGER NOT NULL DEFAULT 0,"
+            "  play_count INTEGER NOT NULL DEFAULT 0,"
+            "  skip_count INTEGER NOT NULL DEFAULT 0,"
+            "  rating INTEGER NOT NULL DEFAULT 0,"
+            "  PRIMARY KEY (device_id, ipod_track_id))",
+            "CREATE INDEX device_tracks_by_library ON device_tracks(library_track_id)",
+            "CREATE TRIGGER tracks_removed_from_library AFTER DELETE ON tracks BEGIN"
+            "  UPDATE device_tracks SET library_track_id = NULL WHERE library_track_id = OLD.id;"
+            " END",
         };
         for (const char* sql : statements) {
             if (!exec(QString::fromLatin1(sql))) {
@@ -614,6 +653,155 @@ IpodSnapshot LibraryDatabase::snapshot() const {
         }
     }
     return s;
+}
+
+// --- Sync ------------------------------------------------------------------
+
+namespace {
+
+// iPod track ids (libgpod dbids) are random unsigned 64-bit numbers; SQLite
+// integers are signed. Store the same bits as a signed number.
+QVariant toSqlId(quint64 id) {
+    return QVariant(static_cast<qint64>(id));
+}
+
+quint64 fromSqlId(const QVariant& value) {
+    return static_cast<quint64>(value.toLongLong());
+}
+
+QByteArray selectionJson(const SyncSettings& settings) {
+    QJsonArray playlists;
+    for (quint64 id : settings.playlists) playlists.append(QString::number(id));
+    QJsonObject o;
+    o.insert(QStringLiteral("playlists"), playlists);
+    o.insert(QStringLiteral("artists"), QJsonArray::fromStringList(settings.artists));
+    o.insert(QStringLiteral("albums"), QJsonArray::fromStringList(settings.albums));
+    o.insert(QStringLiteral("genres"), QJsonArray::fromStringList(settings.genres));
+    return QJsonDocument(o).toJson(QJsonDocument::Compact);
+}
+
+void readSelection(const QByteArray& json, SyncSettings* settings) {
+    const QJsonObject o = QJsonDocument::fromJson(json).object();
+    for (const QJsonValue& v : o.value(QStringLiteral("playlists")).toArray())
+        settings->playlists.append(v.toString().toULongLong());
+    auto strings = [&](const char* key) {
+        QStringList list;
+        for (const QJsonValue& v : o.value(QLatin1String(key)).toArray()) list.append(v.toString());
+        return list;
+    };
+    settings->artists = strings("artists");
+    settings->albums = strings("albums");
+    settings->genres = strings("genres");
+}
+
+}  // namespace
+
+qint64 LibraryDatabase::deviceId(const QString& deviceKey, bool create) {
+    QSqlDatabase db = QSqlDatabase::database(m_connection);
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("SELECT id FROM devices WHERE device_key = ?"));
+    q.addBindValue(deviceKey);
+    if (q.exec() && q.next()) return q.value(0).toLongLong();
+    if (!create || deviceKey.isEmpty()) return 0;
+    QSqlQuery insert(db);
+    insert.prepare(QStringLiteral("INSERT INTO devices (device_key) VALUES (?)"));
+    insert.addBindValue(deviceKey);
+    if (!insert.exec()) {
+        m_lastError = insert.lastError().text();
+        return 0;
+    }
+    return insert.lastInsertId().toLongLong();
+}
+
+SyncSettings LibraryDatabase::syncSettings(const QString& deviceKey) const {
+    SyncSettings settings;
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("SELECT sync_mode, selection, remove_unknown FROM devices WHERE device_key = ?"));
+    q.addBindValue(deviceKey);
+    if (q.exec() && q.next()) {
+        const int mode = q.value(0).toInt();
+        if (mode >= int(SyncMode::Manual) && mode <= int(SyncMode::Selected)) settings.mode = SyncMode(mode);
+        readSelection(q.value(1).toByteArray(), &settings);
+        settings.removeUnknown = q.value(2).toBool();
+    }
+    return settings;
+}
+
+bool LibraryDatabase::setSyncSettings(const QString& deviceKey, const QString& name, const SyncSettings& settings) {
+    const qint64 id = deviceId(deviceKey, true);
+    if (!id) return false;
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral(
+        "UPDATE devices SET name = ?, sync_mode = ?, selection = ?, remove_unknown = ? WHERE id = ?"));
+    q.addBindValue(name);
+    q.addBindValue(int(settings.mode));
+    q.addBindValue(QString::fromUtf8(selectionJson(settings)));
+    q.addBindValue(settings.removeUnknown ? 1 : 0);
+    q.addBindValue(id);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return true;
+}
+
+QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
+    QList<SyncLink> links;
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.setForwardOnly(true);
+    q.prepare(QStringLiteral(
+        "SELECT ipod_track_id, library_track_id, source_size, source_modified_ms FROM device_tracks "
+        "WHERE device_id = (SELECT id FROM devices WHERE device_key = ?) ORDER BY rowid"));
+    q.addBindValue(deviceKey);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return links;
+    }
+    while (q.next()) {
+        SyncLink link;
+        link.ipodTrackId = fromSqlId(q.value(0));
+        link.libraryTrackId = q.value(1).isNull() ? 0 : q.value(1).toULongLong();
+        link.sourceSize = q.value(2).toLongLong();
+        link.sourceModifiedMs = q.value(3).toLongLong();
+        links.append(link);
+    }
+    return links;
+}
+
+bool LibraryDatabase::setSyncLinks(const QString& deviceKey, const QList<SyncLink>& links,
+                                   const QList<quint64>& removeIpodTrackIds) {
+    const qint64 id = deviceId(deviceKey, true);
+    if (!id) return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connection);
+    QSqlQuery remove(db);
+    remove.prepare(QStringLiteral("DELETE FROM device_tracks WHERE device_id = ? AND ipod_track_id = ?"));
+    for (quint64 ipodId : removeIpodTrackIds) {
+        remove.addBindValue(id);
+        remove.addBindValue(toSqlId(ipodId));
+        if (!remove.exec()) {
+            m_lastError = remove.lastError().text();
+            return false;
+        }
+    }
+    QSqlQuery upsert(db);
+    upsert.prepare(QStringLiteral(
+        "INSERT INTO device_tracks (device_id, ipod_track_id, library_track_id, source_size, source_modified_ms) "
+        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(device_id, ipod_track_id) DO UPDATE SET "
+        "library_track_id = excluded.library_track_id, source_size = excluded.source_size, "
+        "source_modified_ms = excluded.source_modified_ms"));
+    for (const SyncLink& link : links) {
+        upsert.addBindValue(id);
+        upsert.addBindValue(toSqlId(link.ipodTrackId));
+        upsert.addBindValue(link.libraryTrackId ? QVariant(link.libraryTrackId)
+                                                : QVariant(QMetaType::fromType<qulonglong>()));
+        upsert.addBindValue(link.sourceSize);
+        upsert.addBindValue(link.sourceModifiedMs);
+        if (!upsert.exec()) {
+            m_lastError = upsert.lastError().text();
+            return false;
+        }
+    }
+    return true;
 }
 
 }  // namespace mampod

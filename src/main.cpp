@@ -1,6 +1,7 @@
 #include "app/MainWindow.h"
 #include "app/Preferences.h"
 #include "device/ChangeSet.h"
+#include "library/SyncPlan.h"
 #include "device/DeviceSession.h"
 #include "library/LibrarySession.h"
 #include "library/Track.h"
@@ -34,6 +35,10 @@ int main(int argc, char* argv[]) {
     qRegisterMetaType<mampod::ChangeResult>();
     qRegisterMetaType<mampod::RebuildPlan>();
     qRegisterMetaType<mampod::LibraryScanResult>();
+    qRegisterMetaType<mampod::SyncSettings>();
+    qRegisterMetaType<mampod::SyncPlan>();
+    qRegisterMetaType<mampod::SyncJob>();
+    qRegisterMetaType<QList<mampod::SyncLink>>();
 
     mampod::Preferences::load().applyTheme();
 

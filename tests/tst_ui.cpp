@@ -8,6 +8,7 @@
 
 #include "app/MainWindow.h"
 #include "app/PlaylistSidebar.h"
+#include "app/SyncDialogs.h"
 #include "app/TrackTableView.h"
 #include "device/ChangeSet.h"
 #include "device/DeviceWatcher.h"
@@ -19,6 +20,8 @@
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QCheckBox>
+#include <QDialogButtonBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QFile>
@@ -29,11 +32,16 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QMessageBox>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QSpinBox>
 #include <QTableView>
+#include <QTabWidget>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QTreeWidget>
 #include <QScrollBar>
 #include <QtTest>
 
@@ -46,6 +54,9 @@ private Q_SLOTS:
     void initTestCase();
     void opensFolderAndShowsSongs();
     void librarySourcesAndCopy();
+    void syncSettingsRoundTrip();
+    void syncPreviewCountsAndSpace();
+    void syncsWithFakeIpod();
     void sortsNaturallyAndFilters();
     void renamesIpodFromDeviceMenu();
     void editsTableCellsAndReopens();
@@ -71,6 +82,10 @@ void UiTest::initTestCase() {
     qRegisterMetaType<ChangeResult>();
     qRegisterMetaType<RebuildPlan>();
     qRegisterMetaType<LibraryScanResult>();
+    qRegisterMetaType<SyncSettings>();
+    qRegisterMetaType<SyncPlan>();
+    qRegisterMetaType<SyncJob>();
+    qRegisterMetaType<QList<SyncLink>>();
 }
 
 void UiTest::opensFolderAndShowsSongs() {
@@ -177,6 +192,201 @@ void UiTest::librarySourcesAndCopy() {
     QVERIFY(QFile::exists(audio));
     sidebar->setCurrentRow(ipodRow);
     QCOMPARE(table->model()->rowCount(), 3);
+}
+
+void UiTest::syncSettingsRoundTrip() {
+    IpodSnapshot library;
+    library.playlists.append(Playlist{7, QStringLiteral("Favorites"), Playlist::Kind::Normal, {}});
+    Track song;
+    song.artist = QStringLiteral("Artist");
+    song.albumArtist = QStringLiteral("Album artist");
+    song.album = QStringLiteral("Album");
+    song.genre = QStringLiteral("Rock");
+    library.tracks.append(song);
+
+    SyncSettingsDialog defaults(QStringLiteral("Test iPod"), library, {});
+    QCOMPARE(defaults.settings(), SyncSettings{});
+    QVERIFY(!defaults.findChild<QLineEdit*>()->isEnabled());
+    QVERIFY(!defaults.findChild<QCheckBox*>()->isEnabled());
+
+    SyncSettings expected;
+    expected.mode = SyncMode::Selected;
+    expected.playlists = {7};
+    expected.artists = {song.albumArtist};
+    expected.albums = {SyncSettings::albumKey(song.albumArtist, song.album)};
+    expected.genres = {song.genre};
+    expected.removeUnknown = true;
+    SyncSettingsDialog dialog(QStringLiteral("Test iPod"), library, expected);
+    dialog.show();
+    QCOMPARE(dialog.settings(), expected);
+    auto* tabs = dialog.findChild<QTabWidget*>();
+    QCOMPARE(tabs->count(), 4);
+    auto* playlists = qobject_cast<QListWidget*>(tabs->widget(0));
+    QVERIFY(playlists);
+    auto* filter = dialog.findChild<QLineEdit*>();
+    filter->setText(QStringLiteral("no matching choices"));
+    QVERIFY(playlists->item(0)->isHidden());
+    QCOMPARE(dialog.settings(), expected);
+    filter->clear();
+    QVERIFY(!playlists->item(0)->isHidden());
+    playlists->item(0)->setCheckState(Qt::Unchecked);
+    expected.playlists.clear();
+    dialog.findChild<QCheckBox*>()->click();
+    expected.removeUnknown = false;
+    QCOMPARE(dialog.settings(), expected);
+}
+
+void UiTest::syncPreviewCountsAndSpace() {
+    IpodSnapshot library, ipod;
+    Track song;
+    song.title = QStringLiteral("Library song");
+    song.id = 1;
+    library.tracks.append(song);
+    song.id = 2;
+    song.title = QStringLiteral("iPod song");
+    ipod.tracks.append(song);
+
+    SyncPlan plan;
+    plan.add = {1};
+    plan.adopt = {{1, 2}};
+    plan.updateFiles = {{2, 1}};
+    plan.updateInfo = {TrackEdit{{2}, {}, {}, false}};
+    plan.remove = {2};
+    plan.removeUnknown = {2};
+    plan.keptUnknownIds = {2};
+    plan.keepUnknown = 1;
+    plan.missing = {1};
+    plan.bytesToAdd = 100;
+    plan.bytesToRemove = 20;
+    plan.freeBytes = 79;
+
+    SyncPreviewDialog dialog(library, ipod, plan);
+    auto* tree = dialog.findChild<QTreeWidget*>();
+    QVERIFY(tree);
+    const QStringList headings{
+        QStringLiteral("Not from your library — will be removed (1)"),
+        QStringLiteral("To add (1)"),
+        QStringLiteral("Already on the iPod — won't be copied again (1)"),
+        QStringLiteral("Changed files to replace (1)"),
+        QStringLiteral("Tag updates (1)"),
+        QStringLiteral("To remove (1)"),
+        QStringLiteral("Kept (not from your library) (1)"),
+        QStringLiteral("Missing files (skipped) (1)"),
+    };
+    QCOMPARE(tree->topLevelItemCount(), headings.size());
+    for (int i = 0; i < headings.size(); ++i) {
+        QCOMPARE(tree->topLevelItem(i)->text(0), headings.at(i));
+        QCOMPARE(tree->topLevelItem(i)->childCount(), 1);
+    }
+    QCOMPARE(tree->topLevelItem(0)->child(0)->text(0), QStringLiteral("iPod song"));
+    QCOMPARE(tree->topLevelItem(1)->child(0)->text(0), QStringLiteral("Library song"));
+    const auto syncButton = [](const SyncPreviewDialog& preview) -> QAbstractButton* {
+        auto* buttons = preview.findChild<QDialogButtonBox*>();
+        for (auto* button : buttons->buttons()) {
+            if (buttons->buttonRole(button) == QDialogButtonBox::AcceptRole) return button;
+        }
+        return nullptr;
+    };
+    QVERIFY(syncButton(dialog) && !syncButton(dialog)->isEnabled());
+    ++plan.freeBytes;
+    SyncPreviewDialog fits(library, ipod, plan);
+    QVERIFY(syncButton(fits) && syncButton(fits)->isEnabled());
+}
+
+void UiTest::syncsWithFakeIpod() {
+    if (test::ffmpeg().isEmpty()) QSKIP("ffmpeg is needed to generate the test audio");
+    const QByteArray previousData = qgetenv("MAMPOD_DATA_DIR");
+    qputenv("MAMPOD_DATA_DIR", m_tmp.filePath(QStringLiteral("sync-data")).toUtf8());
+    const auto restoreData = qScopeGuard([previousData] { qputenv("MAMPOD_DATA_DIR", previousData); });
+    const QString dir = m_tmp.filePath(QStringLiteral("sync-ipod"));
+    const QString audio = m_tmp.filePath(QStringLiteral("sync-song.mp3"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 2, &error), qPrintable(error));
+    QVERIFY2(test::makeAudio(audio, {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                    QStringLiteral("sine=frequency=440:duration=1"), QStringLiteral("-c:a"),
+                                    QStringLiteral("libmp3lame"), QStringLiteral("-metadata"),
+                                    QStringLiteral("title=Sync test song")}, &error),
+             qPrintable(error));
+    {
+        LibrarySession seed;
+        QSignalSpy changes(&seed, &LibrarySession::changesApplied);
+        seed.open();
+        ChangeSet add;
+        add.addFiles = {audio};
+        seed.applyChanges(add, QStringLiteral("Seed test library"));
+        QCOMPARE(changes.size(), 1);
+        QVERIFY(qvariant_cast<ChangeResult>(changes.first().first()).ok);
+    }
+
+    MainWindow window;
+    window.show();
+    auto* table = window.findChild<QTableView*>();
+    const auto findAction = [&window](const QString& title) {
+        for (auto* action : window.findChildren<QAction*>()) {
+            if (action->text() == title) return action;
+        }
+        return static_cast<QAction*>(nullptr);
+    };
+    auto* sync = findAction(QStringLiteral("Sync iPod"));
+    auto* settings = findAction(QStringLiteral("Sync Settings…"));
+    QVERIFY(table && sync && settings);
+    QVERIFY(!sync->isEnabled());
+    window.openPath(dir);
+    QTRY_VERIFY(sync->isEnabled());
+    QCOMPARE(table->model()->rowCount(), 2);
+
+    enum Step { SetMode, TestCancel, Confirm, CheckAgain, Idle };
+    Step step = SetMode;
+    SyncMode originalMode = SyncMode::Selected;
+    QString added, unchanged;
+    QTimer dialogs;
+    dialogs.setInterval(10);
+    connect(&dialogs, &QTimer::timeout, &window, [&] {
+        auto* modal = QApplication::activeModalWidget();
+        if (auto* dialog = qobject_cast<SyncSettingsDialog*>(modal); dialog && step == SetMode) {
+            originalMode = dialog->settings().mode;
+            for (auto* radio : dialog->findChildren<QRadioButton*>()) {
+                if (radio->text() == QStringLiteral("Everything")) radio->click();
+            }
+            step = Idle;
+            dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Save)->click();
+        } else if (auto* preview = qobject_cast<SyncPreviewDialog*>(modal);
+                   preview && (step == TestCancel || step == Confirm)) {
+            added = preview->findChild<QTreeWidget*>()->topLevelItem(0)->text(0);
+            const bool confirm = step == Confirm;
+            step = Idle;
+            auto* buttons = preview->findChild<QDialogButtonBox*>();
+            if (confirm) {
+                for (auto* button : buttons->buttons()) {
+                    if (buttons->buttonRole(button) == QDialogButtonBox::AcceptRole) button->click();
+                }
+            } else {
+                buttons->button(QDialogButtonBox::Cancel)->click();
+            }
+        } else if (auto* message = qobject_cast<QMessageBox*>(modal)) {
+            if (step == CheckAgain) unchanged = message->text();
+            step = Idle;
+            message->done(QMessageBox::Ok);
+        }
+    });
+    dialogs.start();
+    settings->trigger();
+    QTRY_COMPARE(step, Idle);
+    QCOMPARE(originalMode, SyncMode::Manual);
+    step = TestCancel;
+    sync->trigger();
+    QTRY_COMPARE(step, Idle);
+    QCOMPARE(added, QStringLiteral("To add (1)"));
+    QCOMPARE(table->model()->rowCount(), 2);
+    step = Confirm;
+    sync->trigger();
+    QTRY_COMPARE(step, Idle);
+    QTRY_COMPARE(table->model()->rowCount(), 3);
+    QTRY_VERIFY(sync->isEnabled());
+    step = CheckAgain;
+    sync->trigger();
+    QTRY_COMPARE(step, Idle);
+    QCOMPARE(unchanged, QStringLiteral("The iPod is already in sync."));
 }
 
 void UiTest::sortsNaturallyAndFilters() {

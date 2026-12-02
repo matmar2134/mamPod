@@ -5,6 +5,7 @@
 #include <QWidget>
 
 class QFormLayout;
+class QAction;
 class QLabel;
 class QProgressBar;
 
@@ -18,6 +19,7 @@ public:
 
     void setDevice(const DeviceInfo& info, int trackCount);
     void clear();
+    void addSyncSettingsAction(QAction* action);
 
 private:
     QLabel* m_name;

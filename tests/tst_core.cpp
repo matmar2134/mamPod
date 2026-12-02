@@ -15,9 +15,11 @@
 
 #include <QDataStream>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
+#include <QThread>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -176,6 +178,7 @@ private Q_SLOTS:
     void rebuildFromScratch();
     void rebuildRefusesWithoutMusicFiles();
     void conversionsAreCached();
+    void convertsSeveralSongsAtOnce();
 
 private:
     QString freshDir(const QString& name);
@@ -915,6 +918,68 @@ void CoreTest::rebuildRefusesWithoutMusicFiles() {
     // The songs' files are missing, but so is every other file: more likely
     // an unreadable folder than a reason to empty the database.
     QVERIFY(!plan.blocker.isEmpty());
+}
+
+void CoreTest::convertsSeveralSongsAtOnce() {
+    if (!requireFfmpeg()) QSKIP("ffmpeg not available");
+    const QString dir = m_tmp.filePath(QStringLiteral("parallel"));
+    QString error;
+
+    // 12 FLACs that all need converting, plus a second copy of one of them.
+    const QString media = m_tmp.filePath(QStringLiteral("parallel-src"));
+    QStringList files;
+    for (int i = 1; i <= 12; ++i) {
+        const QString path = media + QStringLiteral("/%1 Song.flac").arg(i, 2, 10, QLatin1Char('0'));
+        QVERIFY2(test::makeAudio(path,
+                                 {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                  QStringLiteral("sine=frequency=%1:duration=20").arg(200 + i * 40),
+                                  QStringLiteral("-c:a"), QStringLiteral("flac"), QStringLiteral("-metadata"),
+                                  QStringLiteral("title=Parallel %1").arg(i), QStringLiteral("-metadata"),
+                                  QStringLiteral("artist=Many Cores")},
+                                 &error),
+                 qPrintable(error));
+        files << path;
+    }
+    const QString copy = media + QStringLiteral("/copy of 03.flac");
+    QVERIFY(QFile::copy(files[2], copy));
+    files << copy;
+
+    auto addWith = [&](int threads, qint64* ms) {
+        freshDir(QStringLiteral("parallel"));
+        QVERIFY2(test::createVideoIpod(dir, 0, &error), qPrintable(error));
+        Session s(dir);
+        QVERIFY(s.snapshot);
+        ChangeSet set;
+        set.addFiles = files;
+        set.addOptions.conversionThreads = threads;
+        set.addOptions.conversionCacheBytes = 0;  // convert every time
+        QElapsedTimer timer;
+        timer.start();
+        const ChangeResult r = s.apply(set);
+        *ms = timer.elapsed();
+        QVERIFY2(r.ok, qPrintable(r.message));
+        // The copy of song 3 is a duplicate within the same batch.
+        QVERIFY2(r.warnings.size() == 1, qPrintable(r.warnings.join(QStringLiteral(" | "))));
+        QVERIFY(r.warnings.first().contains(QStringLiteral("already on the iPod")));
+        QCOMPARE(s.snapshot->tracks.size(), 12);
+        // Songs are added in the order given, whatever order conversions finish in.
+        const Playlist& master = s.snapshot->playlists.first();
+        QCOMPARE(master.trackIndexes.size(), 12);
+        for (int i = 0; i < 12; ++i) {
+            const Track& t = s.snapshot->tracks[master.trackIndexes[i]];
+            QCOMPARE(t.title, QStringLiteral("Parallel %1").arg(i + 1));
+            QCOMPARE(t.fileType, QStringLiteral("Apple Lossless audio file"));
+            QVERIFY(QFileInfo::exists(t.filePath(dir)));
+        }
+    };
+    qint64 one = 0;
+    qint64 four = 0;
+    addWith(1, &one);
+    if (QTest::currentTestFailed()) return;
+    addWith(4, &four);
+    if (QTest::currentTestFailed()) return;
+    qInfo("12 songs: %lld ms one at a time, %lld ms four at a time", one, four);
+    if (QThread::idealThreadCount() >= 4) QVERIFY2(four < one, "converting in parallel should be faster");
 }
 
 void CoreTest::conversionsAreCached() {

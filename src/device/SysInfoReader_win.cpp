@@ -61,25 +61,59 @@ bool inquiryPage(HANDLE device, UCHAR page, QByteArray* payload) {
     return true;
 }
 
+// "\\.\G:" for a drive root ("G:/"), or empty: a copied folder can't be queried.
+QString volumePath(const QString& mountPoint) {
+    const QString native = QDir::toNativeSeparators(mountPoint);
+    if (native.size() < 2 || native.size() > 3 || native[1] != u':' || !native[0].isLetter()) return {};
+    if (native.size() == 3 && native[2] != u'\\') return {};
+    return QStringLiteral("\\\\.\\%1:").arg(native[0]);
+}
+
 }  // namespace
 
-QByteArray SysInfoReader::readFromDevice(const QString& mountPoint, QString* error) {
+QString SysInfoReader::storageSerial(const QString& mountPoint) {
+    const QString path = volumePath(mountPoint);
+    if (path.isEmpty()) return {};
+    // No read or write access is requested: querying the device's
+    // description is allowed for anyone, including Remote Desktop sessions.
+    HandleCloser device{CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), 0, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                                    nullptr, OPEN_EXISTING, 0, nullptr)};
+    if (device.h == INVALID_HANDLE_VALUE) return {};
+
+    STORAGE_PROPERTY_QUERY query{};
+    query.PropertyId = StorageDeviceProperty;
+    query.QueryType = PropertyStandardQuery;
+    std::array<char, 1024> buffer{};
+    DWORD returned = 0;
+    if (!DeviceIoControl(device.h, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query), buffer.data(),
+                         static_cast<DWORD>(buffer.size()), &returned, nullptr) ||
+        returned < sizeof(STORAGE_DEVICE_DESCRIPTOR)) {
+        return {};
+    }
+    const auto* descriptor = reinterpret_cast<const STORAGE_DEVICE_DESCRIPTOR*>(buffer.data());
+    const DWORD offset = descriptor->SerialNumberOffset;
+    if (offset == 0 || offset >= returned) return {};
+    const char* serial = buffer.data() + offset;
+    const auto length = static_cast<qsizetype>(strnlen(serial, returned - offset));
+    return QString::fromLatin1(serial, length).trimmed();
+}
+
+QByteArray SysInfoReader::readFromDevice(const QString& mountPoint, QString* error, bool* accessDenied) {
+    if (accessDenied) *accessDenied = false;
     auto fail = [error](const QString& message) {
         if (error) *error = message;
         return QByteArray();
     };
 
-    // Only whole drives ("G:/") can be queried; a copied folder cannot.
-    const QString native = QDir::toNativeSeparators(mountPoint);
-    if (native.size() < 2 || native.size() > 3 || native[1] != u':' || !native[0].isLetter()) {
-        return fail(QStringLiteral("not a drive root"));
-    }
-    const QString path = QStringLiteral("\\\\.\\%1:").arg(native[0]);
+    const QString path = volumePath(mountPoint);
+    if (path.isEmpty()) return fail(QStringLiteral("not a drive root"));
 
     HandleCloser device{CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ | GENERIC_WRITE,
                                     FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr)};
     if (device.h == INVALID_HANDLE_VALUE) {
-        return fail(QStringLiteral("could not open %1 (error %2)").arg(path).arg(GetLastError()));
+        const DWORD code = GetLastError();
+        if (accessDenied) *accessDenied = code == ERROR_ACCESS_DENIED;
+        return fail(QStringLiteral("could not open %1 (error %2)").arg(path).arg(code));
     }
 
     QByteArray index;

@@ -1,5 +1,6 @@
 #include "device/IpodDatabase.h"
 
+#include "device/DeviceInfoCache.h"
 #include "device/SysInfoReader.h"
 
 #include <QDir>
@@ -16,6 +17,10 @@
 
 namespace mampod {
 namespace {
+
+// Set in the extended values when Windows refused to let mamPod read the
+// device (see sysInfoXml()). Not a real SysInfoExtended key.
+constexpr char kAccessDeniedKey[] = "mamPod.AccessDenied";
 
 QString fromUtf8(const gchar* s) {
     return s ? QString::fromUtf8(s).trimmed() : QString();
@@ -57,6 +62,12 @@ QString friendlyGeneration(Itdb_IpodGeneration generation) {
 QString writeBlocker(const Itdb_IpodInfo* ipod, const DeviceInfo& info, const QString& mountPoint,
                      const QHash<QString, QString>& extended) {
     if (!ipod || ipod->ipod_generation == ITDB_IPOD_GENERATION_UNKNOWN) {
+        if (extended.contains(QString::fromLatin1(kAccessDeniedKey))) {
+            return QStringLiteral(
+                "Windows did not let mamPod read this iPod's details. This happens when you use the computer "
+                "through Remote Desktop. Open mamPod once while signed in at the computer itself (or run it as "
+                "administrator); after that, mamPod remembers this iPod and can change it from anywhere.");
+        }
         return QStringLiteral("The iPod model could not be identified, so mamPod cannot safely write to it.");
     }
     switch (ipod->ipod_generation) {
@@ -208,22 +219,45 @@ namespace {
 // Many iPods have an empty SysInfo and no SysInfoExtended file, which leaves
 // libgpod unable to identify the model or its artwork formats. Ask the device
 // directly (read-only). Nothing is written to the iPod.
-QByteArray sysInfoXml(const QString& mountPoint) {
-    QByteArray xml = SysInfoReader::readFromDevice(mountPoint);
-    // For tests: simulate a device without a SysInfoExtended file.
+//
+// Each successful read is remembered on this computer (DeviceInfoCache), by
+// the drive's serial number, so the iPod is still recognized when Windows
+// refuses the direct read later (Remote Desktop). accessDenied is set when the
+// read was refused and nothing was remembered.
+QByteArray sysInfoXml(const QString& mountPoint, bool* accessDenied) {
+    bool denied = false;
+    QByteArray xml = SysInfoReader::readFromDevice(mountPoint, nullptr, &denied);
+    // For tests: a device that refuses access, and one without a
+    // SysInfoExtended file.
+    if (!qEnvironmentVariableIsEmpty("MAMPOD_SYSINFO_DENIED")) {
+        xml.clear();
+        denied = true;
+    }
     if (const QString overrideFile = qEnvironmentVariable("MAMPOD_SYSINFO_XML"); xml.isEmpty() && !overrideFile.isEmpty()) {
         QFile file(overrideFile);
         if (file.open(QIODevice::ReadOnly)) xml = file.readAll();
     }
+
+    QString serial = qEnvironmentVariable("MAMPOD_DEVICE_SERIAL");  // for tests
+    if (serial.isEmpty()) serial = SysInfoReader::storageSerial(mountPoint);
+    if (!xml.isEmpty()) {
+        if (!serial.isEmpty()) DeviceInfoCache::save(serial, xml);
+    } else if (!serial.isEmpty()) {
+        xml = DeviceInfoCache::load(serial);
+    }
+    if (accessDenied) *accessDenied = xml.isEmpty() && denied;
     return xml;
 }
 
-QHash<QString, QString> extendedValues(const QString& mountPoint, const QByteArray& xml) {
+QHash<QString, QString> extendedValues(const QString& mountPoint, const QByteArray& xml, bool accessDenied) {
     if (!xml.isEmpty()) return SysInfoReader::topLevelValues(xml);
     // A copied folder (or an iPod set up on Linux) may have the file; libgpod
     // reads it itself, this only fills in firmware and serial.
     QFile file(QDir(mountPoint).filePath(QStringLiteral("iPod_Control/Device/SysInfoExtended")));
-    return file.open(QIODevice::ReadOnly) ? SysInfoReader::topLevelValues(file.readAll()) : QHash<QString, QString>();
+    QHash<QString, QString> values =
+        file.open(QIODevice::ReadOnly) ? SysInfoReader::topLevelValues(file.readAll()) : QHash<QString, QString>();
+    if (accessDenied) values.insert(QString::fromLatin1(kAccessDeniedKey), QStringLiteral("true"));
+    return values;
 }
 
 }  // namespace
@@ -235,7 +269,8 @@ Itdb_iTunesDB* IpodDatabase::open(const QString& mountPoint, QHash<QString, QStr
     // The device information must be given to libgpod *before* parsing:
     // artwork parsed without the device's formats is treated as unused and
     // deleted by the next write.
-    const QByteArray xml = sysInfoXml(mountPoint);
+    bool accessDenied = false;
+    const QByteArray xml = sysInfoXml(mountPoint, &accessDenied);
 
     GError* gerror = nullptr;
     Itdb_iTunesDB* db =
@@ -246,14 +281,15 @@ Itdb_iTunesDB* IpodDatabase::open(const QString& mountPoint, QHash<QString, QStr
         return nullptr;
     }
     if (gerror) g_error_free(gerror);
-    if (extended) *extended = extendedValues(mountPoint, xml);
+    if (extended) *extended = extendedValues(mountPoint, xml, accessDenied);
     return db;
 }
 
 Itdb_iTunesDB* IpodDatabase::createEmpty(const QString& mountPoint, const QString& name,
                                          QHash<QString, QString>* extended, QString* error) {
     const QByteArray mp = QDir::toNativeSeparators(mountPoint).toUtf8();
-    const QByteArray xml = sysInfoXml(mountPoint);
+    bool accessDenied = false;
+    const QByteArray xml = sysInfoXml(mountPoint, &accessDenied);
 
     Itdb_iTunesDB* db = itdb_new();
     itdb_set_mountpoint(db, mp.constData());
@@ -269,7 +305,7 @@ Itdb_iTunesDB* IpodDatabase::createEmpty(const QString& mountPoint, const QStrin
     Itdb_Playlist* mpl = itdb_playlist_new(name.toUtf8().constData(), FALSE);
     itdb_playlist_set_mpl(mpl);
     itdb_playlist_add(db, mpl, -1);
-    if (extended) *extended = extendedValues(mountPoint, xml);
+    if (extended) *extended = extendedValues(mountPoint, xml, accessDenied);
     return db;
 }
 

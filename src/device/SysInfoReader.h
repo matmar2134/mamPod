@@ -18,7 +18,15 @@ class SysInfoReader {
 public:
     // Returns the raw XML, or an empty array if the device could not be
     // queried (not a drive, unsupported platform, or not an iPod).
-    static QByteArray readFromDevice(const QString& mountPoint, QString* error = nullptr);
+    // accessDenied is set when Windows refused access to the device, which
+    // happens for removable drives in a Remote Desktop session.
+    static QByteArray readFromDevice(const QString& mountPoint, QString* error = nullptr,
+                                     bool* accessDenied = nullptr);
+
+    // The drive's serial number as Windows reports it (for an iPod, its
+    // serial number, e.g. "7M747EKDY0P"). Needs no special access, so it
+    // works even when readFromDevice() is refused. Empty if unknown.
+    static QString storageSerial(const QString& mountPoint);
 
     // Flattens the top-level <dict> of the plist into key -> string value
     // (nested dicts and arrays are skipped).

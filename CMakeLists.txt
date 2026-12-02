@@ -79,6 +79,8 @@ add_library(mampod_core STATIC
   src/device/BackupManager.cpp
   src/device/BackupManager.h
   src/device/ChangeSet.h
+  src/device/DeviceInfoCache.cpp
+  src/device/DeviceInfoCache.h
   src/device/DeviceSession.cpp
   src/device/DeviceSession.h
   src/device/DeviceWatcher.cpp

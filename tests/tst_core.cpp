@@ -6,6 +6,7 @@
 
 #include "device/BackupManager.h"
 #include "device/DeviceSession.h"
+#include "device/DeviceInfoCache.h"
 #include "device/IpodDatabase.h"
 #include "device/SysInfoReader.h"
 #include "library/Exporter.h"
@@ -172,6 +173,7 @@ private Q_SLOTS:
     void classicArtworkSurvivesWrite();
     void writesBlockedWhenArtworkUnreadable();
     void writesBlockedWithoutChecksumVersion();
+    void remembersIpodsOverRemoteDesktop();
     void backupsAreIncrementalAndRestorable();
     void exporterPathsAndFiles();
     void rebuildRepairsDatabase();
@@ -195,6 +197,8 @@ void CoreTest::initTestCase() {
 
 void CoreTest::cleanup() {
     qunsetenv("MAMPOD_SYSINFO_XML");
+    qunsetenv("MAMPOD_SYSINFO_DENIED");
+    qunsetenv("MAMPOD_DEVICE_SERIAL");
 }
 
 QString CoreTest::freshDir(const QString& name) {
@@ -714,6 +718,68 @@ void CoreTest::writesBlockedWhenArtworkUnreadable() {
     c.name = QStringLiteral("Should not be written");
     set.playlists << c;
     QVERIFY(!s.apply(set).ok);
+}
+
+void CoreTest::remembersIpodsOverRemoteDesktop() {
+    // Over Remote Desktop, Windows refuses the direct read of the device
+    // information. mamPod then uses what it remembered from an earlier read.
+    const QString dir = freshDir(QStringLiteral("remembered"));
+    QString error;
+    QVERIFY2(test::createClassicIpodWithArtwork(dir, 2, &error), qPrintable(error));
+    const QString remembered = QDir(DeviceInfoCache::directory()).filePath(QStringLiteral("TEST0000YMV.xml"));
+    QFile::remove(remembered);
+    qputenv("MAMPOD_DEVICE_SERIAL", "test0000ymv");
+
+    {  // Refused, nothing remembered yet: read-only, with an explanation.
+        qputenv("MAMPOD_SYSINFO_DENIED", "1");
+        Session s(dir);
+        QVERIFY2(s.snapshot, qPrintable(s.error));
+        QVERIFY(!s.snapshot->device.canWrite);
+        QVERIFY2(s.snapshot->device.writeBlocker.contains(QStringLiteral("Remote Desktop")),
+                 qPrintable(s.snapshot->device.writeBlocker));
+        QVERIFY(!QFileInfo::exists(remembered));
+        qunsetenv("MAMPOD_SYSINFO_DENIED");
+    }
+
+    const QString xmlFile = m_tmp.filePath(QStringLiteral("remembered-sysinfo.xml"));
+    {
+        QFile f(xmlFile);
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(test::classicSysInfoXml());
+    }
+    {  // A successful read (at the computer) is remembered.
+        qputenv("MAMPOD_SYSINFO_XML", xmlFile.toUtf8());
+        Session s(dir);
+        QVERIFY2(s.snapshot, qPrintable(s.error));
+        QVERIFY2(s.snapshot->device.canWrite, qPrintable(s.snapshot->device.writeBlocker));
+        QVERIFY(QFileInfo::exists(remembered));
+        qunsetenv("MAMPOD_SYSINFO_XML");
+    }
+    {  // Refused again: the remembered information is used.
+        qputenv("MAMPOD_SYSINFO_DENIED", "1");
+        Session s(dir);
+        QVERIFY2(s.snapshot, qPrintable(s.error));
+        QCOMPARE(s.snapshot->device.generation, QStringLiteral("iPod classic (6th gen)"));
+        QVERIFY2(s.snapshot->device.canWrite, qPrintable(s.snapshot->device.writeBlocker));
+        QCOMPARE(s.snapshot->device.serial, QStringLiteral("TEST0000YMV"));
+        PlaylistChange create;
+        create.kind = PlaylistChange::Kind::Create;
+        create.name = QStringLiteral("Over Remote Desktop");
+        ChangeSet set;
+        set.playlists << create;
+        QVERIFY(s.apply(set).ok);
+    }
+    {  // Another iPod's information is never used.
+        qputenv("MAMPOD_DEVICE_SERIAL", "OTHER000ABC");
+        Session s(dir);
+        QVERIFY(s.snapshot);
+        QVERIFY(!s.snapshot->device.canWrite);
+    }
+    QVERIFY(DeviceInfoCache::load(QStringLiteral("OTHER000ABC")).isEmpty());
+    // Information that names a different serial number is not saved.
+    DeviceInfoCache::save(QStringLiteral("OTHER000ABC"), test::classicSysInfoXml());
+    QVERIFY(DeviceInfoCache::load(QStringLiteral("OTHER000ABC")).isEmpty());
+    QVERIFY(!DeviceInfoCache::load(QStringLiteral("TEST0000YMV")).isEmpty());
 }
 
 void CoreTest::backupsAreIncrementalAndRestorable() {

@@ -48,6 +48,7 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
 - **mamPod says the iPod appears to be formatted for Mac.** Windows can't read HFS+. Restore the iPod with iTunes or Apple Devices on Windows to use it there. Restoring **erases everything on the iPod**. Copy your music off it on a Mac first.
 - **The iPod doesn't appear.** Check for it in File Explorer or try another USB port or cable.
 - **"Read-only: …" in the bottom-right corner.** mamPod shows why it won't change this iPod, for example a model it can't sign the database for yet. Browsing, playback and copying songs off still work.
+- **Over Remote Desktop the iPod shows "Unknown model", no album art, and is read-only.** Windows doesn't let programs in a Remote Desktop session read the iPod's device details. Open mamPod once while signed in at the computer itself, with the iPod connected. mamPod then remembers that iPod and works with it normally over Remote Desktop too.
 - **Something looks wrong after a change made with mamPod.** Open **Device → Backups…**, choose the backup from before the change, and click **Restore…**.
 - **The iPod shows "No Music", mamPod says it can't read the database, or songs are missing but the iPod is still full.** The music files are usually still on the iPod; only its database is damaged or out of date. Choose **Device → Rebuild Database…**. mamPod first shows what it found and what it will do, then backs up the old database and rebuilds it from the files:
   - If the database can still be read, it adds songs that are on the iPod but missing from the list, and removes entries whose file is gone. Playlists, play counts and ratings are kept.
@@ -63,6 +64,7 @@ mamPod keeps its data in `%LOCALAPPDATA%\mamPod`.
 - `library.sqlite` holds the library, its playlists and ratings.
 - `library-backups` keeps the last five copies of the library database. mamPod makes a copy once a day when it opens the library and before database upgrades.
 - `backups` holds iPod database backups, one folder per iPod.
+- `devices` remembers each iPod's device details (model and artwork formats), so it is recognized over Remote Desktop.
 - `conversions` holds converted copies. Use **Clear** beside **Keep converted files** in Preferences to free that space.
 
 Uninstall from **Settings → Apps**. To remove the saved data and preferences too, delete `%LOCALAPPDATA%\mamPod` and the registry key `HKEY_CURRENT_USER\Software\mamPod`.
@@ -94,7 +96,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 - Detects iPods that appear to be Mac-formatted and explains how to restore them for Windows
 - Shows the iPod's name, model, generation, model number, firmware, serial number, capacity and free space, including real capacity on iPods with upgraded storage
 - Renames the iPod from the Device menu
-- Identifies iPods whose `SysInfo` file is empty by reading the device information directly over USB (Windows, read-only, no administrator rights)
+- Identifies iPods whose `SysInfo` file is empty by reading the device information directly over USB (Windows, read-only, no administrator rights), and remembers them so the iPod is still recognized over Remote Desktop
 - Signs the database with the device-specific checksum that the iPod classic and nano 3G/4G require (hash58). Verified against a real iPod classic 6G.
 - Safe eject (Windows)
 - Opens a copied `iPod_Control` folder, such as a backup, as if it were an iPod
@@ -255,7 +257,7 @@ As safety nets, mamPod refuses to write to an iPod if songs are marked as having
 
 These are candidates to send upstream to the Strawberry libgpod fork.
 
-Many iPods have an empty `SysInfo` file and no `SysInfoExtended` file, which leaves libgpod unable to identify the model. On Windows, mamPod reads the same information directly from the device with read-only SCSI INQUIRY commands (no administrator rights needed) and passes it to libgpod in memory. To see what your iPod reports:
+Many iPods have an empty `SysInfo` file and no `SysInfoExtended` file, which leaves libgpod unable to identify the model. On Windows, mamPod reads the same information directly from the device with read-only SCSI INQUIRY commands (no administrator rights needed) and passes it to libgpod in memory. Each successful read is saved in `%LOCALAPPDATA%\mamPod\devices\<serial>.xml`; when Windows refuses the read (in a Remote Desktop session), mamPod finds the iPod's serial number through a query that needs no access rights and uses the saved copy. To see what your iPod reports:
 
 ```sh
 cmake --build build --target sysinfo_dump
@@ -288,8 +290,10 @@ Environment variables for testing:
 | Variable | Effect |
 | --- | --- |
 | `MAMPOD_DATA_DIR` | Keeps the library, backups and converted copies in this folder instead of `%LOCALAPPDATA%\mamPod` |
+| `MAMPOD_DEVICE_SERIAL` | Serial number to use as if Windows reported it for the iPod's drive |
 | `MAMPOD_FFMPEG` | Path to the conversion executable to use in tests |
 | `MAMPOD_NO_DEVICE_WATCH` | Stops the app from detecting connected iPods |
+| `MAMPOD_SYSINFO_DENIED` | Acts as if Windows refused to read the device information, as over Remote Desktop |
 | `MAMPOD_SYSINFO_XML` | Path to a SysInfoExtended file to use as if it were read from the device |
 
 ### macOS and Linux

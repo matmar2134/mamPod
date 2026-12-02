@@ -8,6 +8,7 @@
 
 #include "app/MainWindow.h"
 #include "app/PlaylistSidebar.h"
+#include "app/Preferences.h"
 #include "app/SyncDialogs.h"
 #include "app/TrackTableView.h"
 #include "device/ChangeSet.h"
@@ -63,6 +64,7 @@ private Q_SLOTS:
     void keepsSelectionAndRatesWithStars();
     void blocksTableEditsForReadOnlySnapshot();
     void dragShowsASmallLabel();
+    void themeKeepsCheckboxesReadable();
 
 private:
     QTemporaryDir m_tmp;
@@ -288,6 +290,8 @@ void UiTest::syncPreviewCountsAndSpace() {
         return nullptr;
     };
     QVERIFY(syncButton(dialog) && !syncButton(dialog)->isEnabled());
+    // The list doesn't start with focus (its outline looks like a selection).
+    QVERIFY(dialog.focusWidget() != tree);
     ++plan.freeBytes;
     SyncPreviewDialog fits(library, ipod, plan);
     QVERIFY(syncButton(fits) && syncButton(fits)->isEnabled());
@@ -554,6 +558,18 @@ void UiTest::blocksTableEditsForReadOnlySnapshot() {
     QVERIFY(!model.flags(title).testFlag(Qt::ItemIsEditable));
     QVERIFY(!model.setData(title, QStringLiteral("New title"), Qt::EditRole));
     QCOMPARE(title.data().toString(), track.title);
+}
+
+void UiTest::themeKeepsCheckboxesReadable() {
+    // An empty app palette makes Fusion fill unchecked boxes with the accent
+    // colour on Windows in dark mode; with no accent chosen, a role is still set.
+    const QPalette before = QApplication::palette();
+    const auto restore = qScopeGuard([&before] { QApplication::setPalette(before); });
+    Preferences prefs;
+    prefs.theme = ThemeMode::System;
+    prefs.accent.clear();
+    prefs.applyTheme();
+    QVERIFY(QApplication::palette().resolveMask() != 0);
 }
 
 QTEST_MAIN(UiTest)

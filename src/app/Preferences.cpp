@@ -84,6 +84,10 @@ void Preferences::applyTheme() const {
     // Only the accent roles are set; every other role keeps resolving from the
     // platform theme, so light/dark switching still works.
     QPalette palette;
+    // Never set an empty palette: with Qt's own Windows dark palette, Fusion
+    // fills unchecked radio buttons and checkboxes with the accent colour, so
+    // they all look selected. Any role set (even this unused one) avoids it.
+    palette.setColor(QPalette::NoRole, QColor());
     const QColor color(accent);
     if (color.isValid()) {
         palette.setColor(QPalette::Highlight, color);

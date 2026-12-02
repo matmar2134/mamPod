@@ -9,6 +9,7 @@
 #include "device/IpodDatabase.h"
 #include "device/SysInfoReader.h"
 #include "library/Exporter.h"
+#include "media/ConversionCache.h"
 #include "media/TagReader.h"
 #include "media/Transcoder.h"
 
@@ -174,6 +175,7 @@ private Q_SLOTS:
     void rebuildRepairsDatabase();
     void rebuildFromScratch();
     void rebuildRefusesWithoutMusicFiles();
+    void conversionsAreCached();
 
 private:
     QString freshDir(const QString& name);
@@ -898,6 +900,83 @@ void CoreTest::rebuildRefusesWithoutMusicFiles() {
     // The songs' files are missing, but so is every other file: more likely
     // an unreadable folder than a reason to empty the database.
     QVERIFY(!plan.blocker.isEmpty());
+}
+
+void CoreTest::conversionsAreCached() {
+    if (!requireFfmpeg()) QSKIP("ffmpeg not available");
+    // A separate data folder, so the cache starts empty.
+    const QByteArray dataDir = m_tmp.filePath(QStringLiteral("cache-data")).toUtf8();
+    const QByteArray previous = qgetenv("MAMPOD_DATA_DIR");
+    qputenv("MAMPOD_DATA_DIR", dataDir);
+    auto restore = qScopeGuard([&] { qputenv("MAMPOD_DATA_DIR", previous); });
+
+    const QString source = m_tmp.filePath(QStringLiteral("cache-src/Song.flac"));
+    QString error;
+    QVERIFY2(test::makeAudio(source,
+                             {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                              QStringLiteral("sine=frequency=440:duration=2"), QStringLiteral("-c:a"),
+                              QStringLiteral("flac"), QStringLiteral("-metadata"), QStringLiteral("title=Cached")},
+                             &error),
+             qPrintable(error));
+    QTemporaryDir work;
+    AddOptions options;
+    options.conversionCacheBytes = 1024LL * 1024 * 1024;
+
+    bool temporary = true;
+    bool fromCache = true;
+    const QString first = ConversionCache::convert(source, options, work.path(), &temporary, &fromCache, &error);
+    QVERIFY2(!first.isEmpty(), qPrintable(error));
+    QVERIFY(!temporary);
+    QVERIFY(!fromCache);
+    QVERIFY(first.startsWith(ConversionCache::directory()));
+
+    // The same file again: reused.
+    const QString second = ConversionCache::convert(source, options, work.path(), &temporary, &fromCache, &error);
+    QCOMPARE(second, first);
+    QVERIFY(fromCache);
+
+    // Other settings, or a changed source file: converted anew.
+    AddOptions aac = options;
+    aac.losslessTarget = LosslessTarget::Aac;
+    const QString third = ConversionCache::convert(source, aac, work.path(), &temporary, &fromCache, &error);
+    QVERIFY(!fromCache);
+    QVERIFY(third != first);
+    {
+        QFile f(source);
+        QVERIFY(f.open(QIODevice::ReadWrite));
+        QVERIFY(f.setFileTime(QDateTime::currentDateTime().addSecs(60), QFileDevice::FileModificationTime));
+    }
+    ConversionCache::convert(source, options, work.path(), &temporary, &fromCache, &error);
+    QVERIFY(!fromCache);
+    const qint64 used = ConversionCache::sizeBytes();
+    QVERIFY(used > 0);
+
+    // Trimming removes the least recently used files first.
+    ConversionCache::trim(used - 1);
+    QVERIFY(ConversionCache::sizeBytes() < used);
+
+    // Turned off: the converted file is temporary and goes to the work folder.
+    AddOptions off = options;
+    off.conversionCacheBytes = 0;
+    const QString uncached = ConversionCache::convert(source, off, work.path(), &temporary, &fromCache, &error);
+    QVERIFY(temporary);
+    QVERIFY(uncached.startsWith(work.path()));
+
+    // Adding to an iPod keeps the cached file (it is not deleted after copying).
+    ConversionCache::clear();
+    QCOMPARE(ConversionCache::sizeBytes(), 0);
+    const QString dir = freshDir(QStringLiteral("cache-ipod"));
+    QVERIFY2(test::createVideoIpod(dir, 0, &error), qPrintable(error));
+    Session s(dir);
+    ChangeSet add;
+    add.addFiles << source;
+    add.addOptions = options;
+    add.addOptions.skipDuplicates = false;
+    QVERIFY2(s.apply(add).ok, qPrintable(s.result.message));
+    QVERIFY(ConversionCache::sizeBytes() > 0);
+    QVERIFY2(s.apply(add).ok, qPrintable(s.result.message));  // added again, from the cache
+    QCOMPARE(s.snapshot->tracks.size(), 2);
+    QCOMPARE(QDir(ConversionCache::directory()).entryList(QDir::Files).size(), 1);
 }
 
 #include "tst_core.moc"

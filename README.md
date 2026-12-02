@@ -3,7 +3,7 @@
 [![CI](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml/badge.svg)](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml)
 [![Release](https://github.com/matmar2134/mamPod/actions/workflows/release.yml/badge.svg)](https://github.com/matmar2134/mamPod/actions/workflows/release.yml)
 
-A free and open-source iPod manager. Use it instead of iTunes.
+A free and open-source iPod manager aiming to be better than iTunes.
 
 mamPod manages the music, playlists and song info on classic-style iPods (classic, nano, mini, shuffle). It talks to the iPod directly, so you don't need iTunes, Apple Music or Apple Devices. It keeps a music library on your computer and syncs your iPod with it, as iTunes did, but faster and built for iPods first.
 

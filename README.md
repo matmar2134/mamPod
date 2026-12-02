@@ -47,7 +47,7 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
   - If the database can still be read, it adds songs that are on the iPod but missing from the list, and removes entries whose file is gone. Playlists, play counts and ratings are kept.
   - If it can't be read, mamPod builds a new one. Song details and artwork come from the files' own tags; playlists, play counts and ratings can't be recovered.
 - **"mamPod is already running."** Only one copy runs at a time, so two copies can't change the same iPod at once. Look for it in the taskbar.
-- **Where are my backups and settings?** Backups are in `%LOCALAPPDATA%\mamPod\backups`, one folder per iPod. Settings are in the registry under `HKEY_CURRENT_USER\Software\mamPod`. Uninstalling mamPod keeps them; delete those two locations to remove them too.
+- **Where are my backups and settings?** Backups are in `%LOCALAPPDATA%\mamPod\backups`, one folder per iPod. Converted copies of songs are kept in `%LOCALAPPDATA%\mamPod\conversions` (**Edit → Preferences… → Clear** empties it). Settings are in the registry under `HKEY_CURRENT_USER\Software\mamPod`. Uninstalling mamPod keeps all of these; delete `%LOCALAPPDATA%\mamPod` and that registry key to remove them too.
 - **I'd rather not install anything.** Download the `.zip` from the same release instead, unzip it anywhere and run `mamPod\mamPod.exe`. Keep the files together: `mamPod.exe` needs the DLLs next to it. To remove it, delete the folder.
 
 ## What is mamPod?
@@ -95,6 +95,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 - **Playlists**: create (empty or from a selection), rename, delete, add songs (by menu or drag and drop) and remove songs
 - **Automatic database backup before every change.** Backups are incremental (unchanged files are hard-linked), and any backup can be restored from **Device → Backups**.
 - Stopping a long add operation partway keeps everything added so far
+- **Converted files are kept** (up to 5 GB by default, set in **Edit → Preferences…**), so a song added again, to another iPod or after deleting it, doesn't have to be converted again
 
 ### Getting music and data off the iPod
 - Copy selected songs, or the whole iPod, to a folder on the computer, organized as `Artist/Album/01 Title.ext`
@@ -127,7 +128,6 @@ mamPod aims to be fast, modern, and built for iPods first.
 - Look up missing metadata and artwork (MusicBrainz, AcoustID fingerprinting, Cover Art Archive, Discogs)
 
 ### Formats and conversion
-- Cache converted files, so files aren't re-encoded every time they are added
 - Convert ReplayGain to Sound Check, and keep gapless playback data
 - Convert video to formats compatible with iPods that can play video
 

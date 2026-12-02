@@ -93,6 +93,8 @@ add_library(mampod_core STATIC
   src/library/Exporter.h
   src/library/Track.cpp
   src/library/Track.h
+  src/media/ConversionCache.cpp
+  src/media/ConversionCache.h
   src/media/TagReader.cpp
   src/media/TagReader.h
   src/media/Transcoder.cpp

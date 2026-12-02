@@ -760,8 +760,7 @@ void LibraryTest::importsITunesLibrary() {
     <key>Play Date UTC</key><date>%7</date><key>Date Added</key><date>%8</date>
   </dict>
   <key>2</key><dict><key>Location</key><string>%9</string>
-    <key>Album Rating</key><integer>100</integer><key>Rating Computed</key><true/>
-    <key>Rating</key><integer>%10</integer>
+    <key>Rating</key><integer>%10</integer>%14
     <key>Play Date UTC</key><date>%11</date><key>Date Added</key><date>%12</date>
   </dict>
   <key>3</key><dict><key>Location</key><string>%13</string></dict>
@@ -774,10 +773,12 @@ void LibraryTest::importsITunesLibrary() {
                  QString::number(second ? 100 : 60), QString::number(second ? 7 : 4), QString::number(second ? 2 : 5),
                  QStringView(second ? u"2024-02-01T12:00:00Z" : u"2024-01-01T12:00:00Z"),
                  QStringView(second ? u"2022-01-01T12:00:00Z" : u"2023-01-01T12:00:00Z"),
-                 fileUrl(two), QString::number(second ? 40 : 0),
+                 fileUrl(two), QString::number(second ? 40 : 60),
                  QStringView(second ? u"2024-01-01T12:00:00Z" : u"2024-02-01T12:00:00Z"),
                  QStringView(second ? u"2023-01-01T12:00:00Z" : u"2022-01-01T12:00:00Z"),
-                 fileUrl(missing));
+                 fileUrl(missing),
+                 // A rating iTunes computed from the album rating is not imported.
+                 QStringView(second ? u"" : u"<key>Album Rating</key><integer>60</integer><key>Rating Computed</key><true/>"));
         QVERIFY(writeFixture(xmlPath, xml.toUtf8()));
     };
     const QString path = m_tmp.filePath(QStringLiteral("itunes/library.sqlite"));

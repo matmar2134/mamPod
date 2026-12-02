@@ -94,11 +94,14 @@ private:
 ITunesTrack readTrack(PlistReader& reader, qint64 id) {
     ITunesTrack track;
     track.id = id;
+    bool computedRating = false;
     reader.dict([&](const QString& key) {
         if (key == u"Track ID") track.id = reader.scalar(u"integer").toLongLong();
         else if (key == u"Name") track.name = reader.scalar(u"string");
         else if (key == u"Location") track.location = reader.scalar(u"string");
         else if (key == u"Rating") track.rating = std::min(reader.count(), 100);
+        // iTunes fills in Rating from the album rating; that isn't the song's own rating.
+        else if (key == u"Rating Computed") computedRating = reader.flag();
         else if (key == u"Play Count") track.plays = reader.count();
         else if (key == u"Skip Count") track.skips = reader.count();
         else if (key == u"Play Date UTC") track.playedMs = reader.date();
@@ -114,6 +117,7 @@ ITunesTrack readTrack(PlistReader& reader, qint64 id) {
             reader.skip();
         }
     });
+    if (computedRating) track.rating = 0;
     return track;
 }
 

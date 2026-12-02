@@ -21,10 +21,14 @@ int main(int argc, char** argv) {
     }
     const QString mountPoint = QString::fromLocal8Bit(argv[1]);
 
+    out << "Drive serial number: " << mampod::SysInfoReader::storageSerial(mountPoint) << "\n";
+
     QString error;
-    const QByteArray xml = mampod::SysInfoReader::readFromDevice(mountPoint, &error);
+    bool accessDenied = false;
+    const QByteArray xml = mampod::SysInfoReader::readFromDevice(mountPoint, &error, &accessDenied);
     if (xml.isEmpty()) {
         out << "Could not read device information: " << error << "\n";
+        if (accessDenied) out << "Windows refused access (Remote Desktop, or not an administrator).\n";
         return 1;
     }
     out << "Read " << xml.size() << " bytes of SysInfoExtended\n";

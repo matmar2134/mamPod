@@ -5,8 +5,13 @@
 
 namespace mampod {
 
-QByteArray SysInfoReader::readFromDevice(const QString&, QString* error) {
+QByteArray SysInfoReader::readFromDevice(const QString&, QString* error, bool* accessDenied) {
     if (error) *error = QStringLiteral("reading device information is not implemented on this platform yet");
+    if (accessDenied) *accessDenied = false;
+    return {};
+}
+
+QString SysInfoReader::storageSerial(const QString&) {
     return {};
 }
 

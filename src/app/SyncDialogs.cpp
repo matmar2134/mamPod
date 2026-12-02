@@ -220,7 +220,7 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
                 case Kind::Create: label = tr("Create %1"); break;
                 case Kind::Update: label = tr("Update %1"); break;
                 case Kind::Remove: label = tr("Remove %1"); break;
-                case Kind::Adopt: label = tr("Adopt existing iPod playlist %1"); break;
+                case Kind::Adopt: label = tr("Use the iPod's playlist %1"); break;
             }
             new QTreeWidgetItem(playlists, {label.arg(change.name)});
         }

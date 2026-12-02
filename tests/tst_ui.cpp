@@ -293,7 +293,7 @@ void UiTest::syncPreviewCountsAndSpace() {
     QCOMPARE(tree->topLevelItem(0)->child(0)->text(0), QStringLiteral("iPod song"));
     QCOMPARE(tree->topLevelItem(1)->child(0)->text(0), QStringLiteral("Library song"));
     QCOMPARE(tree->topLevelItem(8)->child(0)->text(0),
-             QStringLiteral("Adopt existing iPod playlist Favorites"));
+             QStringLiteral("Use the iPod's playlist Favorites"));
     const auto syncButton = [](const SyncPreviewDialog& preview) -> QAbstractButton* {
         auto* buttons = preview.findChild<QDialogButtonBox*>();
         for (auto* button : buttons->buttons()) {

@@ -70,6 +70,14 @@ void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapsh
     for (const Playlist& playlist : ipod.playlists) {
         if (playlist.kind == Playlist::Kind::Normal) normalOnIpod.insert(playlist.id, &playlist);
     }
+    // Manual: nothing automatic. Playlists an earlier sync made stay as they
+    // are (and stay managed, for when the mode changes back).
+    if (settings.mode == SyncMode::Manual) {
+        for (const auto& link : links) {
+            if (normalOnIpod.contains(link.ipodPlaylistId)) plan.retainedPlaylists.append(link);
+        }
+        return;
+    }
     QHash<quint64, const Playlist*> managedByLibrary;
     QSet<quint64> managed;
     for (const auto& link : links) {
@@ -90,7 +98,7 @@ void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapsh
     for (const SyncLink& link : std::as_const(plan.updateFiles)) pending.insert(link.libraryTrackId);
 
     for (const Playlist& playlist : library.playlists) {
-        if (playlist.kind != Playlist::Kind::Normal || settings.mode == SyncMode::Manual ||
+        if (playlist.kind != Playlist::Kind::Normal ||
             (settings.mode == SyncMode::Selected && !chosen.contains(playlist.id))) continue;
 
         const Playlist* current = managedByLibrary.value(playlist.id);

@@ -856,6 +856,13 @@ void LibraryTest::syncsToAnIpod() {
     // the managed copies that are no longer wanted.
     libraryLists.playlists = {{PlaylistChange::Kind::Delete, lib.playlist(adopted)->id, {}, {}}};
     QVERIFY2(lib.apply(libraryLists).ok, qPrintable(lib.result.message));
+    // Manual leaves playlists alone, even ones sync made.
+    auto manual = everything;
+    manual.mode = SyncMode::Manual;
+    lib.session.setSyncSettings(key, rig.ipod->device.name, manual);
+    rig.planSync();
+    QVERIFY(rig.plan.playlists.isEmpty());
+    QVERIFY(!rig.plan.retainedPlaylists.isEmpty());
     auto selected = everything;
     selected.mode = SyncMode::Selected;
     selected.playlists = {libraryListId};

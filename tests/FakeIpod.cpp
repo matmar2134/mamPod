@@ -1,13 +1,12 @@
 #include "FakeIpod.h"
 
-#include "media/Transcoder.h"
-
 #include <QBuffer>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QImage>
 #include <QProcess>
+#include <QStandardPaths>
 
 #include <itdb.h>
 
@@ -147,7 +146,8 @@ QByteArray pngData(const QColor& color, int size) {
 }
 
 QString ffmpeg() {
-    return Transcoder::ffmpegPath();
+    // Fixture generation uses encoders and sources outside the packaged build.
+    return QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
 }
 
 bool makeAudio(const QString& path, const QStringList& args, QString* error) {

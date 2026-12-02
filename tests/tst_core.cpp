@@ -324,6 +324,16 @@ void CoreTest::addsAndConvertsSongs() {
                                  meta(QStringLiteral("HiRes Song"), 4),
                              &error),
              qPrintable(error));
+    QVERIFY2(test::makeAudio(media + QStringLiteral("/05 Opus.opus"),
+                             sine(587, 3) + QStringList{QStringLiteral("-c:a"), QStringLiteral("libopus")} +
+                                 meta(QStringLiteral("Opus Song"), 5),
+                             &error),
+             qPrintable(error));
+    QVERIFY2(test::makeAudio(media + QStringLiteral("/06 WMA.wma"),
+                             sine(698, 3) + QStringList{QStringLiteral("-c:a"), QStringLiteral("wmav2")} +
+                                 meta(QStringLiteral("WMA Song"), 6),
+                             &error),
+             qPrintable(error));
 
     AudioTags tags;
     QVERIFY(TagReader::read(media + QStringLiteral("/02 FLAC.flac"), &tags));
@@ -336,19 +346,23 @@ void CoreTest::addsAndConvertsSongs() {
     const ChangeResult r = s.apply(set);
     QVERIFY2(r.ok, qPrintable(r.message + u'\n' + r.warnings.join(u'\n')));
     QVERIFY2(r.warnings.isEmpty(), qPrintable(r.warnings.join(u'\n')));
-    QCOMPARE(s.snapshot->tracks.size(), 7);
+    QCOMPARE(s.snapshot->tracks.size(), 9);
 
     const Track* mp3 = s.find(QStringLiteral("MP3 Song"));
     const Track* flac = s.find(QStringLiteral("FLAC Song"));
     const Track* ogg = s.find(QStringLiteral("Ogg Song"));
     const Track* hires = s.find(QStringLiteral("HiRes Song"));
-    QVERIFY(mp3 && flac && ogg && hires);
+    const Track* opus = s.find(QStringLiteral("Opus Song"));
+    const Track* wma = s.find(QStringLiteral("WMA Song"));
+    QVERIFY(mp3 && flac && ogg && hires && opus && wma);
     QCOMPARE(mp3->fileType, QStringLiteral("MPEG audio file"));
     QCOMPARE(flac->fileType, QStringLiteral("Apple Lossless audio file"));
     QCOMPARE(ogg->fileType, QStringLiteral("AAC audio file"));
+    QCOMPARE(opus->fileType, QStringLiteral("AAC audio file"));
+    QCOMPARE(wma->fileType, QStringLiteral("AAC audio file"));
     QCOMPARE(hires->sampleRate, 44100);
     QCOMPARE(mp3->artist, QStringLiteral("Tëst Ärtist"));
-    for (const Track* t : {mp3, flac, ogg, hires}) {
+    for (const Track* t : {mp3, flac, ogg, hires, opus, wma}) {
         QVERIFY2(QFileInfo::exists(t->filePath(dir)), qPrintable(t->title));
         QVERIFY(t->lengthMs > 2500);
     }
@@ -361,12 +375,13 @@ void CoreTest::skipsDuplicates() {
     const QString dir = m_tmp.filePath(QStringLiteral("add"));  // from addsAndConvertsSongs
     if (!IpodDatabase::looksLikeIpod(dir)) QSKIP("depends on addsAndConvertsSongs");
     Session s(dir);
+    const auto trackCount = s.snapshot->tracks.size();
     ChangeSet set;
     set.addFiles << m_tmp.filePath(QStringLiteral("Músic Fïles/Ålbum/01 MP3 ü.mp3"));
     const ChangeResult r = s.apply(set);
     QVERIFY(r.ok);
     QCOMPARE(r.message, QStringLiteral("No changes were needed"));
-    QCOMPARE(s.snapshot->tracks.size(), 7);
+    QCOMPARE(s.snapshot->tracks.size(), trackCount);
 }
 
 void CoreTest::editsPersist() {

@@ -3,7 +3,7 @@
 [![CI](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml/badge.svg)](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml)
 [![Release](https://github.com/matmar2134/mamPod/actions/workflows/release.yml/badge.svg)](https://github.com/matmar2134/mamPod/actions/workflows/release.yml)
 
-A free and open-source iPod manager for Windows. Use it instead of iTunes.
+A free and open-source iPod manager for Windows, macOS, and Linux. Use it instead of iTunes.
 
 > **Status: early development, Windows only.** mamPod can browse, play, edit and add music on an iPod, but it is not yet tested widely. It backs up the iPod's database before every change. Keep your own copy of your music too.
 
@@ -11,7 +11,7 @@ A free and open-source iPod manager for Windows. Use it instead of iTunes.
 
 You need Windows 10 or 11 (64-bit). To manage an iPod, it must appear as a drive in Windows. You don't need iTunes, the Apple Devices app or any drivers.
 
-1. **Download** the latest `mamPod-<version>-windows-x64.msi` from [Releases](https://github.com/matmar2134/mamPod/releases). The 0.1.3 installer is about 34 MB. Use a numbered release for everyday use. The **Staging** pre-release is the newest test build.
+1. **Download** the latest `mamPod-<version>-windows-x64.msi` from [Releases](https://github.com/matmar2134/mamPod/releases). The installer is about 35 MB. Use a numbered release for everyday use. The **Staging** pre-release is the newest test build.
 2. **Run the installer.** mamPod is not code-signed yet, so Windows may show "Windows protected your PC". Click **More info → Run anyway**. The installer puts mamPod in Program Files with everything it needs (nothing else to install), adds it to the Start menu, and can be removed from **Settings → Apps**. On Windows 11, if you get a "Bad Image" error, see [Troubleshooting](#troubleshooting).
 3. **Start mamPod** from the Start menu.
 4. **Add your music.** Choose **File → Add Folder to Library…**. Select **Library** in the sidebar to browse, search or play songs as they appear during the scan.
@@ -111,7 +111,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 ### Managing music on the iPod
 - **Add songs** by menu or by dragging files and folders onto the window. Tags and embedded cover art are read automatically, and songs already on the iPod are skipped.
 - **Automatic conversion** of formats the iPod cannot play (FLAC, Ogg Vorbis, Opus, WMA, APE, WavPack, ...) to Apple Lossless or AAC, and of hi-res files (above 48 kHz) to iPod-compatible files
-- A smaller Windows installer (about 34 MB, down from about 79 MB) with FFmpeg built for mamPod's conversion and playback formats
+- A smaller Windows installer (about 35 MB, down from about 79 MB) with FFmpeg built for mamPod's conversion and playback formats
 - **Edit song info** for one song or many at once: title, artist, album artist, album, genre, composer, comment, year, track/disc numbers, rating, compilation flag and artwork. With several songs selected, only the fields you change are applied.
 - **Edit song info in the table** with F2, including text, year, track and disc numbers, and rating
 - **Delete songs** from the iPod, including their files and playlist entries

@@ -226,6 +226,9 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
     auto* sync = buttons->addButton(tr("Sync"), QDialogButtonBox::AcceptRole);
     sync->setEnabled(plan.fits());
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+    // Start on the buttons: focus on the list draws an outline around its
+    // first row, which looks like it's selected.
+    buttons->button(QDialogButtonBox::Cancel)->setFocus();
     auto* settings = buttons->addButton(tr("Sync Settings…"), QDialogButtonBox::ActionRole);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);

@@ -3,7 +3,7 @@
 [![CI](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml/badge.svg)](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml)
 [![Release](https://github.com/matmar2134/mamPod/actions/workflows/release.yml/badge.svg)](https://github.com/matmar2134/mamPod/actions/workflows/release.yml)
 
-A free and open-source iPod manager for Windows, macOS, and Linux. Use it instead of iTunes.
+A free and open-source iPod manager for Windows. Use it instead of iTunes.
 
 > **Status: early development, Windows only.** mamPod can browse, play, edit and add music on an iPod, but it is not yet tested widely. It backs up the iPod's database before every change. Keep your own copy of your music too.
 
@@ -11,11 +11,11 @@ A free and open-source iPod manager for Windows, macOS, and Linux. Use it instea
 
 You need Windows 10 or 11 (64-bit). To manage an iPod, it must appear as a drive in Windows. You don't need iTunes, the Apple Devices app or any drivers.
 
-1. **Download** the latest `mamPod-<version>-windows-x64.msi` from [Releases](https://github.com/matmar2134/mamPod/releases). Use a numbered release; the **Staging** pre-release is the newest test build.
+1. **Download** the latest `mamPod-<version>-windows-x64.msi` from [Releases](https://github.com/matmar2134/mamPod/releases). The 0.1.3 installer is about 34 MB. Use a numbered release for everyday use. The **Staging** pre-release is the newest test build.
 2. **Run the installer.** mamPod is not code-signed yet, so Windows may show "Windows protected your PC". Click **More info → Run anyway**. The installer puts mamPod in Program Files with everything it needs (nothing else to install), adds it to the Start menu, and can be removed from **Settings → Apps**. On Windows 11, if you get a "Bad Image" error, see [Troubleshooting](#troubleshooting).
 3. **Start mamPod** from the Start menu.
-4. **Add your music.** Choose **File → Add Folder to Library…**. Select **Library** in the sidebar to browse, search or play music on this computer.
-5. **Plug in your iPod when you want to use it.** Select its name in the sidebar to see its songs, playlists and details.
+4. **Add your music.** Choose **File → Add Folder to Library…**. Select **Library** in the sidebar to browse, search or play songs as they appear during the scan.
+5. **Plug in your iPod when you want to use it.** Select its name in the sidebar to see its songs, playlists and details. To copy music from your library, drag songs onto the iPod or one of its playlists.
 
 ### Your first change
 
@@ -32,12 +32,15 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
 | Copy library songs to an iPod | Drag them onto the iPod or one of its playlists, or select them and use **Edit → Add to iPod**. mamPod converts formats the iPod cannot play. |
 | Play a song | Double-click it, or select it and press Enter. Space pauses. |
 | Edit song info | Press **F2** on a cell or click it again once selected. Right-click the column header to show more fields. For batch edits and artwork, use **Edit → Song Info…** (Ctrl+I). |
+| Rate a song | Click a star in the **Rating** column. Click the current star again to clear the rating. |
 | Rename the iPod | **Device → Rename iPod…** |
 | Make a playlist | **Playlist → New Playlist from Selection…** (Ctrl+Shift+N), or drag songs onto a playlist |
-| Delete songs | Select them and press **Shift+Delete** (Delete alone removes them from the current playlist) |
+| Remove songs | Press **Shift+Delete**. **Remove from Library** keeps the files on your computer. **Delete from iPod** deletes the files from the iPod. Delete alone removes songs from the current playlist. |
 | Copy songs to the computer | **File → Copy Selected Songs to Computer…** or **Copy All Songs…** |
 | Undo a change | **Device → Backups…**, pick the backup from before the change, **Restore…** |
-| Change conversion or theme | **Edit → Preferences…** |
+| Change conversion speed | Open **Edit → Preferences… → Convert songs**. **Automatic** uses one conversion per physical core. You can choose from 1 up to the number of processor threads. Preferences shows the core count and the thread count if it differs. |
+| Clear converted copies | In **Edit → Preferences…**, click **Clear** beside **Keep converted files**. The default limit is 5 GB. |
+| Change the theme | **Edit → Preferences…** |
 
 ### Troubleshooting
 
@@ -50,8 +53,19 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
   - If the database can still be read, it adds songs that are on the iPod but missing from the list, and removes entries whose file is gone. Playlists, play counts and ratings are kept.
   - If it can't be read, mamPod builds a new one. Song details and artwork come from the files' own tags; playlists, play counts and ratings can't be recovered.
 - **"mamPod is already running."** Only one copy runs at a time, so two copies can't change the same iPod at once. Look for it in the taskbar.
-- **Where are my backups and settings?** Backups are in `%LOCALAPPDATA%\mamPod\backups`, one folder per iPod. Converted copies of songs are kept in `%LOCALAPPDATA%\mamPod\conversions` (**Edit → Preferences… → Clear** empties it). Settings are in the registry under `HKEY_CURRENT_USER\Software\mamPod`. Uninstalling mamPod keeps all of these; delete `%LOCALAPPDATA%\mamPod` and that registry key to remove them too.
+- **Library songs are greyed out.** mamPod could not find their files. Reconnect the drive or put the files back, then rescan under **Edit → Preferences… → Library Folders**.
 - **I'd rather not install anything.** Download the `.zip` from the same release instead, unzip it anywhere and run `mamPod\mamPod.exe`. Keep the files together: `mamPod.exe` needs the DLLs next to it. To remove it, delete the folder.
+
+### Data and uninstalling
+
+mamPod keeps its data in `%LOCALAPPDATA%\mamPod`.
+
+- `library.sqlite` holds the library, its playlists and ratings.
+- `library-backups` keeps the last five copies of the library database. mamPod makes a copy once a day when it opens the library and before database upgrades.
+- `backups` holds iPod database backups, one folder per iPod.
+- `conversions` holds converted copies. Use **Clear** beside **Keep converted files** in Preferences to free that space.
+
+Uninstall from **Settings → Apps**. To remove the saved data and preferences too, delete `%LOCALAPPDATA%\mamPod` and the registry key `HKEY_CURRENT_USER\Software\mamPod`.
 
 ## What is mamPod?
 
@@ -71,8 +85,8 @@ mamPod aims to be fast, modern, and built for iPods first.
 
 ### Music library
 - Browse, search, play and edit music on your computer, with playlists and album art
-- Scan folders in the background. Rescans read new and changed files and keep missing songs visible in grey.
-- Edits to song tags are saved in the music files. Removing songs from the library leaves their files on disk.
+- Add library folders and scan them in the background. Songs appear as the scan runs. Rescans read new and changed files and keep missing songs visible in grey.
+- Edits to song tags are saved in the music files. Library ratings stay in mamPod's database. Removing songs from the library leaves their files on disk.
 - Copy library songs to the iPod or one of its playlists from the sidebar or Edit menu
 
 ### Device
@@ -97,7 +111,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 ### Managing music on the iPod
 - **Add songs** by menu or by dragging files and folders onto the window. Tags and embedded cover art are read automatically, and songs already on the iPod are skipped.
 - **Automatic conversion** of formats the iPod cannot play (FLAC, Ogg Vorbis, Opus, WMA, APE, WavPack, ...) to Apple Lossless or AAC, and of hi-res files (above 48 kHz) to iPod-compatible files
-- A smaller Windows package with FFmpeg built for mamPod's conversion and playback formats
+- A smaller Windows installer (about 34 MB, down from about 79 MB) with FFmpeg built for mamPod's conversion and playback formats
 - **Edit song info** for one song or many at once: title, artist, album artist, album, genre, composer, comment, year, track/disc numbers, rating, compilation flag and artwork. With several songs selected, only the fields you change are applied.
 - **Edit song info in the table** with F2, including text, year, track and disc numbers, and rating
 - **Delete songs** from the iPod, including their files and playlist entries
@@ -105,7 +119,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 - **Automatic database backup before every change.** Backups are incremental (unchanged files are hard-linked), and any backup can be restored from **Device → Backups**.
 - Stopping a long add operation partway keeps everything added so far
 - **Converted files are kept** (up to 5 GB by default, set in **Edit → Preferences…**), so a song added again, to another iPod or after deleting it, doesn't have to be converted again
-- **Several songs are converted at once**, one per processor core by default; **Edit → Preferences… → Convert songs** sets how many
+- **Several songs are converted at once**, one per physical core by default. **Edit → Preferences… → Convert songs** sets how many.
 
 ### Getting music and data off the iPod
 - Copy selected songs, or the whole iPod, to a folder on the computer, organized as `Artist/Album/01 Title.ext`
@@ -113,6 +127,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 - Export plays recorded on the iPod as a `.scrobbler.log` file for Last.fm or ListenBrainz. mamPod offers to do this before a change would merge those plays into the total play counts.
 
 ### Interface
+- Clickable stars in the Rating column. The song list keeps its selection and scroll position after edits.
 - Light, dark or system theme, with a choice of accent color
 - Preferences for the conversion format (Apple Lossless or AAC), AAC quality and duplicate skipping
 - Windows installer (MSI)
@@ -120,6 +135,8 @@ mamPod aims to be fast, modern, and built for iPods first.
 ## Planned
 
 ### Library and sync
+The [library and sync design](docs/library-and-sync.md#building-it-in-stages) describes the remaining stages. The planned default for a new iPod is Manual. Automatic sync and removal of iPod songs outside the library both require opting in.
+
 - Automatic and on-demand library sync to the iPod
 - Import an existing iTunes library (`iTunes Library.xml`), including playlists, smart playlist rules, ratings, and play counts
 - Import playlists (M3U/M3U8/PLS) and fuzzy-match their entries against your library
@@ -171,6 +188,7 @@ mamPod is written in **C++20** with **Qt 6 (Widgets)** and built with CMake. The
 - **[libgpod](https://github.com/strawberrymusicplayer/strawberry-libgpod)** (Strawberry's maintained fork) for reading and writing the iPod's database (iTunesDB), artwork database (ArtworkDB), and the device checksums (hash58/hash72)
 - **[FFmpeg](https://ffmpeg.org/)** for audio conversion to Apple Lossless and AAC, and playback through Qt Multimedia. The Windows package builds a pinned FFmpeg release under GPL v3 with the decoders and formats mamPod uses. `ffmpeg.exe` and Qt's playback plugin share the same DLLs.
 - **[TagLib](https://taglib.org/)** for reading song tags and embedded artwork
+- **Qt SQL** with its SQLite driver for the library database
 
 Windows playback uses Qt's FFmpeg backend for ALAC and AIFF support. On Windows 10, Qt's optional Media Foundation backend played MP3 and AAC but rejected the ALAC and AIFF test files.
 
@@ -210,7 +228,7 @@ mamPod isn't the only effort in this space, and it benefits from the work of oth
    ./scripts/deploy-windows.sh
    ```
 
-   This creates a self-contained `dist/mamPod` folder with the app, slim FFmpeg, licenses and a runtime package list. `scripts/build-ffmpeg.sh` checks the upstream tarball against its pinned SHA-256 and caches the Windows binaries in `build/ffmpeg`. The pinned FFmpeg version must provide the DLL ABI that MSYS2's Qt playback plugin was built against. Run `dist/mamPod/mamPod.exe`. Set `DIST_DIR` to package somewhere else.
+   This creates a self-contained `dist/mamPod` folder with the app, Qt's SQLite driver (from `qt6-base`), slim FFmpeg, licenses and a runtime package list. [`scripts/build-ffmpeg.sh`](scripts/build-ffmpeg.sh) verifies the pinned upstream tarball, builds FFmpeg from source and caches the Windows binaries in `build/ffmpeg`. The pinned FFmpeg version must provide the DLL ABI that MSYS2's Qt playback plugin was built against. Run `dist/mamPod/mamPod.exe`. Set `DIST_DIR` to package somewhere else. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for FFmpeg licensing and source details.
 
 3. Run the tests:
 
@@ -269,7 +287,7 @@ Environment variables for testing:
 
 | Variable | Effect |
 | --- | --- |
-| `MAMPOD_DATA_DIR` | Keeps backups in this folder instead of `%LOCALAPPDATA%\mamPod` |
+| `MAMPOD_DATA_DIR` | Keeps the library, backups and converted copies in this folder instead of `%LOCALAPPDATA%\mamPod` |
 | `MAMPOD_FFMPEG` | Path to the conversion executable to use in tests |
 | `MAMPOD_NO_DEVICE_WATCH` | Stops the app from detecting connected iPods |
 | `MAMPOD_SYSINFO_XML` | Path to a SysInfoExtended file to use as if it were read from the device |

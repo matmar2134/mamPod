@@ -66,7 +66,7 @@ pkg_check_modules(GDK_PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
 pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib>=2.0)
 
 # --- Qt ----------------------------------------------------------------------
-find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Concurrent Multimedia)
+find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Concurrent Multimedia Sql)
 
 set(MAMPOD_PLATFORM_SOURCES
   $<IF:$<PLATFORM_ID:Windows>,src/device/SysInfoReader_win.cpp,src/device/SysInfoReader_stub.cpp>
@@ -91,10 +91,16 @@ add_library(mampod_core STATIC
   src/device/SysInfoReader.h
   src/library/Exporter.cpp
   src/library/Exporter.h
+  src/library/LibraryDatabase.cpp
+  src/library/LibraryDatabase.h
+  src/library/LibrarySession.cpp
+  src/library/LibrarySession.h
   src/library/Track.cpp
   src/library/Track.h
   src/media/TagReader.cpp
   src/media/TagReader.h
+  src/media/TagWriter.cpp
+  src/media/TagWriter.h
   src/media/Transcoder.cpp
   src/media/Transcoder.h
   ${MAMPOD_PLATFORM_SOURCES}
@@ -105,7 +111,7 @@ target_compile_definitions(mampod_core PUBLIC
   MAMPOD_VERSION="${PROJECT_VERSION}"
   QT_NO_KEYWORDS  # GLib headers use "signals" as an identifier
 )
-target_link_libraries(mampod_core PUBLIC Qt6::Core Qt6::Gui mampod_gpod PkgConfig::GDK_PIXBUF PkgConfig::TAGLIB)
+target_link_libraries(mampod_core PUBLIC Qt6::Core Qt6::Gui Qt6::Sql mampod_gpod PkgConfig::GDK_PIXBUF PkgConfig::TAGLIB)
 target_link_libraries(mampod_core PRIVATE Qt6::Concurrent)
 if(WIN32)
   target_link_libraries(mampod_core PUBLIC setupapi cfgmgr32)

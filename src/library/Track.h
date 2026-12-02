@@ -22,6 +22,7 @@ struct Track {
     QString comment;
     QString fileType;
     QString ipodPath;         // ":iPod_Control:Music:F00:ABCD.mp3"
+    QString localPath;        // library songs: the file on the computer
     int trackNumber = 0;
     int trackCount = 0;
     int discNumber = 0;
@@ -37,11 +38,13 @@ struct Track {
     int rating = 0;           // 0..5 stars
     bool compilation = false;
     bool hasArtwork = false;
+    bool missing = false;     // library songs: the file is gone
     quint32 mediaType = 0;    // ITDB_MEDIATYPE_* flags
     QDateTime added;
     QDateTime lastPlayed;
 
-    // Path of the audio file on the mounted iPod.
+    // Path of the audio file: localPath for library songs, otherwise the file
+    // on the mounted iPod.
     QString filePath(const QString& mountPoint) const;
 };
 
@@ -72,6 +75,7 @@ struct DeviceInfo {
     qint64 freeBytes = 0;
     QString fileSystem;
     bool isDrive = false;     // false for a copied iPod_Control folder
+    bool isLibrary = false;   // the library on the computer, not an iPod
     bool supportsArtwork = false;
     bool supportsVideo = false;
     bool supportsPodcasts = false;

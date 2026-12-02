@@ -4,6 +4,7 @@
 #include "FakeIpod.h"
 
 #include "device/DeviceSession.h"
+#include "library/LibrarySession.h"
 
 #include "app/MainWindow.h"
 #include "device/ChangeSet.h"
@@ -56,6 +57,7 @@ void UiTest::initTestCase() {
     qRegisterMetaType<ChangeSet>();
     qRegisterMetaType<ChangeResult>();
     qRegisterMetaType<RebuildPlan>();
+    qRegisterMetaType<LibraryScanResult>();
 }
 
 void UiTest::opensFolderAndShowsSongs() {

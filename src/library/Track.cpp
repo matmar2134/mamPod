@@ -5,6 +5,7 @@
 namespace mampod {
 
 QString Track::filePath(const QString& mountPoint) const {
+    if (!localPath.isEmpty()) return localPath;
     if (ipodPath.isEmpty()) return {};
     QString relative = ipodPath;
     relative.replace(u':', u'/');

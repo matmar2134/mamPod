@@ -55,6 +55,8 @@ struct AddOptions {
     // Converted files are kept up to this size so they aren't converted again
     // (0 = don't keep them). See ConversionCache.
     qint64 conversionCacheBytes = 0;
+    // Songs converted at the same time (0 = CpuInfo::defaultConversionThreads()).
+    int conversionThreads = 0;
 };
 
 // One batch of modifications, applied in a single database write:

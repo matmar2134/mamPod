@@ -6,6 +6,7 @@
 #include <QDialog>
 
 class QCheckBox;
+class QSpinBox;
 class QComboBox;
 
 namespace mampod {
@@ -39,6 +40,7 @@ private:
     QComboBox* m_bitrate;
     QComboBox* m_cache;
     QCheckBox* m_skipDuplicates;
+    QSpinBox* m_threads;
 };
 
 }  // namespace mampod

@@ -5,6 +5,7 @@
 #include "device/IpodDatabase.h"
 #include "library/Plural.h"
 #include "media/ConversionCache.h"
+#include "media/CpuInfo.h"
 #include "media/TagReader.h"
 #include "media/Transcoder.h"
 
@@ -16,6 +17,8 @@
 #include <QLocale>
 #include <QSet>
 #include <QStorageInfo>
+#include <QThreadPool>
+#include <QtConcurrent/QtConcurrentRun>
 #include <QTemporaryDir>
 
 #include <itdb.h>
@@ -172,6 +175,59 @@ private:
     QHash<QString, QList<qint64>> m_byTitle;
     QHash<QString, QList<qint64>> m_byTrack;
 };
+
+QString duplicateKey(const QString& artist, const QString& album, const QString& title) {
+    return artist.toCaseFolded() + u'\x1f' + album.toCaseFolded() + u'\x1f' + title.toCaseFolded();
+}
+
+// One file read (and converted if needed) by a worker thread, ready to copy.
+struct PreparedFile {
+    QString error;               // non-empty: skip the file with this warning
+    bool duplicate = false;      // already on the iPod
+    AudioTags tags;
+    QString key;                 // duplicateKey()
+    QString fileToCopy;
+    bool temporaryCopy = false;  // fileToCopy must be deleted afterwards
+};
+
+PreparedFile prepareFile(const QString& source, const AddOptions& options, const QString& workDir,
+                         const QSet<QString>* onIpod) {
+    PreparedFile p;
+    if (!Transcoder::isSupportedInput(source)) {
+        p.error = DeviceSession::tr("not an audio format mamPod can add");
+        return p;
+    }
+    if (!TagReader::read(source, &p.tags, &p.error)) {
+        if (p.error.isEmpty()) p.error = DeviceSession::tr("could not be read");
+        return p;
+    }
+    p.key = duplicateKey(p.tags.artist, p.tags.album, p.tags.title);
+    if (onIpod && onIpod->contains(p.key)) {
+        p.duplicate = true;
+        return p;
+    }
+    p.fileToCopy = source;
+    // Convert anything the iPod cannot play, including hi-res files.
+    if (!Transcoder::isNativeFormat(source) || p.tags.sampleRate > 48000) {
+        if (workDir.isEmpty()) {
+            p.error = DeviceSession::tr("no temporary folder for conversion");
+            return p;
+        }
+        bool fromCache = false;
+        p.fileToCopy = ConversionCache::convert(source, options, workDir, &p.temporaryCopy, &fromCache, &p.error);
+        if (p.fileToCopy.isEmpty()) {
+            if (p.error.isEmpty()) p.error = DeviceSession::tr("conversion failed");
+            return p;
+        }
+        AudioTags converted;
+        if (TagReader::read(p.fileToCopy, &converted)) {
+            p.tags.bitrateKbps = converted.bitrateKbps;
+            p.tags.sampleRate = converted.sampleRate;
+            p.tags.lengthMs = converted.lengthMs;
+        }
+    }
+    return p;
+}
 
 }  // namespace
 
@@ -466,92 +522,106 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
     if (files.isEmpty()) return added;
 
     QTemporaryDir workDir;
+    const QString workPath = workDir.isValid() ? workDir.path() : QString();
     Itdb_Playlist* mpl = itdb_playlist_mpl(m_db);
 
     // Existing songs, to skip duplicates.
     QSet<QString> existing;
     if (options.skipDuplicates) {
-        for (const Track& t : m_snapshot->tracks) {
-            existing.insert(t.artist.toCaseFolded() + u'\x1f' + t.album.toCaseFolded() + u'\x1f' +
-                            t.title.toCaseFolded());
-        }
+        for (const Track& t : m_snapshot->tracks) existing.insert(duplicateKey(t.artist, t.album, t.title));
     }
 
-    for (int i = 0; i < files.size(); ++i) {
-        if (m_cancel) break;
-        const QString& source = files[i];
+    // Reading tags and converting run on several threads, a few songs ahead
+    // of the one being copied; copying and every libgpod call stay on this
+    // thread, in order. The workers only see the songs that were on the iPod
+    // before (duplicates among the files being added are caught below).
+    const int threads =
+        std::max(1, options.conversionThreads > 0 ? options.conversionThreads : CpuInfo::defaultConversionThreads());
+    QThreadPool pool;
+    pool.setMaxThreadCount(threads);
+    const QSet<QString> onIpod = existing;
+    const QSet<QString>* skip = options.skipDuplicates ? &onIpod : nullptr;
+    const int total = static_cast<int>(files.size());
+    QVector<QFuture<PreparedFile>> prepared(total);
+    int submitted = 0;
+    auto submitUpTo = [&](int limit) {
+        for (; submitted < total && submitted < limit && !m_cancel; ++submitted) {
+            prepared[submitted] = QtConcurrent::run(&pool, prepareFile, files[submitted], options, workPath, skip);
+        }
+    };
+    const int lookAhead = threads * 2;
+    submitUpTo(lookAhead);
+
+    int next = 0;  // first file whose preparation hasn't been collected
+    for (; next < total; ++next) {
+        if (m_cancel || next >= submitted) break;
+        const QString& source = files[next];
         const QString name = QFileInfo(source).fileName();
-        Q_EMIT progress(tr("Adding %1").arg(name), i, static_cast<int>(files.size()));
-
-        if (!Transcoder::isSupportedInput(source)) {
-            result->warnings << tr("%1: not an audio format mamPod can add").arg(name);
+        submitUpTo(next + 1 + lookAhead);
+        if (!prepared[next].isFinished()) {
+            Q_EMIT progress(threads > 1 ? tr("Converting %1 (%2 songs at a time)").arg(name).arg(threads)
+                                        : tr("Converting %1").arg(name),
+                            next, total);
+        }
+        PreparedFile p = prepared[next].result();
+        Q_EMIT progress(tr("Adding %1").arg(name), next, total);
+        if (!p.error.isEmpty()) {
+            result->warnings << tr("%1: %2").arg(name, p.error);
             continue;
         }
-        AudioTags tags;
-        QString error;
-        if (!TagReader::read(source, &tags, &error)) {
-            result->warnings << tr("%1: %2").arg(name, error);
-            continue;
-        }
-        const QString key = tags.artist.toCaseFolded() + u'\x1f' + tags.album.toCaseFolded() + u'\x1f' +
-                            tags.title.toCaseFolded();
-        if (options.skipDuplicates && existing.contains(key)) {
+        if (p.duplicate || (options.skipDuplicates && existing.contains(p.key))) {
             result->warnings << tr("%1: already on the iPod (skipped)").arg(name);
+            if (p.temporaryCopy) QFile::remove(p.fileToCopy);
             continue;
         }
-
-        // Convert anything the iPod cannot play, including hi-res files.
-        QString fileToCopy = source;
-        bool temporaryCopy = false;  // fileToCopy must be deleted afterwards
-        if (!Transcoder::isNativeFormat(source) || tags.sampleRate > 48000) {
-            if (!workDir.isValid()) {
-                result->warnings << tr("%1: no temporary folder for conversion").arg(name);
-                continue;
-            }
-            Q_EMIT progress(tr("Converting %1").arg(name), i, static_cast<int>(files.size()));
+        // A cached conversion can be trimmed away while it waits: convert again.
+        if (!QFileInfo::exists(p.fileToCopy)) {
+            QString error;
             bool fromCache = false;
-            fileToCopy = ConversionCache::convert(source, options, workDir.path(), &temporaryCopy, &fromCache, &error);
-            if (fileToCopy.isEmpty()) {
+            p.fileToCopy = ConversionCache::convert(source, options, workPath, &p.temporaryCopy, &fromCache, &error);
+            if (p.fileToCopy.isEmpty()) {
                 result->warnings << tr("%1: %2").arg(name, error);
                 continue;
             }
-            AudioTags converted;
-            if (TagReader::read(fileToCopy, &converted)) {
-                tags.bitrateKbps = converted.bitrateKbps;
-                tags.sampleRate = converted.sampleRate;
-                tags.lengthMs = converted.lengthMs;
-            }
         }
 
-        const qint64 size = QFileInfo(fileToCopy).size();
+        const qint64 size = QFileInfo(p.fileToCopy).size();
         QStorageInfo storage(m_mountPoint);
         storage.refresh();
         if (storage.bytesAvailable() < size + kFreeSpaceMargin) {
             result->warnings << tr("%1: not enough free space on the iPod").arg(name);
-            if (temporaryCopy) QFile::remove(fileToCopy);
+            if (p.temporaryCopy) QFile::remove(p.fileToCopy);
+            ++next;
             break;
         }
 
-        Itdb_Track* t = newTrack(tags, fileToCopy, size);
+        Itdb_Track* t = newTrack(p.tags, p.fileToCopy, size);
 
         itdb_track_add(m_db, t, -1);
         GError* gerror = nullptr;
-        if (!itdb_cp_track_to_ipod(t, fileToCopy.toUtf8().constData(), &gerror)) {
+        if (!itdb_cp_track_to_ipod(t, p.fileToCopy.toUtf8().constData(), &gerror)) {
             result->warnings << tr("%1: copy failed (%2)").arg(name, errorText(gerror, "unknown error"));
             itdb_track_remove(t);
-            if (temporaryCopy) QFile::remove(fileToCopy);
+            if (p.temporaryCopy) QFile::remove(p.fileToCopy);
             continue;
         }
         itdb_playlist_add_track(mpl, t, -1);
-        if (!tags.artwork.isEmpty()) {
-            itdb_track_set_thumbnails_from_data(t, reinterpret_cast<const guchar*>(tags.artwork.constData()),
-                                                static_cast<gsize>(tags.artwork.size()));
+        if (!p.tags.artwork.isEmpty()) {
+            itdb_track_set_thumbnails_from_data(t, reinterpret_cast<const guchar*>(p.tags.artwork.constData()),
+                                                static_cast<gsize>(p.tags.artwork.size()));
         }
-        if (temporaryCopy) QFile::remove(fileToCopy);
+        if (p.temporaryCopy) QFile::remove(p.fileToCopy);
 
         m_tracks.insert(t->dbid, t);
-        existing.insert(key);
+        existing.insert(p.key);
         added.append(t->dbid);
+    }
+
+    // Stopped early: wait for conversions already started and remove their
+    // temporary files (cached ones stay in the cache).
+    for (int i = next; i < submitted; ++i) {
+        const PreparedFile p = prepared[i].result();
+        if (p.temporaryCopy) QFile::remove(p.fileToCopy);
     }
     return added;
 }

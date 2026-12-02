@@ -99,6 +99,8 @@ add_library(mampod_core STATIC
   src/library/Track.h
   src/media/ConversionCache.cpp
   src/media/ConversionCache.h
+  src/media/CpuInfo.cpp
+  src/media/CpuInfo.h
   src/media/TagReader.cpp
   src/media/TagReader.h
   src/media/TagWriter.cpp
@@ -114,7 +116,6 @@ target_compile_definitions(mampod_core PUBLIC
   QT_NO_KEYWORDS  # GLib headers use "signals" as an identifier
 )
 target_link_libraries(mampod_core PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Concurrent mampod_gpod PkgConfig::GDK_PIXBUF PkgConfig::TAGLIB)
-target_link_libraries(mampod_core PRIVATE Qt6::Concurrent)
 if(WIN32)
   target_link_libraries(mampod_core PUBLIC setupapi cfgmgr32)
 endif()

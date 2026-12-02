@@ -1,6 +1,7 @@
 #include "app/Preferences.h"
 
 #include "media/ConversionCache.h"
+#include "media/CpuInfo.h"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -15,6 +16,9 @@
 #include <QPalette>
 #include <QPixmap>
 #include <QPushButton>
+#include <QSpinBox>
+
+#include <algorithm>
 #include <QSettings>
 #include <QStyle>
 #include <QStyleHints>
@@ -52,6 +56,8 @@ Preferences Preferences::load() {
     p.addOptions.skipDuplicates = s.value(QStringLiteral("add/skipDuplicates"), true).toBool();
     p.addOptions.conversionCacheBytes =
         s.value(QStringLiteral("add/conversionCacheBytes"), kDefaultCacheBytes).toLongLong();
+    p.addOptions.conversionThreads = std::clamp(s.value(QStringLiteral("add/conversionThreads"), 0).toInt(), 0,
+                                                CpuInfo::detect().threads);
     return p;
 }
 
@@ -63,6 +69,7 @@ void Preferences::save() const {
     s.setValue(QStringLiteral("add/aacBitrate"), addOptions.aacBitrateKbps);
     s.setValue(QStringLiteral("add/skipDuplicates"), addOptions.skipDuplicates);
     s.setValue(QStringLiteral("add/conversionCacheBytes"), addOptions.conversionCacheBytes);
+    s.setValue(QStringLiteral("add/conversionThreads"), addOptions.conversionThreads);
     // A lower limit takes effect right away.
     ConversionCache::trim(addOptions.conversionCacheBytes);
 }
@@ -94,7 +101,8 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
       m_lossless(new QComboBox(this)),
       m_bitrate(new QComboBox(this)),
       m_cache(new QComboBox(this)),
-      m_skipDuplicates(new QCheckBox(tr("Skip songs that are already on the iPod"), this)) {
+      m_skipDuplicates(new QCheckBox(tr("Skip songs that are already on the iPod"), this)),
+      m_threads(new QSpinBox(this)) {
     setWindowTitle(tr("Preferences"));
     const Preferences p = Preferences::load();
 
@@ -128,6 +136,12 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
                          p.addOptions.conversionCacheBytes);
     }
     m_cache->setCurrentIndex(m_cache->findData(p.addOptions.conversionCacheBytes));
+    // 0 = automatic: one song per physical core.
+    const CpuInfo cpu = CpuInfo::detect();
+    m_threads->setRange(0, cpu.threads);
+    m_threads->setSpecialValueText(tr("Automatic (%1)").arg(CpuInfo::defaultConversionThreads()));
+    m_threads->setSuffix(tr(" at a time"));
+    m_threads->setValue(p.addOptions.conversionThreads);
 
     auto* look = new QGroupBox(tr("Appearance"), this);
     auto* lookForm = new QFormLayout(look);
@@ -168,6 +182,16 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     });
     addForm->addRow(QString(), cacheNote);
 
+    addForm->addRow(tr("Convert songs"), m_threads);
+    auto* threadsNote = new QLabel(
+        (cpu.cores == cpu.threads ? tr("This computer has %1 processor cores.").arg(cpu.cores)
+                                  : tr("This computer has %1 processor cores (%2 threads).").arg(cpu.cores).arg(cpu.threads)) +
+            u' ' + tr("Converting more songs at once is faster, but leaves less of the computer for other things."),
+        adding);
+    threadsNote->setWordWrap(true);
+    threadsNote->setForegroundRole(QPalette::PlaceholderText);
+    addForm->addRow(QString(), threadsNote);
+
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -192,6 +216,7 @@ Preferences PreferencesDialog::preferences() const {
     p.addOptions.aacBitrateKbps = m_bitrate->currentData().toInt();
     p.addOptions.skipDuplicates = m_skipDuplicates->isChecked();
     p.addOptions.conversionCacheBytes = m_cache->currentData().toLongLong();
+    p.addOptions.conversionThreads = m_threads->value();
     return p;
 }
 

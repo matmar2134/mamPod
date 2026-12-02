@@ -1,5 +1,6 @@
 #pragma once
 
+#include "device/ChangeSet.h"
 #include "library/Track.h"
 
 #include <QAbstractTableModel>
@@ -25,6 +26,12 @@ public:
         Plays,
         Rating,
         Size,
+        AlbumArtist,
+        Composer,
+        DiscNumber,
+        TrackCount,
+        DiscCount,
+        Comment,
         ColumnCount
     };
 
@@ -42,12 +49,14 @@ public:
 
     void setSnapshot(std::shared_ptr<const IpodSnapshot> snapshot);
     void showPlaylist(int playlistIndex);  // -1 = all tracks
+    void setEditingEnabled(bool enabled) { m_editingEnabled = enabled; }
     void clear();
     const Track* trackAt(int row) const;
 
     int rowCount(const QModelIndex& parent = {}) const override;
     int columnCount(const QModelIndex& parent = {}) const override;
     QVariant data(const QModelIndex& index, int role) const override;
+    bool setData(const QModelIndex& index, const QVariant& value, int role) override;
     QVariant headerData(int section, Qt::Orientation orientation, int role) const override;
     Qt::ItemFlags flags(const QModelIndex& index) const override;
     QStringList mimeTypes() const override;
@@ -57,10 +66,15 @@ public:
 
     static QString formatLength(qint64 ms);
     static QString formatSize(qint64 bytes);
+    static int numericEditMaximum(int column);
+
+Q_SIGNALS:
+    void trackEdited(const TrackEdit& edit);
 
 private:
     std::shared_ptr<const IpodSnapshot> m_snapshot;
     QVector<int> m_rows;
+    bool m_editingEnabled = true;
 };
 
 }  // namespace mampod

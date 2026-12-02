@@ -28,7 +28,8 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
 | --- | --- |
 | Add music | Drag files or folders onto the window, or **File → Add Songs…** (Ctrl+Shift+A). FLAC, Ogg, Opus, WMA and similar formats are converted automatically. |
 | Play a song | Double-click it, or select it and press Enter. Space pauses. |
-| Edit song info | Select one or more songs, then **Edit → Song Info…** (Ctrl+I) |
+| Edit song info | Press **F2** on a cell or click it again once selected. Right-click the column header to show more fields. For batch edits and artwork, use **Edit → Song Info…** (Ctrl+I). |
+| Rename the iPod | **Device → Rename iPod…** |
 | Make a playlist | **Playlist → New Playlist from Selection…** (Ctrl+Shift+N), or drag songs onto a playlist |
 | Delete songs | Select them and press **Shift+Delete** (Delete alone removes them from the current playlist) |
 | Copy songs to the computer | **File → Copy Selected Songs to Computer…** or **Copy All Songs…** |
@@ -38,9 +39,8 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
 ### Troubleshooting
 
 - **"Bad Image … libwinpthread-1.dll (or another DLL) is either not designed to run on Windows … Error status 0xc0e90002".** The files are fine: this is Windows 11's **Smart App Control** refusing to load files that aren't code-signed, which mamPod's aren't yet. Smart App Control has no per-app exception. To run mamPod, open **Windows Security → App & browser control → Smart App Control settings** and turn it **Off**. Note that this lowers Windows' protection against unknown apps for every program, not just mamPod.
-- **The iPod doesn't appear.** Check that it shows up as a drive in File Explorer. If it doesn't:
-  - Try another USB port or cable.
-  - It may be formatted for Mac (HFS+), which Windows cannot read. The only fix is to restore it with iTunes or Apple Devices on Windows, which **erases** it. Copy your music off it on a Mac first.
+- **mamPod says the iPod appears to be formatted for Mac.** Windows can't read HFS+. Restore the iPod with iTunes or Apple Devices on Windows to use it there. Restoring **erases everything on the iPod**. Copy your music off it on a Mac first.
+- **The iPod doesn't appear.** Check for it in File Explorer or try another USB port or cable.
 - **"Read-only: …" in the bottom-right corner.** mamPod shows why it won't change this iPod, for example a model it can't sign the database for yet. Browsing, playback and copying songs off still work.
 - **The iPod shows "No Music", or something looks wrong after a change.** Open **Device → Backups…** in mamPod, choose the backup from before the change, and click **Restore…**.
 - **"mamPod is already running."** Only one copy runs at a time, so two copies can't change the same iPod at once. Look for it in the taskbar.
@@ -65,7 +65,9 @@ mamPod aims to be fast, modern, and built for iPods first.
 
 ### Device
 - Detects iPods automatically when they are plugged in, and supports several at once
+- Detects iPods that appear to be Mac-formatted and explains how to restore them for Windows
 - Shows the iPod's name, model, generation, model number, firmware, serial number, capacity and free space, including real capacity on iPods with upgraded storage
+- Renames the iPod from the Device menu
 - Identifies iPods whose `SysInfo` file is empty by reading the device information directly over USB (Windows, read-only, no administrator rights)
 - Signs the database with the device-specific checksum that the iPod classic and nano 3G/4G require (hash58). Verified against a real iPod classic 6G.
 - Safe eject (Windows)
@@ -74,6 +76,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 ### Browsing and playback
 - Fast, sortable, searchable song table that handles libraries of 20,000+ songs. Sorting by artist keeps albums together in track order, with natural number ordering.
 - Playlists, smart playlists and the podcasts list in a sidebar
+- Shows On-The-Go playlists in the sidebar and saves them as regular playlists on the next database write
 - Album art for the selected or playing song
 - Plays songs directly from the iPod, with play/pause, previous/next, seeking and volume
 - Lists possible duplicates (same artist and title, similar length)
@@ -82,6 +85,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 - **Add songs** by menu or by dragging files and folders onto the window. Tags and embedded cover art are read automatically, and songs already on the iPod are skipped.
 - **Automatic conversion** of formats the iPod cannot play (FLAC, Ogg Vorbis, Opus, WMA, APE, WavPack, ...) to Apple Lossless or AAC, and of hi-res files (above 48 kHz) to iPod-compatible files
 - **Edit song info** for one song or many at once: title, artist, album artist, album, genre, composer, comment, year, track/disc numbers, rating, compilation flag and artwork. With several songs selected, only the fields you change are applied.
+- **Edit song info in the table** with F2, including text, year, track and disc numbers, and rating
 - **Delete songs** from the iPod, including their files and playlist entries
 - **Playlists**: create (empty or from a selection), rename, delete, add songs (by menu or drag and drop) and remove songs
 - **Automatic database backup before every change.** Backups are incremental (unchanged files are hard-linked), and any backup can be restored from **Device → Backups**.
@@ -95,6 +99,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 ### Interface
 - Light, dark or system theme, with a choice of accent color
 - Preferences for the conversion format (Apple Lossless or AAC), AAC quality and duplicate skipping
+- Windows installer (MSI)
 
 ## Planned
 
@@ -109,17 +114,13 @@ mamPod aims to be fast, modern, and built for iPods first.
 ### Device data written back to your library
 - Play counts, ratings, skips, and last-played dates go from the iPod back to your library
 - Direct Last.fm / ListenBrainz scrobbling (today: `.scrobbler.log` export)
-- Show On-The-Go playlists created on the device
 
 ### Device management
 - Rebuild the database from the files already on the iPod to recover from corruption or "No Music"
-- Detect and explain FAT32 (Windows) vs. HFS+ (Mac) formatting
-- Rename the iPod
 - Writing to the iPod nano 5G/6G/7G and iPod shuffle (read-only for now)
 
 ### Metadata and artwork
 - Look up missing metadata and artwork (MusicBrainz, AcoustID fingerprinting, Cover Art Archive, Discogs)
-- Edit songs right in the table
 
 ### Formats and conversion
 - Cache converted files, so files aren't re-encoded every time they are added
@@ -134,7 +135,6 @@ mamPod aims to be fast, modern, and built for iPods first.
 ### Files and platforms
 - macOS and Linux
 - Handle paths correctly on every OS: Windows and Unix-style paths, case-sensitive file systems, and libraries on network or shared drives (SMB/NFS)
-- An installer for Windows
 
 ## Device support
 
@@ -215,6 +215,7 @@ The changes mamPod needs in libgpod are numbered patch files in [`patches/libgpo
 | `0005-artwork-append-offset` | Fixes artwork offsets in append mode, which on Windows deleted or mixed up album art on later writes |
 | `0006-parse-with-sysinfo-extended` | Adds `itdb_parse_with_sysinfo_extended()`. Device information must be known *before* the artwork database is parsed; supplying it afterwards left existing album art unrecognized, and the next write deleted it |
 | `0007-windows-play-counts-rename` | On Windows, renaming `Play Counts` to `Play Counts.bak` failed when an old `.bak` existed, leaving already-merged plays to be counted again |
+| `0008-on-the-go-playlist-names` | Gives newly imported playlists distinct names such as `On-The-Go 1`, skipping names already used by saved playlists |
 
 As safety nets, mamPod refuses to write to an iPod if songs are marked as having artwork but none of it can be read, or if an iPod that needs a signed database reports device information that does not say how to sign it.
 

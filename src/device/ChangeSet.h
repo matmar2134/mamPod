@@ -62,11 +62,13 @@ struct ChangeSet {
     QStringList addFiles;
     AddOptions addOptions;
     QList<PlaylistChange> playlists;
+    QString deviceName;           // non-empty: rename the master playlist
     // Tracks added by this change set are appended to this playlist (0 = none).
     quint64 addToPlaylist = 0;
 
     bool isEmpty() const {
-        return deleteTracks.isEmpty() && edits.isEmpty() && addFiles.isEmpty() && playlists.isEmpty();
+        return deleteTracks.isEmpty() && edits.isEmpty() && addFiles.isEmpty() && playlists.isEmpty() &&
+               deviceName.isEmpty();
     }
 };
 

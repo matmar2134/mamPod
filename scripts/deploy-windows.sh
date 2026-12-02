@@ -20,9 +20,12 @@ cp "$BUILD_DIR/mamPod.exe" "$BUILD_DIR/third_party/libgpod/libgpod.dll" "$DIST_D
 # and shares the FFmpeg libraries that Qt Multimedia's playback plugin uses.
 cp "$(command -v ffmpeg)" "$DIST_DIR/"
 
-# Qt plugins (platform, styles, image formats, multimedia) and Qt DLLs.
+# Qt plugins (including the SQLite driver) and Qt DLLs.
 windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw \
-  --no-compiler-runtime "$DIST_DIR/mamPod.exe"
+  --no-compiler-runtime --sql --include-plugins qsqlite \
+  --exclude-plugins qsqlibase,qsqlmysql,qsqlodbc,qsqlpsql "$DIST_DIR/mamPod.exe"
+test -f "$DIST_DIR/Qt6Sql.dll"
+test -f "$DIST_DIR/sqldrivers/qsqlite.dll"
 
 # gdk-pixbuf loads image formats through loader modules; libgpod needs the
 # JPEG and PNG loaders to read album art embedded in songs.

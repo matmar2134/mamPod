@@ -12,10 +12,16 @@ public:
     static constexpr int PlaylistIdRole = Qt::UserRole + 1;     // libgpod id
     static constexpr int EditableRole = Qt::UserRole + 2;       // accepts songs
 
+    static constexpr int LibraryRole = Qt::UserRole + 3;
+    static constexpr int MasterRole = Qt::UserRole + 4;
+    static constexpr int WritableRole = Qt::UserRole + 5;
+    static constexpr int MountPointRole = Qt::UserRole + 6;
+
     explicit PlaylistSidebar(QWidget* parent = nullptr);
 
 Q_SIGNALS:
-    void tracksDropped(quint64 playlistId, const QList<quint64>& trackIds);
+    void tracksDropped(bool fromLibrary, bool toLibrary, quint64 playlistId, const QList<quint64>& trackIds);
+    void filesDropped(bool toLibrary, quint64 playlistId, const QStringList& paths);
 
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;

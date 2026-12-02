@@ -9,16 +9,17 @@ A free and open-source iPod manager for Windows, macOS, and Linux. Use it instea
 
 ## Getting started (Windows)
 
-You need Windows 10 or 11 (64-bit) and an iPod that Windows shows as a drive. You don't need iTunes, the Apple Devices app or any drivers.
+You need Windows 10 or 11 (64-bit). To manage an iPod, it must appear as a drive in Windows. You don't need iTunes, the Apple Devices app or any drivers.
 
 1. **Download** the latest `mamPod-<version>-windows-x64.msi` from [Releases](https://github.com/matmar2134/mamPod/releases). Use a numbered release; the **Staging** pre-release is the newest test build.
 2. **Run the installer.** mamPod is not code-signed yet, so Windows may show "Windows protected your PC". Click **More info → Run anyway**. The installer puts mamPod in Program Files with everything it needs (nothing else to install), adds it to the Start menu, and can be removed from **Settings → Apps**. On Windows 11, if you get a "Bad Image" error, see [Troubleshooting](#troubleshooting).
 3. **Start mamPod** from the Start menu.
-4. **Plug in your iPod.** mamPod finds it within a few seconds and shows its songs, playlists and details.
+4. **Add your music.** Choose **File → Add Folder to Library…**. Select **Library** in the sidebar to browse, search or play music on this computer.
+5. **Plug in your iPod when you want to use it.** Select its name in the sidebar to see its songs, playlists and details.
 
 ### Your first change
 
-The first time you change something (add songs, edit, make a playlist), mamPod explains that it backs up the iPod's database first. If your iPod has recorded plays since it was last synced, mamPod also offers to export them for Last.fm or ListenBrainz before they are merged into the play counts.
+The first time you change an iPod (add songs, edit, make a playlist), mamPod explains that it backs up the iPod's database first. If your iPod has recorded plays since it was last synced, mamPod also offers to export them for Last.fm or ListenBrainz before they are merged into the play counts.
 
 When you are done, click **Eject** and wait for "It is now safe to disconnect your iPod" before unplugging.
 
@@ -26,7 +27,9 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
 
 | To... | Do this |
 | --- | --- |
-| Add music | Drag files or folders onto the window, or **File → Add Songs…** (Ctrl+Shift+A). FLAC, Ogg, Opus, WMA and similar formats are converted automatically. |
+| Add music | Drop files or folders onto **Library** or the iPod in the sidebar. **File → Add Songs…** (Ctrl+Shift+A) adds songs to the selected source. |
+| Manage library folders | Open **Edit → Preferences… → Library Folders** to add or remove folders and rescan. |
+| Copy library songs to an iPod | Drag them onto the iPod or one of its playlists, or select them and use **Edit → Add to iPod**. mamPod converts formats the iPod cannot play. |
 | Play a song | Double-click it, or select it and press Enter. Space pauses. |
 | Edit song info | Press **F2** on a cell or click it again once selected. Right-click the column header to show more fields. For batch edits and artwork, use **Edit → Song Info…** (Ctrl+I). |
 | Rename the iPod | **Device → Rename iPod…** |
@@ -65,6 +68,12 @@ Apple has abandoned the iPod. Every model is end-of-life and gets no firmware up
 mamPod aims to be fast, modern, and built for iPods first.
 
 ## Implemented
+
+### Music library
+- Browse, search, play and edit music on your computer, with playlists and album art
+- Scan folders in the background. Rescans read new and changed files and keep missing songs visible in grey.
+- Edits to song tags are saved in the music files. Removing songs from the library leaves their files on disk.
+- Copy library songs to the iPod or one of its playlists from the sidebar or Edit menu
 
 ### Device
 - Detects iPods automatically when they are plugged in, and supports several at once
@@ -108,7 +117,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 ## Planned
 
 ### Library and sync
-- A library on the computer, with automatic or manual sync to the iPod
+- Automatic and on-demand library sync to the iPod
 - Import an existing iTunes library (`iTunes Library.xml`), including playlists, smart playlist rules, ratings, and play counts
 - Import playlists (M3U/M3U8/PLS) and fuzzy-match their entries against your library
 - Sync preview: see exactly what will be added and removed, and how much space it needs, before anything is written

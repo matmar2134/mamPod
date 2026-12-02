@@ -617,7 +617,12 @@ void MainWindow::connectLibrary() {
         m_libraryFolders = folders;
         showSnapshot(snapshot);
         Q_EMIT libraryStateChanged();
-        if (!folders.isEmpty()) m_rescanLibraryAction->trigger();
+        // Check the folders for new, changed and missing files in the
+        // background, without a progress window.
+        if (!folders.isEmpty() && !m_libraryBusy) {
+            startLibraryJob(tr("Checking library folders…"), true, true);
+            QMetaObject::invokeMethod(m_library, &LibrarySession::rescan);
+        }
     });
     connect(m_library, &LibrarySession::openFailed, this, [this](const QString& error) {
         const QString message = tr("Could not open the library. %1").arg(error);
@@ -634,9 +639,10 @@ void MainWindow::connectLibrary() {
             [this](const LibraryScanResult& result, const SnapshotPtr& snapshot, const QStringList& folders) {
                 m_libraryFolders = folders;
                 if (snapshot) showSnapshot(snapshot);
+                const bool quiet = m_quietLibraryJob;
                 finishLibraryJob();
                 statusBar()->showMessage(result.message, 10000);
-                if (!result.ok || !result.warnings.isEmpty()) {
+                if (!result.ok || (!quiet && !result.warnings.isEmpty())) {
                     showResultDetails(this, tr("Library Scan"), result.message, result.warnings, QMessageBox::Warning);
                 }
             });
@@ -1516,8 +1522,15 @@ void MainWindow::chooseLibraryFolder() {
     QMetaObject::invokeMethod(m_library, [s = m_library, folder] { s->addFolder(folder); });
 }
 
-void MainWindow::startLibraryJob(const QString& message, bool cancellable) {
+void MainWindow::startLibraryJob(const QString& message, bool cancellable, bool quiet) {
     m_libraryBusy = true;
+    m_quietLibraryJob = quiet;
+    if (quiet) {
+        statusBar()->showMessage(message);
+        updateActions();
+        Q_EMIT libraryStateChanged();
+        return;
+    }
     m_libraryProgress = new QProgressDialog(message, cancellable ? tr("Stop") : QString(), 0, 0, this);
     m_libraryProgress->setWindowTitle(tr("Library"));
     m_libraryProgress->setMinimumDuration(300);
@@ -1538,6 +1551,7 @@ void MainWindow::finishLibraryJob() {
         m_libraryProgress = nullptr;
     }
     m_libraryBusy = false;
+    m_quietLibraryJob = false;
     updateActions();
     Q_EMIT libraryStateChanged();
 }
@@ -1687,7 +1701,9 @@ void MainWindow::dropEvent(QDropEvent* event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    if (m_libraryBusy || m_busy) {
+    // A library scan or edit can stop between files at any time (the
+    // destructor asks it to); an iPod write must finish.
+    if (m_busy) {
         QMessageBox::information(this, tr("Please Wait"),
                                  tr("Wait for the current operation to finish before closing mamPod."));
         event->ignore();

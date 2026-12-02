@@ -88,7 +88,9 @@ private:
     void addLibrarySongsToIpod(const QList<quint64>& trackIds, quint64 playlistId);
     void populateIpodPlaylists(QMenu* menu);
     void chooseLibraryFolder();
-    void startLibraryJob(const QString& message, bool cancellable = true);
+    // quiet: no progress window or problem report, only the status bar
+    // (the automatic scan at startup).
+    void startLibraryJob(const QString& message, bool cancellable = true, bool quiet = false);
     void finishLibraryJob();
     void chooseFilesToAdd();
     void chooseFolderToAdd();
@@ -179,6 +181,7 @@ private:
     QStringList m_libraryFolders;
     bool m_selectDeviceOnOpen = false;
     bool m_libraryBusy = false;
+    bool m_quietLibraryJob = false;
     QProgressDialog* m_libraryProgress = nullptr;
     quint64 m_artworkTrackId = 0;
     bool m_busy = false;

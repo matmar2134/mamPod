@@ -103,6 +103,8 @@ private:
     // after the deadline, and how far it got.
     struct AddRun {
         QVector<quint64> idsByFile;
+        // Files skipped because the song is already on the iPod: that song.
+        QVector<quint64> existingByFile;
         QDeadlineTimer deadline{QDeadlineTimer::Forever};
         int processed = 0;
         bool outOfSpace = false;

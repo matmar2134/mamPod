@@ -181,6 +181,7 @@ private Q_SLOTS:
     void rebuildRefusesWithoutMusicFiles();
     void conversionsAreCached();
     void convertsSeveralSongsAtOnce();
+    void songsAlreadyOnTheIpodGoIntoThePlaylist();
 
 private:
     QString freshDir(const QString& name);
@@ -984,6 +985,65 @@ void CoreTest::rebuildRefusesWithoutMusicFiles() {
     // The songs' files are missing, but so is every other file: more likely
     // an unreadable folder than a reason to empty the database.
     QVERIFY(!plan.blocker.isEmpty());
+}
+
+void CoreTest::songsAlreadyOnTheIpodGoIntoThePlaylist() {
+    if (!requireFfmpeg()) QSKIP("ffmpeg not available");
+    const QString dir = m_tmp.filePath(QStringLiteral("into-playlist"));
+    const QString media = m_tmp.filePath(QStringLiteral("into-playlist-src"));
+    freshDir(QStringLiteral("into-playlist"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 0, &error), qPrintable(error));
+    QStringList files;
+    for (int i = 1; i <= 3; ++i) {
+        const QString path = media + QStringLiteral("/%1.mp3").arg(i);
+        QVERIFY2(test::makeAudio(path,
+                                 {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                  QStringLiteral("sine=frequency=%1:duration=5").arg(300 + i * 50),
+                                  QStringLiteral("-c:a"), QStringLiteral("libmp3lame"), QStringLiteral("-metadata"),
+                                  QStringLiteral("title=Song %1").arg(i), QStringLiteral("-metadata"),
+                                  QStringLiteral("artist=Already")},
+                                 &error),
+                 qPrintable(error));
+        files << path;
+    }
+    Session s(dir);
+    QVERIFY(s.snapshot);
+    ChangeSet first;
+    first.addFiles = {files[0], files[1]};
+    first.playlists << PlaylistChange{PlaylistChange::Kind::Create, 0, QStringLiteral("Mix"), {}};
+    QVERIFY2(s.apply(first).ok, qPrintable(s.result.message));
+    QCOMPARE(s.snapshot->tracks.size(), 2);
+    quint64 mix = 0;
+    for (const Playlist& p : s.snapshot->playlists) {
+        if (p.name == QStringLiteral("Mix")) mix = p.id;
+    }
+    QVERIFY(mix);
+
+    // Song 2 and 1 are on the iPod already; song 3 isn't.
+    ChangeSet set;
+    set.addFiles = {files[1], files[2], files[0]};
+    set.addToPlaylist = mix;
+    const ChangeResult r = s.apply(set);
+    QVERIFY2(r.ok, qPrintable(r.message));
+    QVERIFY2(r.warnings.isEmpty(), qPrintable(r.warnings.join(QStringLiteral(" | "))));
+    QVERIFY2(r.message.contains(QStringLiteral("already on the iPod")), qPrintable(r.message));
+    QCOMPARE(s.snapshot->tracks.size(), 3);
+    QStringList titles;
+    for (const Playlist& p : s.snapshot->playlists) {
+        if (p.id != mix) continue;
+        for (int index : p.trackIndexes) titles << s.snapshot->tracks[index].title;
+    }
+    QCOMPARE(titles, (QStringList{QStringLiteral("Song 2"), QStringLiteral("Song 3"), QStringLiteral("Song 1")}));
+
+    // Without a playlist, a song already there is still just skipped.
+    ChangeSet again;
+    again.addFiles = {files[2]};
+    const ChangeResult skipped = s.apply(again);
+    QVERIFY(skipped.ok);
+    QCOMPARE(skipped.warnings.size(), 1);
+    QVERIFY(skipped.warnings.first().contains(QStringLiteral("already on the iPod")));
+    QCOMPARE(s.snapshot->tracks.size(), 3);
 }
 
 void CoreTest::convertsSeveralSongsAtOnce() {

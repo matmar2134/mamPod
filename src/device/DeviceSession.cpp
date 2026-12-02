@@ -388,16 +388,32 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
     const int edited = editTracks(changes.edits, &result);
     const bool linking = !changes.addLibraryIds.isEmpty() && changes.addLibraryIds.size() == changes.addFiles.size();
     AddRun run;
-    const QList<quint64> added = addFiles(changes.addFiles, changes.addOptions, &result, linking ? &run : nullptr);
+    const QList<quint64> added = addFiles(changes.addFiles, changes.addOptions, &result, &run);
     lap("changes");
 
+    // Into the playlist, in the order given: the new copies, and songs that
+    // were already on the iPod (not copied again).
     QList<PlaylistChange> playlistChanges = changes.playlists;
-    if (changes.addToPlaylist != 0 && !added.isEmpty()) {
+    int alreadyThere = 0;
+    if (changes.addToPlaylist != 0) {
         PlaylistChange add;
         add.kind = PlaylistChange::Kind::AddTracks;
         add.playlistId = changes.addToPlaylist;
-        add.trackIds = added;
-        playlistChanges.append(add);
+        for (int i = 0; i < run.processed; ++i) {
+            if (run.idsByFile[i]) {
+                add.trackIds << run.idsByFile[i];
+            } else if (run.existingByFile[i]) {
+                add.trackIds << run.existingByFile[i];
+                ++alreadyThere;
+            }
+        }
+        if (!add.trackIds.isEmpty()) playlistChanges.append(add);
+    } else {
+        // Not going into a playlist: a song already there was just skipped.
+        for (int i = 0; i < run.processed; ++i) {
+            if (run.existingByFile[i])
+                result.warnings << tr("%1: already on the iPod (skipped)").arg(QFileInfo(changes.addFiles[i]).fileName());
+        }
     }
     changePlaylists(playlistChanges, &result);
     if (renamed) setString(&master->name, name);
@@ -430,7 +446,10 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
     if (renamed) summary << tr("iPod renamed to %1").arg(name);
     if (deleted) summary << tr("%1 deleted").arg(plural(deleted, "song", "songs"));
     if (edited) summary << tr("%1 updated").arg(plural(edited, "song", "songs"));
-    if (!changes.addFiles.isEmpty()) summary << tr("%1 added").arg(plural(added.size(), "song", "songs"));
+    if (!changes.addFiles.isEmpty() && (!added.isEmpty() || !alreadyThere))
+        summary << tr("%1 added").arg(plural(added.size(), "song", "songs"));
+    if (alreadyThere)
+        summary << tr("%1 already on the iPod, added to the playlist").arg(plural(alreadyThere, "song", "songs"));
     if (!playlistChanges.isEmpty() && summary.isEmpty()) summary << tr("Playlists updated");
     if (m_cancel) summary << tr("cancelled before finishing");
     result.ok = true;
@@ -537,6 +556,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
     QList<quint64> added;
     if (run) {
         run->idsByFile = QVector<quint64>(files.size(), 0);
+        run->existingByFile = QVector<quint64>(files.size(), 0);
         run->processed = 0;
         run->outOfSpace = false;
     }
@@ -548,8 +568,13 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
 
     // Existing songs, to skip duplicates.
     QSet<QString> existing;
+    QHash<QString, quint64> existingIds;  // the first iPod song with each key
     if (options.skipDuplicates) {
-        for (const Track& t : m_snapshot->tracks) existing.insert(duplicateKey(t.artist, t.album, t.title));
+        for (const Track& t : m_snapshot->tracks) {
+            const QString key = duplicateKey(t.artist, t.album, t.title);
+            existing.insert(key);
+            existingIds.insert(key, t.id);  // keeps the first: tracks are in iPod order
+        }
     }
 
     // Reading tags and converting run on several threads, a few songs ahead
@@ -592,7 +617,9 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
             continue;
         }
         if (p.duplicate || (options.skipDuplicates && existing.contains(p.key))) {
-            result->warnings << tr("%1: already on the iPod (skipped)").arg(name);
+            if (run) run->existingByFile[next] = existingIds.value(p.key);
+            if (!run || !run->existingByFile[next])
+                result->warnings << tr("%1: already on the iPod (skipped)").arg(name);
             if (p.temporaryCopy) QFile::remove(p.fileToCopy);
             continue;
         }
@@ -637,6 +664,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
 
         m_tracks.insert(t->dbid, t);
         existing.insert(p.key);
+        if (!existingIds.contains(p.key)) existingIds.insert(p.key, t->dbid);
         added.append(t->dbid);
         if (run) run->idsByFile[next] = t->dbid;
     }

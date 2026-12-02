@@ -17,7 +17,7 @@ public:
     static bool isLossless(const QString& path);
     static QStringList inputFilters();  // for file dialogs
 
-    // ffmpeg next to mamPod.exe, else on PATH. Empty if not found.
+    // MAMPOD_FFMPEG, then ffmpeg next to mamPod.exe or on PATH. Empty if not found.
     static QString ffmpegPath();
 
     // Converts `input` into a new .m4a file in `outputDir`. Returns its path,

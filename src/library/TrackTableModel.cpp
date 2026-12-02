@@ -1,5 +1,7 @@
 #include "library/TrackTableModel.h"
 
+#include <QApplication>
+#include <QPalette>
 #include <QDataStream>
 #include <QIODevice>
 #include <QLocale>
@@ -129,17 +131,25 @@ QMimeData* TrackTableModel::mimeData(const QModelIndexList& indexes) const {
     }
     QByteArray data;
     QDataStream stream(&data, QIODevice::WriteOnly);
-    stream << ids;
+    stream << (m_snapshot ? m_snapshot->device.mountPoint : QString()) << ids;
     auto* mime = new QMimeData;
     mime->setData(QString::fromLatin1(kTrackIdsMime), data);
     return mime;
+}
+
+QString TrackTableModel::dragMountPoint(const QMimeData* mime) {
+    QDataStream stream(mime->data(QString::fromLatin1(kTrackIdsMime)));
+    QString mountPoint;
+    stream >> mountPoint;
+    return mountPoint;
 }
 
 QList<quint64> TrackTableModel::decodeTrackIds(const QMimeData* mime) {
     QList<quint64> ids;
     if (!mime || !mime->hasFormat(QString::fromLatin1(kTrackIdsMime))) return ids;
     QDataStream stream(mime->data(QString::fromLatin1(kTrackIdsMime)));
-    stream >> ids;
+    QString mountPoint;
+    stream >> mountPoint >> ids;
     return ids;
 }
 
@@ -166,6 +176,13 @@ QString TrackTableModel::formatSize(qint64 bytes) {
 }
 
 QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
+    if (role == Qt::ForegroundRole || role == Qt::ToolTipRole) {
+        const Track* track = index.isValid() ? trackAt(index.row()) : nullptr;
+        if (track && track->missing) {
+            if (role == Qt::ToolTipRole) return tr("File missing: %1").arg(track->localPath);
+            return QApplication::palette().brush(QPalette::Disabled, QPalette::Text);
+        }
+    }
     if (!m_snapshot || !index.isValid() || index.row() >= m_rows.size()) return {};
     const Track& t = m_snapshot->tracks[m_rows[index.row()]];
 

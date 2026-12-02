@@ -1,0 +1,101 @@
+#pragma once
+
+#include "device/ChangeSet.h"
+#include "library/Track.h"
+
+#include <QImage>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+
+#include <atomic>
+#include <memory>
+
+namespace mampod {
+
+class LibraryDatabase;
+
+// Summary of one scan of the library folders.
+struct LibraryScanResult {
+    bool ok = false;
+    QString message;          // summary or error
+    int added = 0;            // new files read
+    int updated = 0;          // changed files read again
+    int missing = 0;          // songs whose files are gone (kept, shown as missing)
+    int found = 0;            // songs that were missing and are back
+    QStringList warnings;     // files that could not be read
+};
+
+// The music library on the computer (docs/library-and-sync.md, stage 1).
+//
+// Like DeviceSession, it lives on its own worker thread and the UI talks to it
+// only through queued signals and slots. It publishes the library as an
+// IpodSnapshot so the song table, search, playback and editing work unchanged:
+//   - device.isLibrary is true, device.name is "Library", device.mountPoint is
+//     empty, canWrite is true
+//   - Track::id is the library's own song id; Track::localPath is the file,
+//     Track::missing is set when the file is gone
+//   - playlists[0] is the Master playlist (every song); the rest are the
+//     library's normal playlists, with their own ids
+//
+// applyChanges() takes the same ChangeSet as an iPod:
+//   - edits write the tags into the files themselves (TagLib), then the
+//     library; ratings are kept in the library only
+//   - deleteTracks removes songs from the library, never the files
+//   - addFiles adds files to the library (folders are expanded); they do not
+//     need to be inside a library folder
+//   - playlist changes work as on an iPod
+class LibrarySession : public QObject {
+    Q_OBJECT
+public:
+    explicit LibrarySession(QObject* parent = nullptr);
+    ~LibrarySession() override;
+
+    // Where the library is kept: MAMPOD_DATA_DIR, or %LOCALAPPDATA%\mamPod,
+    // plus "/library.sqlite".
+    static QString defaultPath();
+
+    // Thread-safe: asks a running scan or applyChanges() to stop after the
+    // current file. Everything done so far is kept.
+    void requestCancel() { m_cancel = true; }
+
+public Q_SLOTS:
+    // Opens (creating if needed) the library. Emits opened() or openFailed().
+    // An empty path means defaultPath().
+    void open(const QString& path = QString());
+    void close();
+
+    // Folders the library watches. Adding a folder scans it; removing one
+    // removes its songs from the library (never the files).
+    void addFolder(const QString& folder);
+    void removeFolder(const QString& folder);
+    // Re-reads changed files, adds new ones and marks missing ones in every
+    // library folder. Cheap when nothing changed (size + modification time).
+    void rescan();
+
+    void requestArtwork(quint64 trackId, int size);
+    void applyChanges(const mampod::ChangeSet& changes, const QString& description);
+
+Q_SIGNALS:
+    void opened(const mampod::SnapshotPtr& snapshot, const QStringList& folders);
+    void openFailed(const QString& error);
+    void progress(const QString& message, int done, int total);
+    void scanFinished(const mampod::LibraryScanResult& result, const mampod::SnapshotPtr& snapshot,
+                      const QStringList& folders);
+    void changesApplied(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
+    void artworkReady(quint64 trackId, const QImage& image);
+    // During a long scan, every few seconds: the library so far, so songs
+    // appear while the rest are still being read. scanFinished() follows.
+    void updated(const mampod::SnapshotPtr& snapshot);
+
+private:
+    void publish();
+
+    std::unique_ptr<LibraryDatabase> m_db;
+    SnapshotPtr m_snapshot;
+    std::atomic<bool> m_cancel{false};
+};
+
+}  // namespace mampod
+
+Q_DECLARE_METATYPE(mampod::LibraryScanResult)

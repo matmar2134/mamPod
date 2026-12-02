@@ -12,14 +12,21 @@
 //   mampod_cli <ipod> backup
 //   mampod_cli <ipod> artwork <track-id> <out.png>
 //
+//   mampod_cli --library <library.sqlite> add-folder <folder>
+//   mampod_cli --library <library.sqlite> remove-folder <folder>
+//   mampod_cli --library <library.sqlite> rescan
+//   mampod_cli --library <library.sqlite> list [count]
+//
 // Writes are real: run them only on test folders or devices you have backed up.
 
 #include "device/BackupManager.h"
 #include "device/DeviceSession.h"
+#include "library/LibrarySession.h"
 #include "media/Transcoder.h"
 
 #include <QCoreApplication>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QTextStream>
@@ -48,6 +55,52 @@ void printTrack(const Track& t) {
         << t.lengthMs / 1000 << "s" << (t.hasArtwork ? " art" : "") << " " << t.ipodPath << '\n';
 }
 
+int runLibrary(const QStringList& args) {
+    LibrarySession session;
+    SnapshotPtr snapshot;
+    QString error;
+    QObject::connect(&session, &LibrarySession::opened, [&](const SnapshotPtr& s, const QStringList& folders) {
+        snapshot = s;
+        out << "Folders: " << folders.join(QStringLiteral(", ")) << '\n';
+    });
+    QObject::connect(&session, &LibrarySession::openFailed, [&](const QString& e) { error = e; });
+    QObject::connect(&session, &LibrarySession::progress, [&](const QString& message, int, int) {
+        out << message << '\n';
+        out.flush();
+    });
+    QObject::connect(&session, &LibrarySession::scanFinished,
+                     [&](const LibraryScanResult& r, const SnapshotPtr& s, const QStringList&) {
+                         snapshot = s;
+                         out << (r.ok ? "" : "error: ") << r.message << '\n';
+                         for (const QString& w : r.warnings) out << "  " << w << '\n';
+                         if (!r.ok) error = r.message;
+                     });
+    QElapsedTimer timer;
+    timer.start();
+    session.open(args[0]);
+    if (!error.isEmpty()) {
+        out << "error: " << error << '\n';
+        return 1;
+    }
+    const QString command = args[1];
+    if (command == u"add-folder" && args.size() > 2) session.addFolder(args[2]);
+    else if (command == u"remove-folder" && args.size() > 2) session.removeFolder(args[2]);
+    else if (command == u"rescan") session.rescan();
+    else if (command == u"list") {
+        const int count = args.size() > 2 ? args[2].toInt() : 20;
+        for (int i = 0; i < snapshot->tracks.size() && i < count; ++i) {
+            const Track& t = snapshot->tracks[i];
+            out << t.id << '	' << t.artist << " — " << t.title << " [" << t.album << "] " << t.fileType
+                << (t.missing ? " MISSING " : " ") << t.localPath << '\n';
+        }
+    } else {
+        out << "unknown library command\n";
+        return 2;
+    }
+    out << snapshot->tracks.size() << " songs, " << timer.elapsed() << " ms\n";
+    return error.isEmpty() ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -55,6 +108,7 @@ int main(int argc, char** argv) {
     QCoreApplication::setApplicationName(QStringLiteral("mamPod"));
     QCoreApplication::setOrganizationName(QStringLiteral("mamPod"));
     const QStringList args = app.arguments();
+    if (args.value(1) == u"--library" && args.size() >= 4) return runLibrary(args.mid(2));
     if (args.size() < 3) {
         out << "usage: mampod_cli <ipod> <command> [args...]\n";
         return 2;

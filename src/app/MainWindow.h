@@ -5,14 +5,17 @@
 
 #include <QElapsedTimer>
 #include <QMainWindow>
+#include <QPointer>
 
 #include <atomic>
 #include <memory>
 
 class QAction;
 class QComboBox;
+class QImage;
 class QLabel;
 class QLineEdit;
+class QMenu;
 class QProgressDialog;
 class QStackedWidget;
 class QTableView;
@@ -22,10 +25,12 @@ namespace mampod {
 
 class DeviceInfoPanel;
 class DeviceSession;
+class LibrarySession;
 struct RebuildPlan;
 class DeviceWatcher;
 class NowPlayingBar;
 class PlaylistSidebar;
+class PreferencesDialog;
 class TrackFilterProxy;
 class TrackTableModel;
 
@@ -44,6 +49,9 @@ protected:
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
 
+Q_SIGNALS:
+    void libraryStateChanged();
+
 private:
     void updateTablePalette();
     // Setup
@@ -56,8 +64,11 @@ private:
     void onIpodConnected(const QString& mountPoint);
     void onIpodDisconnected(const QString& mountPoint);
     void openFolder();
-    void loadDevice(const QString& mountPoint);
-    void showSnapshot(const SnapshotPtr& snapshot);
+    void loadDevice(const QString& mountPoint, bool selectSource = true);
+    void connectLibrary();
+    void showSnapshot(const SnapshotPtr& snapshot, bool selectSource = false);
+    void rebuildSidebar();
+    void clearDevice(const QString& message);
     void showEmptyState(const QString& message);
 
     // Selection helpers
@@ -71,8 +82,16 @@ private:
     void updateStatus();
     void updateActions();
     void showArtworkFor(quint64 trackId);
+    void updateArtwork(bool library, quint64 trackId, const QImage& image);
     void playSelected();
-    void addSongs(const QStringList& files);
+    void addSongs(const QStringList& paths, const SnapshotPtr& target, quint64 playlistId);
+    void addLibrarySongsToIpod(const QList<quint64>& trackIds, quint64 playlistId);
+    void populateIpodPlaylists(QMenu* menu);
+    void chooseLibraryFolder();
+    // quiet: no progress window or problem report, only the status bar
+    // (the automatic scan at startup).
+    void startLibraryJob(const QString& message, bool cancellable = true, bool quiet = false);
+    void finishLibraryJob();
     void chooseFilesToAdd();
     void chooseFolderToAdd();
     void deleteSelected();
@@ -84,7 +103,7 @@ private:
     void removeSelectionFromPlaylist();
     void exportSongs(bool selectionOnly);
     void exportPlaylist();
-    void exportPlays();
+    void exportPlays(const SnapshotPtr& snapshot);
     void renameDevice();
     void showBackups();
     void rebuildDatabase();
@@ -98,11 +117,14 @@ private:
     // Writing
     bool confirmFirstWrite();
     void apply(const ChangeSet& changes, const QString& description);
+    void applyTo(const SnapshotPtr& target, const ChangeSet& changes, const QString& description);
     void beginBusy(const QString& message, bool cancellable);
     void endBusy();
 
     QThread* m_thread;
     DeviceSession* m_session;
+    QThread* m_libraryThread;
+    LibrarySession* m_library;
     DeviceWatcher* m_watcher;
     TrackTableModel* m_model;
     TrackFilterProxy* m_proxy;
@@ -120,6 +142,7 @@ private:
     QLabel* m_statusLabel = nullptr;
     QLabel* m_modeLabel = nullptr;
     QProgressDialog* m_progress = nullptr;
+    QPointer<PreferencesDialog> m_preferencesDialog;
 
     // Actions
     QAction* m_openAction = nullptr;
@@ -127,6 +150,9 @@ private:
     QAction* m_renameDeviceAction = nullptr;
     QAction* m_addFilesAction = nullptr;
     QAction* m_addFolderAction = nullptr;
+    QAction* m_addLibraryFolderAction = nullptr;
+    QAction* m_rescanLibraryAction = nullptr;
+    QAction* m_addToIpodAction = nullptr;
     QAction* m_exportSelectedAction = nullptr;
     QAction* m_exportAllAction = nullptr;
     QAction* m_exportPlaylistAction = nullptr;
@@ -148,8 +174,15 @@ private:
     QString m_loadingMountPoint;
     QString m_unreadableMountPoint;   // last iPod whose database could not be read
     SnapshotPtr m_snapshot;
-    quint64 m_restorePlaylistId = 0;
-    int m_restorePlaylistKind = -1;
+    SnapshotPtr m_displayedSnapshot;
+    int m_displayedPlaylist = -1;
+    SnapshotPtr m_deviceSnapshot;
+    SnapshotPtr m_librarySnapshot;
+    QStringList m_libraryFolders;
+    bool m_selectDeviceOnOpen = false;
+    bool m_libraryBusy = false;
+    bool m_quietLibraryJob = false;
+    QProgressDialog* m_libraryProgress = nullptr;
     quint64 m_artworkTrackId = 0;
     bool m_busy = false;
     QElapsedTimer m_saveTimer;

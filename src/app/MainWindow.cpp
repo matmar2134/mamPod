@@ -11,6 +11,7 @@
 #include "device/Ejector.h"
 #include "device/IpodDatabase.h"
 #include "library/Exporter.h"
+#include "library/LibrarySession.h"
 #include "library/Plural.h"
 #include "library/TrackFilterProxy.h"
 #include "library/TrackTableModel.h"
@@ -26,6 +27,8 @@
 #include <QDirIterator>
 #include <QFileDialog>
 #include <QFutureWatcher>
+#include <QGroupBox>
+#include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QLabel>
@@ -33,6 +36,9 @@
 #include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScrollBar>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPointer>
@@ -76,6 +82,78 @@ public:
         editor->setRange(0, std::max(maximum, index.data(Qt::EditRole).toInt()));
         return editor;
     }
+
+    // The Rating column shows five stars; clicking one sets the rating, and
+    // clicking the current rating's star again clears it.
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        if (index.column() != TrackTableModel::Rating) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        opt.text.clear();
+        const QWidget* widget = option.widget;
+        QStyle* style = widget ? widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, widget);
+
+        const int rating = index.data(Qt::EditRole).toInt();
+        const bool editable = index.flags().testFlag(Qt::ItemIsEditable);
+        const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+        const QPalette::ColorGroup group =
+            option.state.testFlag(QStyle::State_Enabled) ? QPalette::Normal : QPalette::Disabled;
+        QColor on = option.palette.color(group, option.state.testFlag(QStyle::State_Selected)
+                                                    ? QPalette::HighlightedText
+                                                    : QPalette::Text);
+        if (const QVariant fg = index.data(Qt::ForegroundRole); fg.canConvert<QBrush>())
+            on = fg.value<QBrush>().color();
+        QColor off = on;
+        off.setAlphaF(hovered && editable ? 0.45f : 0.18f);
+
+        painter->save();
+        painter->setFont(option.font);
+        const QRect r = starsRect(option);
+        const int w = starWidth(option);
+        for (int i = 0; i < 5; ++i) {
+            const bool filled = i < rating;
+            if (!filled && !editable) continue;
+            painter->setPen(filled ? on : off);
+            painter->drawText(QRect(r.left() + i * w, r.top(), w, r.height()), Qt::AlignCenter,
+                              QString(QChar(filled ? 0x2605 : 0x2606)));
+        }
+        painter->restore();
+    }
+
+    bool editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option,
+                     const QModelIndex& index) override {
+        if (index.column() == TrackTableModel::Rating && index.flags().testFlag(Qt::ItemIsEditable) &&
+            event->type() == QEvent::MouseButtonRelease) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            const QRect r = starsRect(option);
+            const int x = static_cast<int>(mouse->position().x());
+            if (mouse->button() == Qt::LeftButton && x >= r.left() && x < r.left() + 5 * starWidth(option)) {
+                const int star = (x - r.left()) / starWidth(option) + 1;
+                const int current = index.data(Qt::EditRole).toInt();
+                model->setData(index, QString::number(star == current ? 0 : star), Qt::EditRole);
+                return true;
+            }
+        }
+        return QStyledItemDelegate::editorEvent(event, model, option, index);
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        if (index.column() == TrackTableModel::Rating) size.setWidth(std::max(size.width(), 5 * starWidth(option) + 8));
+        return size;
+    }
+
+private:
+    static int starWidth(const QStyleOptionViewItem& option) {
+        return option.fontMetrics.horizontalAdvance(QChar(0x2605)) + 2;
+    }
+    static QRect starsRect(const QStyleOptionViewItem& option) {
+        return option.rect.adjusted(4, 0, -4, 0);
+    }
 };
 
 QString songs(int n) {
@@ -117,6 +195,8 @@ MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent),
       m_thread(new QThread(this)),
       m_session(new DeviceSession),
+      m_libraryThread(new QThread(this)),
+      m_library(new LibrarySession),
       m_watcher(new DeviceWatcher(this)),
       m_model(new TrackTableModel(this)),
       m_proxy(new TrackFilterProxy(this)) {
@@ -132,13 +212,19 @@ MainWindow::MainWindow(QWidget* parent)
     buildMenus();
     buildUi();
     connectSession();
+    connectLibrary();
+    m_library->moveToThread(m_libraryThread);
+    connect(m_libraryThread, &QThread::finished, m_library, &QObject::deleteLater);
+    m_libraryThread->setObjectName(QStringLiteral("LibrarySession"));
+    m_libraryThread->start();
+    QMetaObject::invokeMethod(m_library, [library = m_library] { library->open(); });
     setAcceptDrops(true);
 
     connect(m_watcher, &DeviceWatcher::ipodConnected, this, &MainWindow::onIpodConnected);
     connect(m_watcher, &DeviceWatcher::ipodDisconnected, this, &MainWindow::onIpodDisconnected);
     connect(m_watcher, &DeviceWatcher::macIpodDetected, m_macIpodWarning, &QWidget::setVisible);
 
-    showEmptyState(tr("Connect an iPod to get started.\n\n"
+    showEmptyState(tr("Opening the library…\n\n"
                       "mamPod finds it automatically once it appears as a drive in File Explorer.\n"
                       "If it doesn't, see Help → Getting Started & Troubleshooting.\n\n"
                       "You can also open a copied iPod_Control folder with File → Open iPod Folder…"));
@@ -170,6 +256,9 @@ void MainWindow::changeEvent(QEvent* event) {
 
 MainWindow::~MainWindow() {
     m_player->stop();
+    m_library->requestCancel();
+    m_libraryThread->quit();
+    m_libraryThread->wait();
     QMetaObject::invokeMethod(m_session, [s = m_session] { s->close(); }, Qt::BlockingQueuedConnection);
     m_thread->quit();
     m_thread->wait();
@@ -187,8 +276,8 @@ void MainWindow::buildActions() {
 
     m_openAction = make(tr("&Open iPod Folder…"), &MainWindow::openFolder, QKeySequence::Open);
     m_reloadAction = make(tr("&Reload"), [this] {
-        if (m_snapshot) {
-            loadDevice(m_snapshot->device.mountPoint);
+        if (m_deviceSnapshot) {
+            loadDevice(m_deviceSnapshot->device.mountPoint, m_snapshot == m_deviceSnapshot);
         } else if (m_deviceCombo->currentIndex() >= 0) {
             loadDevice(m_deviceCombo->currentData().toString());
         }
@@ -199,10 +288,19 @@ void MainWindow::buildActions() {
     m_addFilesAction = make(tr("&Add Songs…"), &MainWindow::chooseFilesToAdd, QKeySequence(tr("Ctrl+Shift+A")));
     m_addFilesAction->setIcon(style()->standardIcon(QStyle::SP_FileDialogNewFolder));
     m_addFolderAction = make(tr("Add &Folder…"), &MainWindow::chooseFolderToAdd);
+    m_addLibraryFolderAction = make(tr("Add Folder to Library…"), &MainWindow::chooseLibraryFolder);
+    m_rescanLibraryAction = make(tr("Rescan Library"), [this] {
+        if (!m_librarySnapshot || m_libraryBusy) return;
+        startLibraryJob(tr("Scanning library…"));
+        QMetaObject::invokeMethod(m_library, &LibrarySession::rescan);
+    });
+    m_addToIpodAction = make(tr("Add to iPod"), [this] {
+        if (m_snapshot == m_librarySnapshot) addLibrarySongsToIpod(ids(selectedTracks()), 0);
+    });
     m_exportSelectedAction = make(tr("Copy Selected Songs to Computer…"), [this] { exportSongs(true); });
     m_exportAllAction = make(tr("Copy All Songs to Computer…"), [this] { exportSongs(false); });
     m_exportPlaylistAction = make(tr("Export Playlist…"), &MainWindow::exportPlaylist);
-    m_exportPlaysAction = make(tr("Export Plays for Last.fm / ListenBrainz…"), &MainWindow::exportPlays);
+    m_exportPlaysAction = make(tr("Export Plays for Last.fm / ListenBrainz…"), [this] { exportPlays(m_snapshot); });
 
     m_playAction = make(tr("&Play"), &MainWindow::playSelected);
     m_editAction = make(tr("Song &Info…"), &MainWindow::editSelected, QKeySequence(tr("Ctrl+I")));
@@ -231,6 +329,8 @@ void MainWindow::buildMenus() {
     QMenu* file = menuBar()->addMenu(tr("&File"));
     file->addAction(m_addFilesAction);
     file->addAction(m_addFolderAction);
+    file->addAction(m_addLibraryFolderAction);
+    file->addAction(m_rescanLibraryAction);
     file->addSeparator();
     file->addAction(m_exportSelectedAction);
     file->addAction(m_exportAllAction);
@@ -244,6 +344,9 @@ void MainWindow::buildMenus() {
     QMenu* edit = menuBar()->addMenu(tr("&Edit"));
     edit->addAction(m_playAction);
     edit->addAction(m_editAction);
+    edit->addAction(m_addToIpodAction);
+    QMenu* ipodPlaylists = edit->addMenu(tr("Add to iPod Playlist"));
+    connect(edit, &QMenu::aboutToShow, this, [this, ipodPlaylists] { populateIpodPlaylists(ipodPlaylists); });
     edit->addAction(m_removeFromPlaylistAction);
     edit->addAction(m_deleteAction);
     edit->addSeparator();
@@ -330,19 +433,32 @@ void MainWindow::buildUi() {
     m_playlists->setFrameShape(QFrame::NoFrame);
     m_playlists->setContextMenuPolicy(Qt::CustomContextMenu);
     sidebarLayout->addWidget(m_infoPanel);
-    sidebarLayout->addWidget(new QLabel(tr("  Playlists"), sidebar));
     sidebarLayout->addWidget(m_playlists, 1);
     sidebarLayout->addWidget(m_artwork);
-    connect(m_playlists, &QListWidget::currentRowChanged, this, &MainWindow::selectPlaylist);
+    connect(m_playlists, &QListWidget::currentRowChanged, this, [this](int row) {
+        selectPlaylist(row);
+        if (m_snapshot) QSettings().setValue(QStringLiteral("source"), m_snapshot->device.isLibrary
+                                                 ? QStringLiteral("Library") : QStringLiteral("iPod"));
+    });
     connect(m_playlists, &QWidget::customContextMenuRequested, this, &MainWindow::showPlaylistMenu);
-    connect(m_playlists, &PlaylistSidebar::tracksDropped, this, [this](quint64 playlistId, const QList<quint64>& ids) {
+    connect(m_playlists, &PlaylistSidebar::filesDropped, this,
+            [this](bool library, quint64 playlistId, const QStringList& paths) {
+                addSongs(paths, library ? m_librarySnapshot : m_deviceSnapshot, playlistId);
+            });
+    connect(m_playlists, &PlaylistSidebar::tracksDropped, this,
+            [this](bool fromLibrary, bool toLibrary, quint64 playlistId, const QList<quint64>& ids) {
+        if (fromLibrary && !toLibrary) {
+            addLibrarySongsToIpod(ids, playlistId);
+            return;
+        }
         PlaylistChange change;
         change.kind = PlaylistChange::Kind::AddTracks;
         change.playlistId = playlistId;
         change.trackIds = ids;
         ChangeSet set;
         set.playlists << change;
-        apply(set, tr("Add %1 to a playlist").arg(songs(static_cast<int>(ids.size()))));
+        applyTo(toLibrary ? m_librarySnapshot : m_deviceSnapshot, set,
+                tr("Add %1 to a playlist").arg(songs(static_cast<int>(ids.size()))));
     });
 
     // --- Track table -------------------------------------------------------
@@ -372,6 +488,11 @@ void MainWindow::buildUi() {
     for (int c = 0; c < TrackTableModel::ColumnCount; ++c) {
         if (widths[c] > 0) header->resizeSection(c, widths[c] * em);
     }
+    // Room for the five clickable rating stars.
+    header->resizeSection(TrackTableModel::Rating,
+                          std::max(header->sectionSize(TrackTableModel::Rating),
+                                   5 * (m_table->fontMetrics().horizontalAdvance(QChar(0x2605)) + 2) + 12));
+    m_table->setMouseTracking(true);  // highlights the stars under the mouse
     // The title column absorbs the remaining width so every column stays visible.
     header->setSectionResizeMode(TrackTableModel::Title, QHeaderView::Stretch);
     header->setStretchLastSection(false);
@@ -415,8 +536,10 @@ void MainWindow::buildUi() {
     connect(m_table, &QWidget::customContextMenuRequested, this, &MainWindow::showTrackMenu);
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
         updateActions();
-        const QVector<Track> selected = selectedTracks();
-        showArtworkFor(selected.isEmpty() ? m_player->currentTrackId() : selected.first().id);
+        const auto rows = m_table->selectionModel()->selectedRows();
+        const Track* selected = rows.isEmpty() ? nullptr : m_model->trackAt(m_proxy->mapToSource(rows.first()).row());
+        const bool playingHere = m_snapshot && m_player->mountPoint() == m_snapshot->device.mountPoint;
+        showArtworkFor(selected ? selected->id : (playingHere ? m_player->currentTrackId() : 0));
     });
 
     // Table-only shortcuts, so typing in the search box is unaffected.
@@ -453,7 +576,8 @@ void MainWindow::buildUi() {
     m_player = new NowPlayingBar(this);
     connect(playPause, &QAction::triggered, m_player, &NowPlayingBar::togglePlayPause);
     connect(m_player, &NowPlayingBar::currentTrackChanged, this, [this](quint64 id) {
-        if (selectedTracks().isEmpty() && id != 0) showArtworkFor(id);
+        if (m_snapshot && m_player->mountPoint() == m_snapshot->device.mountPoint &&
+            !m_table->selectionModel()->hasSelection() && id != 0) showArtworkFor(id);
     });
 
     auto* central = new QWidget(this);
@@ -486,27 +610,21 @@ void MainWindow::connectSession() {
     connect(m_session, &DeviceSession::opened, this, [this](const SnapshotPtr& snapshot) {
         m_loadingMountPoint.clear();
         m_unreadableMountPoint.clear();
-        showSnapshot(snapshot);
+        showSnapshot(snapshot, m_selectDeviceOnOpen);
+        m_selectDeviceOnOpen = false;
     });
     connect(m_session, &DeviceSession::openFailed, this, [this](const QString& mountPoint, const QString& error) {
         m_loadingMountPoint.clear();
         m_unreadableMountPoint = mountPoint;
-        m_snapshot.reset();
-        updateActions();
-        showEmptyState(tr("Could not read the iPod's database at %1:\n%2\n\n"
+        m_selectDeviceOnOpen = false;
+        clearDevice(tr("Could not read the iPod's database at %1:\n%2\n\n"
                           "If the iPod shows \u201cNo Music\u201d or its database is damaged, "
                           "Device \u2192 Rebuild Database can recover the songs from the music files on it.")
                            .arg(QDir::toNativeSeparators(mountPoint), error));
     });
     connect(m_session, &DeviceSession::rebuildScanned, this, &MainWindow::confirmRebuild);
     connect(m_session, &DeviceSession::artworkReady, this, [this](quint64 id, const QImage& image) {
-        if (id != m_artworkTrackId) return;
-        if (image.isNull()) {
-            m_artwork->setPixmap({});
-            m_artwork->setText(tr("No artwork"));
-        } else {
-            m_artwork->setPixmap(QPixmap::fromImage(image));
-        }
+        updateArtwork(false, id, image);
     });
     connect(m_session, &DeviceSession::progress, this, [this](const QString& message, int done, int total) {
         if (!m_progress) return;
@@ -558,25 +676,71 @@ void MainWindow::connectSession() {
                 if (ok) {
                     const int index = m_deviceCombo->findData(mountPoint);
                     if (index >= 0) m_deviceCombo->removeItem(index);
-                    m_snapshot.reset();
-                    m_model->clear();
-                    m_playlists->clear();
-                    m_infoPanel->clear();
-                    updateActions();
-                    showEmptyState(tr("It is now safe to disconnect your iPod."));
+                    clearDevice(tr("It is now safe to disconnect your iPod."));
                     statusBar()->showMessage(tr("It is now safe to disconnect the iPod at %1.")
                                                  .arg(QDir::toNativeSeparators(mountPoint)),
                                              10000);
                     // Switch to another connected iPod, if there is one.
                     if (m_deviceCombo->count() > 0) {
                         m_deviceCombo->setCurrentIndex(0);
-                        loadDevice(m_deviceCombo->itemData(0).toString());
+                        loadDevice(m_deviceCombo->itemData(0).toString(), !m_librarySnapshot);
                     }
                 } else {
                     QMessageBox::warning(this, tr("Could Not Eject"), message);
                     loadDevice(mountPoint);
                 }
             });
+}
+
+void MainWindow::connectLibrary() {
+    connect(m_library, &LibrarySession::opened, this, [this](const SnapshotPtr& snapshot, const QStringList& folders) {
+        m_libraryFolders = folders;
+        showSnapshot(snapshot);
+        Q_EMIT libraryStateChanged();
+        // Check the folders for new, changed and missing files in the
+        // background, without a progress window.
+        if (!folders.isEmpty() && !m_libraryBusy) {
+            startLibraryJob(tr("Checking library folders…"), true, true);
+            QMetaObject::invokeMethod(m_library, &LibrarySession::rescan);
+        }
+    });
+    connect(m_library, &LibrarySession::openFailed, this, [this](const QString& error) {
+        const QString message = tr("Could not open the library. %1").arg(error);
+        if (!m_snapshot && m_loadingMountPoint.isEmpty()) showEmptyState(message);
+        statusBar()->showMessage(message, 10000);
+    });
+    connect(m_library, &LibrarySession::progress, this, [this](const QString& message, int done, int total) {
+        if (!m_libraryProgress) return;
+        m_libraryProgress->setLabelText(message);
+        m_libraryProgress->setMaximum(std::max(total, 0));
+        m_libraryProgress->setValue(total > 0 ? done : 0);
+    });
+    connect(m_library, &LibrarySession::scanFinished, this,
+            [this](const LibraryScanResult& result, const SnapshotPtr& snapshot, const QStringList& folders) {
+                m_libraryFolders = folders;
+                if (snapshot) showSnapshot(snapshot);
+                const bool quiet = m_quietLibraryJob;
+                finishLibraryJob();
+                statusBar()->showMessage(result.message, 10000);
+                if (!result.ok || (!quiet && !result.warnings.isEmpty())) {
+                    showResultDetails(this, tr("Library Scan"), result.message, result.warnings, QMessageBox::Warning);
+                }
+            });
+    connect(m_library, &LibrarySession::changesApplied, this, [this](const ChangeResult& result,
+                                                                    const SnapshotPtr& snapshot) {
+        if (snapshot) showSnapshot(snapshot);
+        finishLibraryJob();
+        statusBar()->showMessage(result.message, 10000);
+        if (!result.ok || !result.warnings.isEmpty()) {
+            showResultDetails(this, tr("Library Changes"), result.message, result.warnings, QMessageBox::Warning);
+        }
+    });
+    connect(m_library, &LibrarySession::updated, this, [this](const SnapshotPtr& snapshot) {
+        if (snapshot) showSnapshot(snapshot);
+    });
+    connect(m_library, &LibrarySession::artworkReady, this, [this](quint64 id, const QImage& image) {
+        updateArtwork(true, id, image);
+    });
 }
 
 // --- Device lifecycle -------------------------------------------------------
@@ -586,9 +750,10 @@ void MainWindow::onIpodConnected(const QString& mountPoint) {
         m_deviceCombo->addItem(QDir::toNativeSeparators(mountPoint), mountPoint);
     }
     // Auto-open the first iPod; others can be chosen from the combo box.
-    if (!m_snapshot && m_loadingMountPoint.isEmpty() && !m_busy) {
+    if (!m_deviceSnapshot && m_loadingMountPoint.isEmpty() && !m_busy) {
         m_deviceCombo->setCurrentIndex(m_deviceCombo->findData(mountPoint));
-        loadDevice(mountPoint);
+        loadDevice(mountPoint, QSettings().value(QStringLiteral("source"), QStringLiteral("Library")) !=
+                                   QStringLiteral("Library"));
     }
     updateActions();
 }
@@ -597,21 +762,16 @@ void MainWindow::onIpodDisconnected(const QString& mountPoint) {
     const int index = m_deviceCombo->findData(mountPoint);
     if (index >= 0) m_deviceCombo->removeItem(index);
 
-    if (m_snapshot && m_snapshot->device.mountPoint == mountPoint) {
-        m_player->stop();
+    if (m_deviceSnapshot && m_deviceSnapshot->device.mountPoint == mountPoint) {
         QMetaObject::invokeMethod(m_session, [s = m_session] { s->close(); });
-        m_snapshot.reset();
-        m_model->clear();
-        m_playlists->clear();
-        m_infoPanel->clear();
-        updateActions();
-        showEmptyState(tr("The iPod was disconnected."));
+        clearDevice(tr("The iPod was disconnected."));
         if (m_deviceCombo->count() > 0) {
             m_deviceCombo->setCurrentIndex(0);
-            loadDevice(m_deviceCombo->itemData(0).toString());
+            loadDevice(m_deviceCombo->itemData(0).toString(), !m_librarySnapshot);
         }
     }
 }
+
 
 void MainWindow::openFolder() {
     const QString dir = QFileDialog::getExistingDirectory(this, tr("Choose the folder that contains iPod_Control"));
@@ -629,75 +789,84 @@ void MainWindow::openPath(const QString& path) {
     loadDevice(dir);
 }
 
-void MainWindow::loadDevice(const QString& mountPoint) {
+void MainWindow::loadDevice(const QString& mountPoint, bool selectSource) {
     if (mountPoint.isEmpty() || m_busy || !m_loadingMountPoint.isEmpty()) return;
-    m_player->stop();
     m_loadingMountPoint = mountPoint;
+    m_selectDeviceOnOpen = selectSource;
     m_unreadableMountPoint.clear();
-    m_snapshot.reset();
-    m_model->clear();
-    updateActions();
-    showEmptyState(tr("Reading %1…").arg(QDir::toNativeSeparators(mountPoint)));
+    clearDevice(tr("Reading %1…").arg(QDir::toNativeSeparators(mountPoint)));
     QMetaObject::invokeMethod(m_session, [s = m_session, mountPoint] { s->open(mountPoint); });
 }
 
-void MainWindow::showSnapshot(const SnapshotPtr& snapshot) {
-    // Remember which playlist was showing so it stays selected after a change.
-    if (const Playlist* current = currentPlaylist()) {
-        m_restorePlaylistId = current->id;
-        m_restorePlaylistKind = static_cast<int>(current->kind);
-    }
-
-    m_snapshot = snapshot;
-    m_model->setSnapshot(m_snapshot);
-    m_infoPanel->setDevice(m_snapshot->device, static_cast<int>(m_snapshot->tracks.size()));
-
-    int select = 0;
-    {
-        const QSignalBlocker block(m_playlists);
-        m_playlists->clear();
-        for (int i = 0; i < m_snapshot->playlists.size(); ++i) {
-            const Playlist& pl = m_snapshot->playlists[i];
-            QString label = pl.name;
-            if (pl.kind == Playlist::Kind::Smart) label += tr("  (smart)");
-            auto* item = new QListWidgetItem(label, m_playlists);
-            item->setData(PlaylistSidebar::PlaylistIndexRole, i);
-            item->setData(PlaylistSidebar::PlaylistIdRole, QVariant::fromValue(pl.id));
-            item->setData(PlaylistSidebar::EditableRole, pl.isEditable() && m_snapshot->device.canWrite);
-            item->setToolTip(songs(static_cast<int>(pl.trackIndexes.size())));
-            if (pl.kind == Playlist::Kind::Master) {
-                QFont f = item->font();
-                f.setBold(true);
-                item->setFont(f);
-            } else if (pl.kind == Playlist::Kind::Duplicates) {
-                QFont f = item->font();
-                f.setItalic(true);
-                item->setFont(f);
-            }
-            const bool sameId = m_restorePlaylistId != 0 && pl.id == m_restorePlaylistId;
-            const bool sameVirtual = m_restorePlaylistId == 0 && static_cast<int>(pl.kind) == m_restorePlaylistKind;
-            if (sameId || sameVirtual) select = i;
-        }
-    }
-    m_playlists->setCurrentRow(select);
-    selectPlaylist(select);
-
-    const DeviceInfo& d = m_snapshot->device;
-    if (!d.canWrite) {
-        m_modeLabel->setText(tr("Read-only: %1").arg(d.writeBlocker));
-    } else if (!d.isDrive) {
-        m_modeLabel->setText(tr("Editing a copied iPod folder · changes are backed up automatically"));
+void MainWindow::clearDevice(const QString& message) {
+    if (m_deviceSnapshot && m_player->mountPoint() == m_deviceSnapshot->device.mountPoint) m_player->stop();
+    if (m_snapshot == m_deviceSnapshot) m_snapshot = m_librarySnapshot;
+    m_deviceSnapshot.reset();
+    rebuildSidebar();
+    if (!m_snapshot) {
+        m_displayedSnapshot.reset();
+        m_model->clear();
+        showEmptyState(message);
     } else {
-        m_modeLabel->setText(tr("Changes are backed up automatically"));
+        statusBar()->showMessage(message, 10000);
     }
+    updateActions();
+}
 
-    setWindowTitle(tr("%1 — mamPod").arg(d.name.isEmpty() ? tr("iPod") : d.name));
+void MainWindow::showSnapshot(const SnapshotPtr& snapshot, bool selectSource) {
+    SnapshotPtr& source = snapshot->device.isLibrary ? m_librarySnapshot : m_deviceSnapshot;
+    if (!m_snapshot || m_snapshot == source || selectSource) m_snapshot = snapshot;
+    if (selectSource) QSettings().setValue(QStringLiteral("source"), QStringLiteral("iPod"));
+    source = snapshot;
+    rebuildSidebar();
+
+    const DeviceInfo& d = snapshot->device;
     if (const int index = m_deviceCombo->findData(d.mountPoint); index >= 0) {
         const QString path = QDir::toNativeSeparators(d.mountPoint);
         m_deviceCombo->setItemText(index, d.name.isEmpty() ? path : tr("%1 (%2)").arg(d.name, path));
     }
-    m_stack->setCurrentIndex(1);
-    updateActions();
+}
+
+void MainWindow::rebuildSidebar() {
+    int select = -1;
+    const QSettings settings;
+    {
+        const QSignalBlocker block(m_playlists);
+        m_playlists->clear();
+        for (const SnapshotPtr& source : {m_librarySnapshot, m_deviceSnapshot}) {
+            if (!source) continue;
+            const DeviceInfo& d = source->device;
+            const QString key = d.isLibrary ? QStringLiteral("libraryPlaylist") : QStringLiteral("ipodPlaylist");
+            const QString saved = settings.value(key).toString();
+            for (int i = 0; i < source->playlists.size(); ++i) {
+                const Playlist& pl = source->playlists[i];
+                const bool master = pl.kind == Playlist::Kind::Master;
+                QString label = pl.name;
+                if (master) label = d.isLibrary ? tr("Library") : (d.name.isEmpty() ? tr("iPod") : d.name);
+                else label.prepend(QStringLiteral("    "));
+                if (pl.kind == Playlist::Kind::Smart) label += tr("  (smart)");
+                auto* item = new QListWidgetItem(label, m_playlists);
+                item->setData(PlaylistSidebar::PlaylistIndexRole, i);
+                item->setData(PlaylistSidebar::PlaylistIdRole, QVariant::fromValue(pl.id));
+                item->setData(PlaylistSidebar::EditableRole, pl.isEditable());
+                item->setData(PlaylistSidebar::LibraryRole, d.isLibrary);
+                item->setData(PlaylistSidebar::MasterRole, master);
+                item->setData(PlaylistSidebar::WritableRole, d.canWrite);
+                item->setData(PlaylistSidebar::MountPointRole, d.mountPoint);
+                item->setToolTip(songs(static_cast<int>(pl.trackIndexes.size())));
+                QFont font = item->font();
+                font.setBold(master);
+                font.setItalic(pl.kind == Playlist::Kind::Duplicates);
+                item->setFont(font);
+                const QString identity = QStringLiteral("%1/%2").arg(static_cast<int>(pl.kind)).arg(pl.id);
+                if (source == m_snapshot && (identity == saved || (master && select < 0))) {
+                    select = m_playlists->count() - 1;
+                }
+            }
+        }
+        m_playlists->setCurrentRow(select);
+    }
+    if (select >= 0) selectPlaylist(select);
 }
 
 void MainWindow::showEmptyState(const QString& message) {
@@ -750,9 +919,83 @@ QList<quint64> MainWindow::ids(const QVector<Track>& tracks) const {
 // --- Actions -----------------------------------------------------------------
 
 void MainWindow::selectPlaylist(int row) {
+    const QListWidgetItem* item = m_playlists->item(row);
+    if (!item) return;
+    const bool library = item->data(PlaylistSidebar::LibraryRole).toBool();
+    m_snapshot = library ? m_librarySnapshot : m_deviceSnapshot;
     if (!m_snapshot) return;
-    QListWidgetItem* item = m_playlists->item(row);
-    m_model->showPlaylist(item ? item->data(PlaylistSidebar::PlaylistIndexRole).toInt() : -1);
+    const DeviceInfo& d = m_snapshot->device;
+    const int index = item->data(PlaylistSidebar::PlaylistIndexRole).toInt();
+    const Playlist& pl = m_snapshot->playlists[index];
+    QSettings settings;
+    settings.setValue(library ? QStringLiteral("libraryPlaylist") : QStringLiteral("ipodPlaylist"),
+                      QStringLiteral("%1/%2").arg(static_cast<int>(pl.kind)).arg(pl.id));
+    if (m_displayedSnapshot != m_snapshot || m_displayedPlaylist != index) {
+        // A newer version of the list on screen (after an edit, an add or a
+        // scan): keep the selection, the current song and the scroll position.
+        const SnapshotPtr& old = m_displayedSnapshot;
+        const bool sameList = old && m_displayedPlaylist >= 0 && m_displayedPlaylist < old->playlists.size() &&
+                              old->device.isLibrary == d.isLibrary && old->device.mountPoint == d.mountPoint &&
+                              old->playlists[m_displayedPlaylist].kind == pl.kind &&
+                              old->playlists[m_displayedPlaylist].id == pl.id;
+        QSet<quint64> selectedIds;
+        quint64 currentId = 0;
+        int currentColumn = 0;
+        const int scrollY = m_table->verticalScrollBar()->value();
+        const int scrollX = m_table->horizontalScrollBar()->value();
+        if (sameList) {
+            for (const QModelIndex& i : m_table->selectionModel()->selectedRows()) {
+                if (const Track* t = m_model->trackAt(m_proxy->mapToSource(i).row())) selectedIds.insert(t->id);
+            }
+            if (const QModelIndex current = m_table->currentIndex(); current.isValid()) {
+                if (const Track* t = m_model->trackAt(m_proxy->mapToSource(current).row())) currentId = t->id;
+                currentColumn = current.column();
+            }
+        }
+
+        if (m_displayedSnapshot != m_snapshot) {
+            m_displayedSnapshot = m_snapshot;
+            m_model->setSnapshot(m_snapshot);
+        }
+        m_displayedPlaylist = index;
+        m_model->showPlaylist(index);
+
+        if (sameList && (!selectedIds.isEmpty() || currentId != 0)) {
+            QItemSelection selection;
+            QModelIndex current;
+            for (int r = 0; r < m_model->rowCount(); ++r) {
+                const Track* t = m_model->trackAt(r);
+                if (!t) continue;
+                if (selectedIds.contains(t->id)) {
+                    const QModelIndex i = m_proxy->mapFromSource(m_model->index(r, 0));
+                    if (i.isValid()) selection.select(i, i);
+                }
+                if (t->id == currentId) current = m_proxy->mapFromSource(m_model->index(r, currentColumn));
+            }
+            if (current.isValid()) m_table->selectionModel()->setCurrentIndex(current, QItemSelectionModel::NoUpdate);
+            m_table->selectionModel()->select(selection, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        } else if (!sameList) {
+            showArtworkFor(m_player->mountPoint() == d.mountPoint ? m_player->currentTrackId() : 0);
+        }
+        if (sameList) {
+            m_table->verticalScrollBar()->setValue(scrollY);
+            m_table->horizontalScrollBar()->setValue(scrollX);
+        }
+    }
+    m_infoPanel->setVisible(!library);
+    if (!library) m_infoPanel->setDevice(d, static_cast<int>(m_snapshot->tracks.size()));
+
+    if (!d.canWrite) {
+        m_modeLabel->setText(tr("Read-only: %1").arg(d.writeBlocker));
+    } else if (library) {
+        m_modeLabel->clear();
+    } else if (!d.isDrive) {
+        m_modeLabel->setText(tr("Editing a copied iPod folder · changes are backed up automatically"));
+    } else {
+        m_modeLabel->setText(tr("Changes are backed up automatically"));
+    }
+    setWindowTitle(tr("%1 — mamPod").arg(library ? tr("Library") : (d.name.isEmpty() ? tr("iPod") : d.name)));
+    m_stack->setCurrentIndex(1);
     updateStatus();
     updateActions();
 }
@@ -776,14 +1019,24 @@ void MainWindow::updateStatus() {
 }
 
 void MainWindow::updateActions() {
-    const bool open = m_snapshot != nullptr && !m_busy;
-    const bool writable = open && m_snapshot->device.canWrite;
+    const bool library = m_snapshot && m_snapshot->device.isLibrary;
+    const bool open = m_snapshot && (library || !m_busy);
+    const bool deviceOpen = m_deviceSnapshot && !m_busy;
+    const bool deviceWritable = deviceOpen && m_deviceSnapshot->device.canWrite;
+    const bool writable = open && m_snapshot->device.canWrite && (!library || !m_libraryBusy);
+    m_addFolderAction->setVisible(!library);
+    m_addLibraryFolderAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
+    m_rescanLibraryAction->setEnabled(m_librarySnapshot && !m_libraryBusy && !m_libraryFolders.isEmpty());
+    m_addToIpodAction->setEnabled(library && deviceWritable && m_table->selectionModel()->hasSelection());
+    m_deleteAction->setText(library ? tr("&Remove from Library…") : tr("&Delete from iPod…"));
+    m_exportSelectedAction->setText(library ? tr("Copy Selected Songs to Folder…") : tr("Copy Selected Songs to Computer…"));
+    m_exportAllAction->setText(library ? tr("Copy All Songs to Folder…") : tr("Copy All Songs to Computer…"));
     const bool hasSelection = open && m_table->selectionModel()->hasSelection();
     const Playlist* pl = open ? currentPlaylist() : nullptr;
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
 
-    m_reloadAction->setEnabled(open || (!m_busy && m_deviceCombo && m_deviceCombo->count() > 0));
-    m_renameDeviceAction->setEnabled(writable);
+    m_reloadAction->setEnabled(deviceOpen || (!m_busy && m_deviceCombo && m_deviceCombo->count() > 0));
+    m_renameDeviceAction->setEnabled(deviceWritable);
     m_model->setEditingEnabled(writable);
     m_addFilesAction->setEnabled(writable);
     m_addFolderAction->setEnabled(writable);
@@ -799,13 +1052,12 @@ void MainWindow::updateActions() {
     m_newPlaylistFromSelectionAction->setEnabled(writable && hasSelection);
     m_renamePlaylistAction->setEnabled(inEditablePlaylist);
     m_deletePlaylistAction->setEnabled(inEditablePlaylist);
-    m_backupAction->setEnabled(open);
-    m_backupsAction->setEnabled(open);
-    m_rebuildAction->setEnabled(writable || (!m_busy && !m_snapshot && !m_unreadableMountPoint.isEmpty()));
-    m_ejectAction->setEnabled(open && m_snapshot->device.isDrive && Ejector::isSupported());
+    m_backupAction->setEnabled(deviceOpen);
+    m_backupsAction->setEnabled(deviceOpen);
+    m_rebuildAction->setEnabled(deviceWritable || (!m_busy && !m_deviceSnapshot && !m_unreadableMountPoint.isEmpty()));
+    m_ejectAction->setEnabled(deviceOpen && m_deviceSnapshot->device.isDrive && Ejector::isSupported());
 
-    // Delete removes from the playlist inside a playlist, and from the iPod in
-    // the library (Shift+Delete always deletes from the iPod).
+    // Inside a playlist, Delete removes from the playlist and Shift+Delete removes from the source.
     if (inEditablePlaylist) {
         m_removeFromPlaylistAction->setShortcut(QKeySequence::Delete);
         m_deleteAction->setShortcut(QKeySequence(tr("Shift+Del")));
@@ -821,7 +1073,21 @@ void MainWindow::showArtworkFor(quint64 trackId) {
         m_artwork->clear();
         return;
     }
-    QMetaObject::invokeMethod(m_session, [s = m_session, trackId] { s->requestArtwork(trackId, kArtworkSize); });
+    if (m_snapshot->device.isLibrary) {
+        QMetaObject::invokeMethod(m_library, [s = m_library, trackId] { s->requestArtwork(trackId, kArtworkSize); });
+    } else {
+        QMetaObject::invokeMethod(m_session, [s = m_session, trackId] { s->requestArtwork(trackId, kArtworkSize); });
+    }
+}
+
+void MainWindow::updateArtwork(bool library, quint64 trackId, const QImage& image) {
+    if (!m_snapshot || m_snapshot->device.isLibrary != library || trackId != m_artworkTrackId) return;
+    if (image.isNull()) {
+        m_artwork->setPixmap({});
+        m_artwork->setText(tr("No artwork"));
+    } else {
+        m_artwork->setPixmap(QPixmap::fromImage(image));
+    }
 }
 
 void MainWindow::playSelected() {
@@ -849,13 +1115,26 @@ bool MainWindow::confirmFirstWrite() {
 }
 
 void MainWindow::apply(const ChangeSet& changes, const QString& description) {
-    if (!m_snapshot || m_busy || changes.isEmpty()) return;
-    const SnapshotPtr snapshot = m_snapshot;
+    applyTo(m_snapshot, changes, description);
+}
+
+void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, const QString& description) {
+    const SnapshotPtr snapshot = target;
+    if (!snapshot || changes.isEmpty()) return;
+    if (snapshot->device.isLibrary) {
+        if (snapshot != m_librarySnapshot || m_libraryBusy || !snapshot->device.canWrite) return;
+        startLibraryJob(description, !changes.addFiles.isEmpty());
+        QMetaObject::invokeMethod(m_library, [s = m_library, changes, description] {
+            s->applyChanges(changes, description);
+        });
+        return;
+    }
+    if (snapshot != m_deviceSnapshot || m_busy || !m_loadingMountPoint.isEmpty()) return;
     if (!snapshot->device.canWrite) {
         QMessageBox::information(this, tr("Read-Only"), snapshot->device.writeBlocker);
         return;
     }
-    if (!confirmFirstWrite() || snapshot != m_snapshot) return;
+    if (!confirmFirstWrite() || snapshot != m_deviceSnapshot) return;
 
     // Plays recorded on the iPod are merged into total play counts by the
     // next database write; offer to export them first.
@@ -872,8 +1151,8 @@ void MainWindow::apply(const ChangeSet& changes, const QString& description) {
                "Export them for Last.fm or ListenBrainz first?")
                 .arg(plural(recentPlays, "play", "plays")),
             QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
-        if (answer == QMessageBox::Cancel || snapshot != m_snapshot) return;
-        if (answer == QMessageBox::Yes) exportPlays();
+        if (answer == QMessageBox::Cancel || snapshot != m_deviceSnapshot) return;
+        if (answer == QMessageBox::Yes) exportPlays(snapshot);
     }
 
     if (std::any_of(changes.addFiles.begin(), changes.addFiles.end(),
@@ -884,9 +1163,10 @@ void MainWindow::apply(const ChangeSet& changes, const QString& description) {
                                 "Those files will be skipped."));
     }
 
-    if (snapshot != m_snapshot || m_busy) return;
+    if (snapshot != m_deviceSnapshot || m_busy) return;
     // Release any file the player holds that might be deleted.
-    if (!changes.deleteTracks.isEmpty() && changes.deleteTracks.contains(m_player->currentTrackId())) m_player->stop();
+    if (m_player->mountPoint() == snapshot->device.mountPoint &&
+        changes.deleteTracks.contains(m_player->currentTrackId())) m_player->stop();
 
     beginBusy(description, !changes.addFiles.isEmpty());
     m_saveTimer.start();
@@ -921,37 +1201,81 @@ void MainWindow::endBusy() {
     updateActions();
 }
 
-void MainWindow::addSongs(const QStringList& paths) {
-    if (!m_snapshot) return;
-    const QStringList files = expandAudioFiles(paths);
-    if (files.isEmpty()) {
+void MainWindow::addSongs(const QStringList& paths, const SnapshotPtr& target, quint64 playlistId) {
+    if (!target || paths.isEmpty() || !target->device.canWrite) return;
+    ChangeSet set;
+    set.addFiles = target->device.isLibrary ? paths : expandAudioFiles(paths);
+    if (set.addFiles.isEmpty()) {
         QMessageBox::information(this, tr("Add Songs"), tr("No supported audio files were found."));
         return;
     }
-    ChangeSet set;
-    set.addFiles = files;
     set.addOptions = Preferences::load().addOptions;
-    if (const Playlist* pl = currentPlaylist(); pl && pl->isEditable()) set.addToPlaylist = pl->id;
-    apply(set, tr("Add %1").arg(songs(static_cast<int>(files.size()))));
+    set.addToPlaylist = playlistId;
+    applyTo(target, set, tr("Adding songs…"));
+}
+
+void MainWindow::addLibrarySongsToIpod(const QList<quint64>& trackIds, quint64 playlistId) {
+    if (!m_librarySnapshot || !m_deviceSnapshot || !m_deviceSnapshot->device.canWrite ||
+        m_busy || trackIds.isEmpty()) return;
+    const QSet<quint64> wanted(trackIds.begin(), trackIds.end());
+    QHash<quint64, QString> files;
+    for (const Track& track : m_librarySnapshot->tracks) {
+        if (!track.missing && !track.localPath.isEmpty() && wanted.contains(track.id)) files.insert(track.id, track.localPath);
+    }
+    ChangeSet set;
+    for (quint64 id : trackIds) {
+        if (const auto file = files.constFind(id); file != files.cend()) set.addFiles << *file;
+    }
+    if (set.addFiles.isEmpty()) {
+        statusBar()->showMessage(tr("The selected songs are missing from disk."), 8000);
+        return;
+    }
+    set.addOptions = Preferences::load().addOptions;
+    set.addToPlaylist = playlistId;
+    applyTo(m_deviceSnapshot, set, tr("Add %1 to iPod").arg(songs(static_cast<int>(set.addFiles.size()))));
+}
+
+void MainWindow::populateIpodPlaylists(QMenu* menu) {
+    menu->clear();
+    if (m_addToIpodAction->isEnabled()) {
+        for (const Playlist& pl : m_deviceSnapshot->playlists) {
+            if (!pl.isEditable()) continue;
+            menu->addAction(pl.name, this, [this, id = pl.id, device = m_deviceSnapshot] {
+                if (m_snapshot == m_librarySnapshot && device == m_deviceSnapshot) {
+                    addLibrarySongsToIpod(ids(selectedTracks()), id);
+                }
+            });
+        }
+    }
+    menu->setEnabled(!menu->isEmpty());
 }
 
 void MainWindow::chooseFilesToAdd() {
+    if (!m_snapshot) return;
+    const SnapshotPtr target = m_snapshot;
+    const Playlist* pl = currentPlaylist();
+    const quint64 playlistId = pl && pl->isEditable() ? pl->id : 0;
     QSettings settings;
     const QStringList files = QFileDialog::getOpenFileNames(
-        this, tr("Add Songs to iPod"), settings.value(QStringLiteral("lastAddDir")).toString(),
+        this, target->device.isLibrary ? tr("Add Songs to Library") : tr("Add Songs to iPod"), settings.value(QStringLiteral("lastAddDir")).toString(),
         Transcoder::inputFilters().join(QStringLiteral(";;")));
     if (files.isEmpty()) return;
     settings.setValue(QStringLiteral("lastAddDir"), QFileInfo(files.first()).absolutePath());
-    addSongs(files);
+    addSongs(files, target, playlistId);
 }
 
 void MainWindow::chooseFolderToAdd() {
+    if (!m_snapshot) return;
+    const SnapshotPtr target = m_snapshot;
+    const Playlist* pl = currentPlaylist();
+    const quint64 playlistId = pl && pl->isEditable() ? pl->id : 0;
     QSettings settings;
-    const QString dir = QFileDialog::getExistingDirectory(this, tr("Add Folder to iPod"),
-                                                          settings.value(QStringLiteral("lastAddDir")).toString());
+    const QString dir = QFileDialog::getExistingDirectory(
+        this, target->device.isLibrary ? tr("Add Songs from Folder") : tr("Add Folder to iPod"),
+        settings.value(QStringLiteral("lastAddDir")).toString());
     if (dir.isEmpty()) return;
     settings.setValue(QStringLiteral("lastAddDir"), dir);
-    addSongs({dir});
+    addSongs({dir}, target, playlistId);
 }
 
 void MainWindow::deleteSelected() {
@@ -959,8 +1283,11 @@ void MainWindow::deleteSelected() {
     if (tracks.isEmpty()) return;
     const QString what = tracks.size() == 1 ? QStringLiteral("“%1”").arg(tracks.first().title)
                                             : songs(static_cast<int>(tracks.size()));
+    const SnapshotPtr target = m_snapshot;
+    const bool library = target->device.isLibrary;
     const auto answer = QMessageBox::warning(
-        this, tr("Delete from iPod"),
+        this, library ? tr("Remove from Library") : tr("Delete from iPod"),
+        library ? tr("Remove %1 from the library? The files will stay on disk.").arg(what) :
         tr("Delete %1 from the iPod?\n\nThe music files are removed from the iPod. Make sure you have a copy "
            "elsewhere if you want to keep them.")
             .arg(what),
@@ -968,22 +1295,26 @@ void MainWindow::deleteSelected() {
     if (answer != QMessageBox::Yes) return;
     ChangeSet set;
     set.deleteTracks = ids(tracks);
-    apply(set, tr("Delete %1").arg(songs(static_cast<int>(tracks.size()))));
+    applyTo(target, set, (library ? tr("Remove %1 from the library") : tr("Delete %1"))
+                             .arg(songs(static_cast<int>(tracks.size()))));
 }
 
 void MainWindow::editSelected() {
     const QVector<Track> tracks = selectedTracks();
     if (tracks.isEmpty()) return;
+    const SnapshotPtr target = m_snapshot;
     TrackEditDialog dialog(tracks, this);
     if (dialog.exec() != QDialog::Accepted) return;
     const TrackEdit edit = dialog.edit();
     if (edit.trackIds.isEmpty()) return;
     ChangeSet set;
     set.edits << edit;
-    apply(set, tr("Edit %1").arg(songs(static_cast<int>(tracks.size()))));
+    applyTo(target, set, tr("Edit %1").arg(songs(static_cast<int>(tracks.size()))));
 }
 
 void MainWindow::newPlaylist(bool fromSelection) {
+    const SnapshotPtr target = m_snapshot;
+    const QList<quint64> tracks = fromSelection ? ids(selectedTracks()) : QList<quint64>{};
     bool ok = false;
     const QString name = QInputDialog::getText(this, tr("New Playlist"), tr("Name:"), QLineEdit::Normal,
                                                tr("Untitled Playlist"), &ok)
@@ -992,15 +1323,16 @@ void MainWindow::newPlaylist(bool fromSelection) {
     PlaylistChange change;
     change.kind = PlaylistChange::Kind::Create;
     change.name = name;
-    if (fromSelection) change.trackIds = ids(selectedTracks());
+    change.trackIds = tracks;
     ChangeSet set;
     set.playlists << change;
-    apply(set, tr("Create playlist “%1”").arg(name));
+    applyTo(target, set, tr("Create playlist “%1”").arg(name));
 }
 
 void MainWindow::renamePlaylist() {
     const Playlist* pl = currentPlaylist();
     if (!pl || !pl->isEditable()) return;
+    const SnapshotPtr target = m_snapshot;
     bool ok = false;
     const QString name =
         QInputDialog::getText(this, tr("Rename Playlist"), tr("Name:"), QLineEdit::Normal, pl->name, &ok).trimmed();
@@ -1011,15 +1343,18 @@ void MainWindow::renamePlaylist() {
     change.name = name;
     ChangeSet set;
     set.playlists << change;
-    apply(set, tr("Rename playlist to “%1”").arg(name));
+    applyTo(target, set, tr("Rename playlist to “%1”").arg(name));
 }
 
 void MainWindow::deletePlaylist() {
     const Playlist* pl = currentPlaylist();
     if (!pl || !pl->isEditable()) return;
+    const SnapshotPtr target = m_snapshot;
     const auto answer =
         QMessageBox::question(this, tr("Delete Playlist"),
-                              tr("Delete the playlist “%1”?\n\nThe songs stay on the iPod.").arg(pl->name),
+                              (target->device.isLibrary ? tr("Delete the playlist “%1”? The songs stay in the library.")
+                                                        : tr("Delete the playlist “%1”?\n\nThe songs stay on the iPod."))
+                                  .arg(pl->name),
                               QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
     if (answer != QMessageBox::Yes) return;
     PlaylistChange change;
@@ -1027,9 +1362,7 @@ void MainWindow::deletePlaylist() {
     change.playlistId = pl->id;
     ChangeSet set;
     set.playlists << change;
-    m_restorePlaylistId = 0;
-    m_restorePlaylistKind = static_cast<int>(Playlist::Kind::Master);
-    apply(set, tr("Delete playlist “%1”").arg(pl->name));
+    applyTo(target, set, tr("Delete playlist “%1”").arg(pl->name));
 }
 
 void MainWindow::addSelectionToPlaylist(quint64 playlistId) {
@@ -1061,6 +1394,7 @@ void MainWindow::removeSelectionFromPlaylist() {
 
 void MainWindow::exportSongs(bool selectionOnly) {
     if (!m_snapshot) return;
+    const QString mountPoint = m_snapshot->device.mountPoint;
     const QVector<Track> tracks = selectionOnly ? selectedTracks() : m_snapshot->tracks;
     if (tracks.isEmpty()) return;
     QSettings settings;
@@ -1072,7 +1406,6 @@ void MainWindow::exportSongs(bool selectionOnly) {
     if (folder.isEmpty()) return;
     settings.setValue(QStringLiteral("lastExportDir"), folder);
 
-    const QString mountPoint = m_snapshot->device.mountPoint;
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     auto* progress = new QProgressDialog(tr("Copying songs…"), tr("Stop"), 0, static_cast<int>(tracks.size()), this);
     progress->setWindowTitle(tr("mamPod"));
@@ -1109,16 +1442,18 @@ void MainWindow::exportSongs(bool selectionOnly) {
 void MainWindow::exportPlaylist() {
     const Playlist* pl = currentPlaylist();
     if (!pl || !m_snapshot) return;
+    const QString name = pl->name;
+    const QString mountPoint = m_snapshot->device.mountPoint;
     QVector<Track> tracks;
     for (int i : pl->trackIndexes) tracks.append(m_snapshot->tracks[i]);
     const QString folder = QFileDialog::getExistingDirectory(
-        this, tr("Export “%1” to Folder").arg(pl->name),
+        this, tr("Export “%1” to Folder").arg(name),
         QSettings().value(QStringLiteral("lastExportDir"),
                           QStandardPaths::writableLocation(QStandardPaths::MusicLocation))
             .toString());
     if (folder.isEmpty()) return;
     QString error;
-    if (!Exporter::writeM3u(pl->name, tracks, folder, &error)) {
+    if (!Exporter::writeM3u(name, tracks, folder, &error)) {
         QMessageBox::warning(this, tr("Export Playlist"), tr("Could not write the playlist: %1").arg(error));
         return;
     }
@@ -1131,7 +1466,6 @@ void MainWindow::exportPlaylist() {
     QSettings().setValue(QStringLiteral("lastExportDir"), folder);
 
     // Reuse the copy flow with an explicit track list.
-    const QString mountPoint = m_snapshot->device.mountPoint;
     auto cancel = std::make_shared<std::atomic<bool>>(false);
     auto* progress = new QProgressDialog(tr("Copying songs…"), tr("Stop"), 0, static_cast<int>(tracks.size()), this);
     progress->setWindowModality(Qt::WindowModal);
@@ -1160,13 +1494,15 @@ void MainWindow::exportPlaylist() {
     }));
 }
 
-void MainWindow::exportPlays() {
-    if (!m_snapshot) return;
+void MainWindow::exportPlays(const SnapshotPtr& target) {
+    const SnapshotPtr snapshot = target;
+    if (!snapshot) return;
     int plays = 0;
-    for (const Track& t : m_snapshot->tracks) plays += t.recentPlayCount;
+    for (const Track& t : snapshot->tracks) plays += t.recentPlayCount;
     if (plays == 0) {
         QMessageBox::information(this, tr("Export Plays"),
-                                 tr("The iPod has not recorded any plays since it was last synced."));
+                                 snapshot->device.isLibrary ? tr("The library has no recent plays to export.")
+                                                            : tr("The iPod has not recorded any plays since it was last synced."));
         return;
     }
     const QString path = QFileDialog::getSaveFileName(
@@ -1176,7 +1512,7 @@ void MainWindow::exportPlays() {
         tr("Scrobbler log (*.log);;All files (*)"));
     if (path.isEmpty()) return;
     QString error;
-    const int written = Exporter::writeScrobblerLog(m_snapshot->tracks, path, &error);
+    const int written = Exporter::writeScrobblerLog(snapshot->tracks, path, &error);
     if (written < 0) {
         QMessageBox::warning(this, tr("Export Plays"), tr("Could not write the file: %1").arg(error));
         return;
@@ -1190,20 +1526,20 @@ void MainWindow::exportPlays() {
 // --- Device --------------------------------------------------------------------
 
 void MainWindow::renameDevice() {
-    if (!m_snapshot || !m_snapshot->device.canWrite || m_busy) return;
-    const SnapshotPtr snapshot = m_snapshot;
+    if (!m_deviceSnapshot || !m_deviceSnapshot->device.canWrite || m_busy) return;
+    const SnapshotPtr snapshot = m_deviceSnapshot;
     bool accepted = false;
     const QString name = QInputDialog::getText(this, tr("Rename iPod"), tr("Name:"), QLineEdit::Normal,
                                               snapshot->device.name, &accepted).trimmed();
-    if (!accepted || name.isEmpty() || snapshot != m_snapshot || name == snapshot->device.name) return;
+    if (!accepted || name.isEmpty() || snapshot != m_deviceSnapshot || name == snapshot->device.name) return;
     ChangeSet set;
     set.deviceName = name;
-    apply(set, tr("Rename iPod"));
+    applyTo(snapshot, set, tr("Rename iPod"));
 }
 
 void MainWindow::showBackups() {
-    if (!m_snapshot) return;
-    const DeviceInfo& d = m_snapshot->device;
+    if (!m_deviceSnapshot) return;
+    const DeviceInfo& d = m_deviceSnapshot->device;
     // Restoring only copies backed-up files back, so it stays available even
     // when saving changes is blocked (that is often when it is needed most).
     auto* dialog = new BackupsDialog(d.backupKey, true, this);
@@ -1224,7 +1560,7 @@ void MainWindow::showBackups() {
 
 void MainWindow::rebuildDatabase() {
     if (m_busy) return;
-    const QString mountPoint = m_snapshot ? m_snapshot->device.mountPoint : m_unreadableMountPoint;
+    const QString mountPoint = m_deviceSnapshot ? m_deviceSnapshot->device.mountPoint : m_unreadableMountPoint;
     if (mountPoint.isEmpty()) return;
     m_player->stop();
     beginBusy(tr("Looking at the music files on the iPod…"), false);
@@ -1297,18 +1633,116 @@ void MainWindow::confirmRebuild(const RebuildPlan& plan) {
 }
 
 void MainWindow::ejectDevice() {
-    if (!m_snapshot || m_busy) return;
-    m_player->stop();
+    if (!m_deviceSnapshot || m_busy) return;
+    if (m_player->mountPoint() == m_deviceSnapshot->device.mountPoint) m_player->stop();
     beginBusy(tr("Ejecting…"), false);
     QMetaObject::invokeMethod(m_session, [s = m_session] { s->eject(); });
 }
 
+void MainWindow::chooseLibraryFolder() {
+    if (!m_librarySnapshot || m_libraryBusy) return;
+    const QString folder = QFileDialog::getExistingDirectory(this, tr("Add Folder to Library"));
+    if (folder.isEmpty() || m_libraryBusy) return;
+    startLibraryJob(tr("Scanning library folder…"));
+    QMetaObject::invokeMethod(m_library, [s = m_library, folder] { s->addFolder(folder); });
+}
+
+void MainWindow::startLibraryJob(const QString& message, bool cancellable, bool quiet) {
+    m_libraryBusy = true;
+    m_quietLibraryJob = quiet;
+    if (quiet) {
+        statusBar()->showMessage(message);
+        updateActions();
+        Q_EMIT libraryStateChanged();
+        return;
+    }
+    m_libraryProgress = new QProgressDialog(message, cancellable ? tr("Stop") : QString(), 0, 0, this);
+    m_libraryProgress->setWindowTitle(tr("Library"));
+    m_libraryProgress->setMinimumDuration(300);
+    m_libraryProgress->setAutoClose(false);
+    m_libraryProgress->setAutoReset(false);
+    m_libraryProgress->setMinimumWidth(420);
+    if (cancellable) {
+        connect(m_libraryProgress, &QProgressDialog::canceled, this, [this] { m_library->requestCancel(); });
+    }
+    updateActions();
+    Q_EMIT libraryStateChanged();
+}
+
+void MainWindow::finishLibraryJob() {
+    if (m_libraryProgress) {
+        m_libraryProgress->hide();
+        m_libraryProgress->deleteLater();
+        m_libraryProgress = nullptr;
+    }
+    m_libraryBusy = false;
+    m_quietLibraryJob = false;
+    updateActions();
+    Q_EMIT libraryStateChanged();
+}
+
 void MainWindow::showPreferences() {
-    PreferencesDialog dialog(this);
-    if (dialog.exec() != QDialog::Accepted) return;
-    const Preferences p = dialog.preferences();
-    p.save();
-    p.applyTheme();
+    if (m_preferencesDialog) {
+        m_preferencesDialog->raise();
+        m_preferencesDialog->activateWindow();
+        return;
+    }
+    auto* dialog = new PreferencesDialog(this);
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    m_preferencesDialog = dialog;
+    auto* group = new QGroupBox(tr("Library Folders"), dialog);
+    auto* layout = new QVBoxLayout(group);
+    auto* folders = new QListWidget(group);
+    folders->setObjectName(QStringLiteral("libraryFolders"));
+    folders->setMaximumHeight(120);
+    layout->addWidget(folders);
+
+    auto* buttons = new QHBoxLayout;
+    auto* add = new QPushButton(tr("Add…"), group);
+    auto* remove = new QPushButton(tr("Remove…"), group);
+    auto* rescan = new QPushButton(tr("Rescan"), group);
+    for (auto* button : {add, remove, rescan}) buttons->addWidget(button);
+    buttons->addStretch();
+    layout->addLayout(buttons);
+    static_cast<QVBoxLayout*>(dialog->layout())->insertWidget(dialog->layout()->count() - 1, group);
+
+    auto updateRemove = [this, folders, remove] {
+        remove->setEnabled(!m_libraryBusy && folders->currentItem());
+    };
+    auto refresh = [this, folders, add, rescan, updateRemove] {
+        const QString current = folders->currentItem() ? folders->currentItem()->data(Qt::UserRole).toString()
+                                                       : QString();
+        folders->clear();
+        for (const QString& path : m_libraryFolders) {
+            auto* item = new QListWidgetItem(QDir::toNativeSeparators(path), folders);
+            item->setData(Qt::UserRole, path);
+            if (path == current) folders->setCurrentItem(item);
+        }
+        add->setEnabled(m_addLibraryFolderAction->isEnabled());
+        rescan->setEnabled(m_rescanLibraryAction->isEnabled());
+        updateRemove();
+    };
+    connect(this, &MainWindow::libraryStateChanged, dialog, refresh);
+    connect(folders, &QListWidget::currentItemChanged, dialog, updateRemove);
+    connect(add, &QPushButton::clicked, m_addLibraryFolderAction, &QAction::trigger);
+    connect(rescan, &QPushButton::clicked, m_rescanLibraryAction, &QAction::trigger);
+    connect(remove, &QPushButton::clicked, dialog, [this, dialog, folders] {
+        if (!folders->currentItem() || m_libraryBusy) return;
+        const QString folder = folders->currentItem()->data(Qt::UserRole).toString();
+        if (QMessageBox::question(dialog, tr("Remove Library Folder"),
+                                  tr("Remove this folder and its songs from the library? The files will stay on disk."),
+                                  QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel) != QMessageBox::Yes ||
+            m_libraryBusy || !m_libraryFolders.contains(folder)) return;
+        startLibraryJob(tr("Removing library folder…"), false);
+        QMetaObject::invokeMethod(m_library, [s = m_library, folder] { s->removeFolder(folder); });
+    });
+    refresh();
+    connect(dialog, &QDialog::accepted, this, [dialog] {
+        const Preferences p = dialog->preferences();
+        p.save();
+        p.applyTheme();
+    });
+    dialog->show();
 }
 
 void MainWindow::showAbout() {
@@ -1334,15 +1768,22 @@ void MainWindow::showTrackMenu(const QPoint& pos) {
     menu.addSeparator();
 
     QMenu* addTo = menu.addMenu(tr("Add to Playlist"));
-    addTo->setEnabled(m_snapshot->device.canWrite && !m_busy);
+    addTo->setEnabled(m_newPlaylistAction->isEnabled());
     addTo->addAction(m_newPlaylistFromSelectionAction);
     bool any = false;
-    for (const Playlist& pl : m_snapshot->playlists) {
+    const SnapshotPtr source = m_snapshot;
+    for (const Playlist& pl : source->playlists) {
         if (!pl.isEditable()) continue;
         if (!any) addTo->addSeparator();
         any = true;
         const quint64 id = pl.id;
-        addTo->addAction(pl.name, this, [this, id] { addSelectionToPlaylist(id); });
+        addTo->addAction(pl.name, this, [this, source, id] {
+            if (source == m_snapshot) addSelectionToPlaylist(id);
+        });
+    }
+    if (m_snapshot->device.isLibrary) {
+        menu.addAction(m_addToIpodAction);
+        populateIpodPlaylists(menu.addMenu(tr("Add to iPod Playlist")));
     }
     menu.addAction(m_removeFromPlaylistAction);
     menu.addSeparator();
@@ -1367,7 +1808,8 @@ void MainWindow::showPlaylistMenu(const QPoint& pos) {
 // --- Window events -------------------------------------------------------------
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
-    if (event->mimeData()->hasUrls() && m_snapshot && m_snapshot->device.canWrite && !m_busy) {
+    if (event->mimeData()->hasUrls() && m_snapshot && m_snapshot->device.canWrite &&
+        (m_snapshot->device.isLibrary ? !m_libraryBusy : !m_busy)) {
         event->acceptProposedAction();
     }
 }
@@ -1379,13 +1821,16 @@ void MainWindow::dropEvent(QDropEvent* event) {
     }
     if (paths.isEmpty()) return;
     event->acceptProposedAction();
-    addSongs(paths);
+    const Playlist* pl = currentPlaylist();
+    addSongs(paths, m_snapshot, pl && pl->isEditable() ? pl->id : 0);
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
+    // A library scan or edit can stop between files at any time (the
+    // destructor asks it to); an iPod write must finish.
     if (m_busy) {
         QMessageBox::information(this, tr("Please Wait"),
-                                 tr("mamPod is still saving changes to the iPod. Close it when it has finished."));
+                                 tr("Wait for the current operation to finish before closing mamPod."));
         event->ignore();
         return;
     }

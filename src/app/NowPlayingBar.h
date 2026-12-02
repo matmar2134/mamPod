@@ -26,6 +26,7 @@ public:
     // Stops and releases the current file (before deleting or ejecting).
     void stop();
 
+    const QString& mountPoint() const { return m_mountPoint; }
     bool isPlaying() const;
     quint64 currentTrackId() const;
 

@@ -1,5 +1,6 @@
 #include "media/TagReader.h"
 
+#include <QDir>
 #include <QFileInfo>
 
 #include <taglib/audioproperties.h>
@@ -29,9 +30,21 @@ void parsePair(const QString& value, int* number, int* total) {
 
 }  // namespace
 
+QString longPathSafe(const QString& path) {
+#ifdef _WIN32
+    QString native = QDir::toNativeSeparators(QFileInfo(path).absoluteFilePath());
+    if (native.size() < 240 || native.startsWith(QLatin1String(R"(\\?\)"))) return native;
+    if (native.startsWith(QLatin1String(R"(\\)"))) return QStringLiteral(R"(\\?\UNC\)") + native.mid(2);
+    return QStringLiteral(R"(\\?\)") + native;
+#else
+    return path;
+#endif
+}
+
 bool TagReader::read(const QString& path, AudioTags* tags, QString* error) {
 #ifdef _WIN32
-    TagLib::FileRef file(reinterpret_cast<const wchar_t*>(path.utf16()), true, TagLib::AudioProperties::Average);
+    const QString safePath = longPathSafe(path);
+    TagLib::FileRef file(reinterpret_cast<const wchar_t*>(safePath.utf16()), true, TagLib::AudioProperties::Average);
 #else
     TagLib::FileRef file(QFile::encodeName(path).constData(), true, TagLib::AudioProperties::Average);
 #endif

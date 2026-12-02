@@ -113,6 +113,14 @@ void NowPlayingBar::playCurrent() {
         return;
     }
     const Track& t = m_queue[m_index];
+    if (t.missing) {
+        m_player->setSource(QUrl());
+        m_title->setText(tr("File missing: %1").arg(t.title));
+        m_title->setToolTip(t.localPath);
+        Q_EMIT currentTrackChanged(t.id);
+        updateButtons();
+        return;
+    }
     m_player->setSource(QUrl::fromLocalFile(t.filePath(m_mountPoint)));
     m_player->play();
     m_title->setText(t.artist.isEmpty() ? t.title : QStringLiteral("%1 — %2").arg(t.title, t.artist));
@@ -172,7 +180,7 @@ void NowPlayingBar::updateButtons() {
     const bool active = m_index >= 0;
     m_prev->setEnabled(active);
     m_next->setEnabled(active);
-    m_play->setEnabled(active);
+    m_play->setEnabled(active && !m_queue[m_index].missing);
     m_position->setEnabled(active);
 }
 

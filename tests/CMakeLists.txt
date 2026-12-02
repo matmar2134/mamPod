@@ -9,6 +9,10 @@ add_executable(tst_core tst_core.cpp)
 set_target_properties(tst_core PROPERTIES AUTOMOC ON)
 target_link_libraries(tst_core PRIVATE mampod_testsupport)
 
+add_executable(tst_library tst_library.cpp)
+set_target_properties(tst_library PROPERTIES AUTOMOC ON)
+target_link_libraries(tst_library PRIVATE mampod_testsupport)
+
 add_executable(tst_ui tst_ui.cpp)
 set_target_properties(tst_ui PROPERTIES AUTOMOC ON)
 target_link_libraries(tst_ui PRIVATE mampod_testsupport mampod_ui)
@@ -16,11 +20,12 @@ target_link_libraries(tst_ui PRIVATE mampod_testsupport mampod_ui)
 # Results are also written to files: on Windows, QtTest's console output does
 # not always reach a CI log, so CI prints these files afterwards.
 add_test(NAME core COMMAND tst_core -o ${CMAKE_CURRENT_BINARY_DIR}/results-core.txt,txt -o -,txt)
+add_test(NAME library COMMAND tst_library -o ${CMAKE_CURRENT_BINARY_DIR}/results-library.txt,txt -o -,txt)
 add_test(NAME ui COMMAND tst_ui -o ${CMAKE_CURRENT_BINARY_DIR}/results-ui.txt,txt -o -,txt)
 
 # libgpod is a DLL in the build tree; tests must find it. Backups and settings
 # stay inside the build directory, and real iPods are never used.
-foreach(test core ui)
+foreach(test core library ui)
   set_tests_properties(${test} PROPERTIES
     TIMEOUT 300
     ENVIRONMENT_MODIFICATION

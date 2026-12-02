@@ -4,26 +4,36 @@
 #include "FakeIpod.h"
 
 #include "device/DeviceSession.h"
+#include "library/LibrarySession.h"
 
 #include "app/MainWindow.h"
+#include "app/PlaylistSidebar.h"
 #include "device/ChangeSet.h"
 #include "device/DeviceWatcher.h"
 #include "library/TrackFilterProxy.h"
 #include "library/TrackTableModel.h"
 
+#include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QAction>
 #include <QApplication>
 #include <QComboBox>
+#include <QDragEnterEvent>
+#include <QDropEvent>
+#include <QFile>
+#include <QMimeData>
+#include <QUrl>
 #include <QInputDialog>
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMessageBox>
 #include <QSettings>
 #include <QSpinBox>
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QScrollBar>
 #include <QtTest>
 
 using namespace mampod;
@@ -34,9 +44,11 @@ class UiTest : public QObject {
 private Q_SLOTS:
     void initTestCase();
     void opensFolderAndShowsSongs();
+    void librarySourcesAndCopy();
     void sortsNaturallyAndFilters();
     void renamesIpodFromDeviceMenu();
     void editsTableCellsAndReopens();
+    void keepsSelectionAndRatesWithStars();
     void blocksTableEditsForReadOnlySnapshot();
 
 private:
@@ -56,6 +68,7 @@ void UiTest::initTestCase() {
     qRegisterMetaType<ChangeSet>();
     qRegisterMetaType<ChangeResult>();
     qRegisterMetaType<RebuildPlan>();
+    qRegisterMetaType<LibraryScanResult>();
 }
 
 void UiTest::opensFolderAndShowsSongs() {
@@ -75,7 +88,7 @@ void UiTest::opensFolderAndShowsSongs() {
     auto* playlists = window.findChild<QListWidget*>();
     QVERIFY(playlists);
     QVERIFY(playlists->count() >= 1);
-    QCOMPARE(playlists->item(0)->text(), QStringLiteral("Library"));
+    QCOMPARE(playlists->currentItem()->text(), QStringLiteral("Test iPod"));
 
     auto* watcher = window.findChild<DeviceWatcher*>();
     auto* warning = window.findChild<QLabel*>(QStringLiteral("macIpodWarning"));
@@ -87,6 +100,81 @@ void UiTest::opensFolderAndShowsSongs() {
     QVERIFY(!QApplication::activeModalWidget());
     watcher->macIpodDetected(false);
     QVERIFY(!warning->isVisible());
+}
+
+void UiTest::librarySourcesAndCopy() {
+    if (test::ffmpeg().isEmpty()) QSKIP("ffmpeg is needed to generate the test audio");
+    const QString dir = m_tmp.filePath(QStringLiteral("library-ipod"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 2, &error), qPrintable(error));
+    const QString audio = m_tmp.filePath(QStringLiteral("library-song.mp3"));
+    QVERIFY2(test::makeAudio(audio, {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                    QStringLiteral("sine=frequency=440:duration=1"), QStringLiteral("-c:a"),
+                                    QStringLiteral("libmp3lame"), QStringLiteral("-metadata"),
+                                    QStringLiteral("title=Library song")}, &error),
+             qPrintable(error));
+
+    MainWindow window;
+    window.show();
+    auto* table = window.findChild<QTableView*>();
+    auto* sidebar = window.findChild<PlaylistSidebar*>();
+    QVERIFY(table && sidebar);
+    QTRY_VERIFY(window.windowTitle().startsWith(QStringLiteral("Library")));
+    QCOMPARE(sidebar->currentItem()->text(), QStringLiteral("Library"));
+    QCOMPARE(table->model()->rowCount(), 0);
+
+    auto drop = [sidebar](int row, const QMimeData* mime) {
+        const QPoint pos = sidebar->visualItemRect(sidebar->item(row)).center();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 12, 0)
+        QDragEnterEvent enter(QPointF(pos), Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
+#else
+        QDragEnterEvent enter(pos, Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
+#endif
+        QApplication::sendEvent(sidebar->viewport(), &enter);
+        QDropEvent event(pos, Qt::CopyAction, mime, Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(sidebar->viewport(), &event);
+        return event.isAccepted();
+    };
+
+    QMimeData files;
+    files.setUrls({QUrl::fromLocalFile(audio)});
+    QVERIFY(drop(0, &files));
+    QTRY_COMPARE(table->model()->rowCount(), 1);
+    const QModelIndex title = table->model()->index(0, TrackTableModel::Title);
+    QCOMPARE(title.data().toString(), QStringLiteral("Library song"));
+    QVERIFY(table->model()->setData(title, QStringLiteral("Edited library song"), Qt::EditRole));
+    QTRY_COMPARE(table->model()->index(0, TrackTableModel::Title).data().toString(),
+                 QStringLiteral("Edited library song"));
+
+    window.openPath(dir);
+    QTRY_COMPARE(table->model()->rowCount(), 2);
+    const int ipodRow = sidebar->currentRow();
+    QVERIFY(ipodRow > 0);
+    sidebar->setCurrentRow(0);
+    QCOMPARE(table->model()->rowCount(), 1);
+    const std::unique_ptr<QMimeData> tracks(table->model()->mimeData({table->model()->index(0, 0)}));
+    QVERIFY(drop(ipodRow, tracks.get()));
+    sidebar->setCurrentRow(ipodRow);
+    QTRY_COMPARE(table->model()->rowCount(), 3);
+    sidebar->setCurrentRow(0);
+    QCOMPARE(table->model()->rowCount(), 1);
+
+    table->selectRow(0);
+    QAction* remove = nullptr;
+    for (QAction* action : window.findChildren<QAction*>()) {
+        if (action->text().contains(QStringLiteral("Remove from Library"))) remove = action;
+    }
+    QVERIFY(remove && remove->isEnabled());
+    QTimer::singleShot(0, &window, [] {
+        if (auto* confirm = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            confirm->button(QMessageBox::Yes)->click();
+        }
+    });
+    remove->trigger();
+    QTRY_COMPARE(table->model()->rowCount(), 0);
+    QVERIFY(QFile::exists(audio));
+    sidebar->setCurrentRow(ipodRow);
+    QCOMPARE(table->model()->rowCount(), 3);
 }
 
 void UiTest::sortsNaturallyAndFilters() {
@@ -102,8 +190,11 @@ void UiTest::sortsNaturallyAndFilters() {
     snapshot->tracks[1].title = QStringLiteral("Needle");
 
     TrackTableModel model;
+    snapshot->tracks[1].missing = true;
     model.setSnapshot(snapshot);
     model.showPlaylist(-1);
+    QVERIFY(model.index(1, TrackTableModel::Title).data(Qt::ForegroundRole).isValid());
+    QVERIFY(model.index(1, TrackTableModel::Title).data(Qt::ToolTipRole).toString().contains(QStringLiteral("missing")));
     TrackFilterProxy proxy;
     proxy.setSourceModel(&model);
     proxy.sort(TrackTableModel::Album, Qt::AscendingOrder);
@@ -191,6 +282,51 @@ void UiTest::editsTableCellsAndReopens() {
     QCOMPARE(index(TrackTableModel::Title).data().toString(), QStringLiteral("Edited title"));
     QCOMPARE(index(TrackTableModel::Rating).data(Qt::EditRole).toInt(), 4);
     QVERIFY(!model->flags(index(TrackTableModel::Plays)).testFlag(Qt::ItemIsEditable));
+}
+
+void UiTest::keepsSelectionAndRatesWithStars() {
+    const QString dir = m_tmp.filePath(QStringLiteral("keep-selection"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 60, &error), qPrintable(error));
+
+    MainWindow window;
+    window.resize(900, 400);
+    window.show();
+    window.openPath(dir);
+    auto* table = window.findChild<QTableView*>();
+    QVERIFY(table);
+    auto* model = table->model();
+    QTRY_COMPARE(model->rowCount(), 60);
+
+    // Select a song further down, as when working down the list.
+    const int row = 40;
+    table->setFocus();
+    table->setCurrentIndex(model->index(row, TrackTableModel::Title));
+    table->selectRow(row);
+    table->scrollTo(model->index(row, 0), QAbstractItemView::PositionAtCenter);
+    const int scroll = table->verticalScrollBar()->value();
+    QVERIFY(scroll > 0);
+    const QVariant id = model->index(row, 0).data(TrackTableModel::TrackIdRole);
+
+    // Click the third star: rating 3, and the song stays selected where it was.
+    auto clickStar = [&](int star) {
+        const int r = table->currentIndex().row();
+        const QRect cell = table->visualRect(model->index(r, TrackTableModel::Rating));
+        const int w = table->fontMetrics().horizontalAdvance(QChar(0x2605)) + 2;
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, {},
+                          QPoint(cell.left() + 4 + (star - 1) * w + w / 2, cell.center().y()));
+    };
+    clickStar(3);
+    QTRY_COMPARE(model->index(table->currentIndex().row(), TrackTableModel::Rating).data(Qt::EditRole).toInt(), 3);
+    QCOMPARE(table->currentIndex().data(TrackTableModel::TrackIdRole), id);
+    QCOMPARE(table->selectionModel()->selectedRows().size(), 1);
+    QCOMPARE(table->selectionModel()->selectedRows().first().data(TrackTableModel::TrackIdRole), id);
+    QCOMPARE(table->verticalScrollBar()->value(), scroll);
+
+    // Clicking the same star again clears the rating.
+    clickStar(3);
+    QTRY_COMPARE(model->index(table->currentIndex().row(), TrackTableModel::Rating).data(Qt::EditRole).toInt(), 0);
+    QCOMPARE(table->currentIndex().data(TrackTableModel::TrackIdRole), id);
 }
 
 void UiTest::blocksTableEditsForReadOnlySnapshot() {

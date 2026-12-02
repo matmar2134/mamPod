@@ -302,6 +302,10 @@ void LibrarySession::setSyncSettings(const QString& deviceKey, const QString& na
         Q_EMIT syncLinksFailed(m_db ? m_db->lastError() : tr("The library is not open."));
 }
 
+void LibrarySession::readSyncSettings(const QString& deviceKey) {
+    Q_EMIT syncSettingsRead(deviceKey, m_db ? m_db->syncSettings(deviceKey) : SyncSettings{});
+}
+
 void LibrarySession::planSync(const SnapshotPtr& ipod, const AddOptions& options) {
     if (!m_db || !m_snapshot || !ipod) return;
     const QString key = ipod->device.backupKey;

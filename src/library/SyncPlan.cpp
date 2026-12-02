@@ -197,6 +197,7 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             plan.bytesToRemove += t.sizeBytes;
         } else {
             ++plan.keepUnknown;
+            plan.keptUnknownIds.append(t.id);
         }
     }
     // Replacing a file: the old copy goes, the new one comes.

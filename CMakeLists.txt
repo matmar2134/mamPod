@@ -132,6 +132,8 @@ add_library(mampod_ui STATIC
   src/app/DeviceInfoPanel.h
   src/app/MainWindow.cpp
   src/app/MainWindow.h
+  src/app/SyncDialogs.cpp
+  src/app/SyncDialogs.h
   src/app/NowPlayingBar.cpp
   src/app/NowPlayingBar.h
   src/app/PlaylistSidebar.cpp

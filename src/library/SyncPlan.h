@@ -62,6 +62,8 @@ struct SyncPlan {
     // settings say so, otherwise kept.
     QList<quint64> removeUnknown;
     int keepUnknown = 0;
+    // Song ids for expanding the kept count in the preview.
+    QList<quint64> keptUnknownIds;
     // Wanted songs whose file is missing; skipped.
     QList<quint64> missing;
 

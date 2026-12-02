@@ -27,6 +27,10 @@ class DeviceInfoPanel;
 class DeviceSession;
 class LibrarySession;
 struct RebuildPlan;
+struct SyncSettings;
+struct SyncPlan;
+struct SyncJob;
+struct SyncLink;
 class DeviceWatcher;
 class NowPlayingBar;
 class PlaylistSidebar;
@@ -109,6 +113,11 @@ private:
     void rebuildDatabase();
     void confirmRebuild(const mampod::RebuildPlan& plan);
     void ejectDevice();
+    void requestSyncSettings();
+    void editSyncSettings(const SnapshotPtr& ipod, const SyncSettings& settings);
+    void planSync();
+    void previewSync(const SyncSettings& settings, const SyncPlan& plan, const SyncJob& job,
+                     const QList<SyncLink>& adoptedLinks);
     void showPreferences();
     void showAbout();
     void showTrackMenu(const QPoint& pos);
@@ -148,6 +157,8 @@ private:
     QAction* m_openAction = nullptr;
     QAction* m_reloadAction = nullptr;
     QAction* m_renameDeviceAction = nullptr;
+    QAction* m_syncAction = nullptr;
+    QAction* m_syncSettingsAction = nullptr;
     QAction* m_addFilesAction = nullptr;
     QAction* m_addFolderAction = nullptr;
     QAction* m_addLibraryFolderAction = nullptr;
@@ -178,6 +189,9 @@ private:
     int m_displayedPlaylist = -1;
     SnapshotPtr m_deviceSnapshot;
     SnapshotPtr m_librarySnapshot;
+    SnapshotPtr m_syncPlanningDevice;
+    SnapshotPtr m_syncSettingsDevice;
+    bool m_syncRunning = false;
     QStringList m_libraryFolders;
     bool m_selectDeviceOnOpen = false;
     bool m_libraryBusy = false;

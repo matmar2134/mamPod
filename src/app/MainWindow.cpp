@@ -5,6 +5,7 @@
 #include "app/NowPlayingBar.h"
 #include "app/PlaylistSidebar.h"
 #include "app/Preferences.h"
+#include "app/SyncDialogs.h"
 #include "app/TrackEditDialog.h"
 #include "device/DeviceSession.h"
 #include "device/DeviceWatcher.h"
@@ -60,6 +61,7 @@
 #include <QtConcurrent/QtConcurrentRun>
 
 #include <algorithm>
+#include <utility>
 
 namespace mampod {
 namespace {
@@ -284,6 +286,9 @@ void MainWindow::buildActions() {
     }, QKeySequence::Refresh);
     m_reloadAction->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
     m_renameDeviceAction = make(tr("&Rename iPod…"), &MainWindow::renameDevice);
+    m_syncAction = make(tr("Sync iPod"), &MainWindow::planSync);
+    m_syncAction->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+    m_syncSettingsAction = make(tr("Sync Settings…"), &MainWindow::requestSyncSettings);
 
     m_addFilesAction = make(tr("&Add Songs…"), &MainWindow::chooseFilesToAdd, QKeySequence(tr("Ctrl+Shift+A")));
     m_addFilesAction->setIcon(style()->standardIcon(QStyle::SP_FileDialogNewFolder));
@@ -361,6 +366,9 @@ void MainWindow::buildMenus() {
     QMenu* device = menuBar()->addMenu(tr("&Device"));
     device->addAction(m_reloadAction);
     device->addAction(m_renameDeviceAction);
+    device->addAction(m_syncAction);
+    device->addAction(m_syncSettingsAction);
+    device->addSeparator();
     device->addAction(m_backupAction);
     device->addAction(m_backupsAction);
     device->addAction(m_rebuildAction);
@@ -396,6 +404,7 @@ void MainWindow::buildUi() {
     toolbar->addAction(m_ejectAction);
     toolbar->addSeparator();
     toolbar->addAction(m_addFilesAction);
+    toolbar->addAction(m_syncAction);
 
     auto* spacer = new QWidget(toolbar);
     spacer->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -423,6 +432,7 @@ void MainWindow::buildUi() {
     auto* sidebarLayout = new QVBoxLayout(sidebar);
     sidebarLayout->setContentsMargins(0, 0, 0, 0);
     m_infoPanel = new DeviceInfoPanel(sidebar);
+    m_infoPanel->addSyncSettingsAction(m_syncSettingsAction);
     m_artwork = new QLabel(sidebar);
     m_artwork->setAlignment(Qt::AlignCenter);
     m_artwork->setFixedHeight(kArtworkSize);
@@ -634,8 +644,13 @@ void MainWindow::connectSession() {
     });
     connect(m_session, &DeviceSession::changesApplied, this,
             [this](const ChangeResult& result, const SnapshotPtr& snapshot) {
+                const bool showDevice = !m_syncRunning || m_deviceSnapshot != nullptr;
+                if (m_syncRunning) {
+                    m_syncRunning = false;
+                    finishLibraryJob();
+                }
                 endBusy();
-                if (snapshot) showSnapshot(snapshot);
+                if (snapshot && showDevice) showSnapshot(snapshot);
                 if (!result.ok) {
                     showResultDetails(this, tr("Changes Not Saved"), result.message, result.warnings,
                                       QMessageBox::Critical);
@@ -693,6 +708,20 @@ void MainWindow::connectSession() {
 }
 
 void MainWindow::connectLibrary() {
+    connect(m_session, &DeviceSession::syncSaved, m_library, &LibrarySession::recordSyncLinks, Qt::QueuedConnection);
+    connect(m_library, &LibrarySession::syncPlanned, this, &MainWindow::previewSync);
+    connect(m_library, &LibrarySession::syncSettingsRead, this,
+            [this](const QString& key, const SyncSettings& settings) {
+                auto ipod = std::exchange(m_syncSettingsDevice, {});
+                updateActions();
+                if (ipod && ipod->device.backupKey == key) editSyncSettings(ipod, settings);
+            });
+    connect(m_library, &LibrarySession::syncLinksFailed, this, [this](const QString& error) {
+        auto* message = new QMessageBox(QMessageBox::Critical, tr("Could Not Save Sync Information"), error,
+                                        QMessageBox::Ok, this);
+        message->setAttribute(Qt::WA_DeleteOnClose);
+        message->open();
+    });
     connect(m_library, &LibrarySession::opened, this, [this](const SnapshotPtr& snapshot, const QStringList& folders) {
         m_libraryFolders = folders;
         showSnapshot(snapshot);
@@ -1023,6 +1052,9 @@ void MainWindow::updateActions() {
     const bool open = m_snapshot && (library || !m_busy);
     const bool deviceOpen = m_deviceSnapshot && !m_busy;
     const bool deviceWritable = deviceOpen && m_deviceSnapshot->device.canWrite;
+    const bool syncAvailable = m_librarySnapshot && !m_libraryBusy && m_loadingMountPoint.isEmpty();
+    m_syncAction->setEnabled(deviceWritable && syncAvailable && !m_syncSettingsDevice);
+    m_syncSettingsAction->setEnabled(deviceOpen && syncAvailable && !m_syncSettingsDevice);
     const bool writable = open && m_snapshot->device.canWrite && (!library || !m_libraryBusy);
     m_addFolderAction->setVisible(!library);
     m_addLibraryFolderAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
@@ -1637,6 +1669,72 @@ void MainWindow::ejectDevice() {
     if (m_player->mountPoint() == m_deviceSnapshot->device.mountPoint) m_player->stop();
     beginBusy(tr("Ejecting…"), false);
     QMetaObject::invokeMethod(m_session, [s = m_session] { s->eject(); });
+}
+
+void MainWindow::requestSyncSettings() {
+    if (!m_syncSettingsAction->isEnabled()) return;
+    m_syncSettingsDevice = m_deviceSnapshot;
+    const QString key = m_syncSettingsDevice->device.backupKey;
+    updateActions();
+    QMetaObject::invokeMethod(m_library, [library = m_library, key] { library->readSyncSettings(key); });
+}
+
+void MainWindow::editSyncSettings(const SnapshotPtr& ipod, const SyncSettings& settings) {
+    if (!m_syncSettingsAction->isEnabled() || ipod != m_deviceSnapshot) return;
+    SyncSettingsDialog dialog(ipod->device.name, *m_librarySnapshot, settings, this);
+    if (dialog.exec() != QDialog::Accepted || ipod != m_deviceSnapshot) return;
+    QMetaObject::invokeMethod(m_library, [library = m_library, ipod, settings = dialog.settings()] {
+        library->setSyncSettings(ipod->device.backupKey, ipod->device.name, settings);
+    });
+}
+
+void MainWindow::planSync() {
+    if (!m_syncAction->isEnabled()) return;
+    const auto ipod = m_deviceSnapshot;
+    m_syncPlanningDevice = ipod;
+    const QString message = tr("Preparing to sync…");
+    beginBusy(message, false);
+    startLibraryJob(message, false, true);
+    const AddOptions options = Preferences::load().addOptions;
+    QMetaObject::invokeMethod(m_library, [library = m_library, ipod, options] { library->planSync(ipod, options); });
+}
+
+void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan, const SyncJob& job,
+                             const QList<SyncLink>& adoptedLinks) {
+    const auto ipod = std::exchange(m_syncPlanningDevice, {});
+    if (!ipod) return;
+    finishLibraryJob();
+    endBusy();
+    statusBar()->clearMessage();
+    if (ipod != m_deviceSnapshot || job.deviceKey != ipod->device.backupKey) return;
+    if (plan.isEmpty()) {
+        QMessageBox::information(this, tr("Sync iPod"), tr("The iPod is already in sync."));
+        return;
+    }
+
+    const auto library = m_librarySnapshot;
+    SyncPreviewDialog dialog(*library, *ipod, plan, this);
+    const int answer = dialog.exec();
+    if (answer == SyncPreviewDialog::OpenSettings) {
+        editSyncSettings(ipod, settings);
+        return;
+    }
+    if (answer != QDialog::Accepted || !plan.fits() || ipod != m_deviceSnapshot ||
+        library != m_librarySnapshot || !m_syncAction->isEnabled()) return;
+    if (!job.isEmpty() && !confirmFirstWrite()) return;
+    if (ipod != m_deviceSnapshot || library != m_librarySnapshot || !m_syncAction->isEnabled()) return;
+
+    if (m_player->mountPoint() == ipod->device.mountPoint &&
+        job.removeTracks.contains(m_player->currentTrackId())) m_player->stop();
+    m_syncRunning = true;
+    const QString message = tr("Syncing iPod…");
+    beginBusy(message, true);
+    startLibraryJob(message, false, true);
+    m_saveTimer.start();
+    QMetaObject::invokeMethod(m_library, [library = m_library, session = m_session, job, adoptedLinks] {
+        library->recordSyncLinks(job.deviceKey, adoptedLinks, {});
+        QMetaObject::invokeMethod(session, [session, job] { session->sync(job); });
+    });
 }
 
 void MainWindow::chooseLibraryFolder() {

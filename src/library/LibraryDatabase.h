@@ -11,6 +11,8 @@
 #include <QStringList>
 #include <QVariant>
 
+#include <atomic>
+
 namespace mampod {
 
 // SQLite storage for the library (docs/library-and-sync.md). Not thread-safe:
@@ -53,7 +55,8 @@ public:
     QHash<QString, FileState> fileStates() const;  // by pathKey
 
     // Song rows. Return false (or 0) on a database error, see lastError().
-    quint64 insertTrack(const QString& path, qint64 size, qint64 modifiedMs, const AudioTags& tags);
+    quint64 insertTrack(const QString& path, qint64 size, qint64 modifiedMs, const AudioTags& tags,
+                        qint64 addedMs = 0);
     bool updateFromFile(quint64 id, qint64 size, qint64 modifiedMs, const AudioTags& tags);
     bool updateFileState(quint64 id, qint64 size, qint64 modifiedMs);
     bool setMissing(quint64 id, bool missing);
@@ -66,9 +69,14 @@ public:
     quint64 createPlaylist(const QString& name);
     bool renamePlaylist(quint64 id, const QString& name);
     bool deletePlaylist(quint64 id);
-    bool addToPlaylist(quint64 id, const QList<quint64>& trackIds);
+    bool addToPlaylist(quint64 id, const QList<quint64>& trackIds, const std::atomic<bool>* cancel = nullptr);
     bool removeFromPlaylist(quint64 id, const QList<quint64>& trackIds);
     bool playlistExists(quint64 id) const;
+    // Called in the import transaction. The key identifies the source playlist.
+    bool replaceImportedPlaylist(const QString& key, const QString& name, const QList<quint64>& trackIds,
+                                 bool& created, const std::atomic<bool>* cancel = nullptr);
+    bool mergeImportedStats(quint64 id, int rating, int plays, int skips, qint64 playedMs,
+                            qint64 addedMs, bool& changed);
 
     bool transaction();
     bool commit();

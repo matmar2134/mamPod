@@ -300,6 +300,22 @@ void MainWindow::buildActions() {
         startLibraryJob(tr("Scanning library…"));
         QMetaObject::invokeMethod(m_library, &LibrarySession::rescan);
     });
+    m_importITunesAction = make(tr("Import iTunes Library…"), [this] {
+        if (!m_librarySnapshot || m_libraryBusy) return;
+        const QString path = QFileDialog::getOpenFileName(this, tr("Import iTunes Library"), {},
+                                                          tr("iTunes Library XML (*.xml)"));
+        if (path.isEmpty() || m_libraryBusy) return;
+        startLibraryJob(tr("Importing iTunes library…"));
+        QMetaObject::invokeMethod(m_library, [library = m_library, path] { library->importITunesLibrary(path); });
+    });
+    m_importPlaylistAction = make(tr("Import Playlist…"), [this] {
+        if (!m_librarySnapshot || m_libraryBusy) return;
+        const QStringList paths = QFileDialog::getOpenFileNames(this, tr("Import Playlists"), {},
+                                                                tr("Playlists (*.m3u *.m3u8 *.pls)"));
+        if (paths.isEmpty() || m_libraryBusy) return;
+        startLibraryJob(tr("Importing playlists…"));
+        QMetaObject::invokeMethod(m_library, [library = m_library, paths] { library->importPlaylists(paths); });
+    });
     m_addToIpodAction = make(tr("Add to iPod"), [this] {
         if (m_snapshot == m_librarySnapshot) addLibrarySongsToIpod(ids(selectedTracks()), 0);
     });
@@ -337,6 +353,8 @@ void MainWindow::buildMenus() {
     file->addAction(m_addFolderAction);
     file->addAction(m_addLibraryFolderAction);
     file->addAction(m_rescanLibraryAction);
+    file->addAction(m_importITunesAction);
+    file->addAction(m_importPlaylistAction);
     file->addSeparator();
     file->addAction(m_exportSelectedAction);
     file->addAction(m_exportAllAction);
@@ -777,6 +795,29 @@ void MainWindow::connectLibrary() {
                 }
                 planSyncOnConnect();
             });
+    connect(m_library, &LibrarySession::importFinished, this, [this](const LibraryImportResult& result,
+                                                                    const SnapshotPtr& snapshot) {
+        if (snapshot) showSnapshot(snapshot);
+        finishLibraryJob();
+        QString summary = result.message;
+        summary += tr("\n\nSongs added: %1\nSongs with updated stats: %2\nPlaylists created: %3\nPlaylists updated: %4")
+                       .arg(result.songsAdded).arg(result.statsUpdated)
+                       .arg(result.playlistsCreated).arg(result.playlistsUpdated);
+        summary += tr("\nMissing files: %1\nUnmatched entries: %2\nSkipped items: %3")
+                       .arg(result.missing.size()).arg(result.unmatched.size()).arg(result.skipped.size());
+        if (result.smartPlaylists)
+            summary += tr("\nSmart playlists not imported yet: %1").arg(result.smartPlaylists);
+        QStringList details;
+        if (!result.missing.isEmpty()) details << tr("Missing files") << result.missing;
+        if (!result.unmatched.isEmpty()) details << tr("Unmatched entries") << result.unmatched;
+        if (!result.skipped.isEmpty()) details << tr("Skipped items") << result.skipped;
+        QMessageBox box(result.ok ? QMessageBox::Information : QMessageBox::Warning,
+                        tr("Library Import"), summary, QMessageBox::Ok, this);
+        box.setTextFormat(Qt::PlainText);
+        if (!details.isEmpty()) box.setDetailedText(details.join(u'\n'));
+        box.exec();
+        planSyncOnConnect();
+    });
     connect(m_library, &LibrarySession::changesApplied, this, [this](const ChangeResult& result,
                                                                     const SnapshotPtr& snapshot) {
         if (snapshot) showSnapshot(snapshot);
@@ -1083,6 +1124,8 @@ void MainWindow::updateActions() {
     m_addFolderAction->setVisible(!library);
     m_addLibraryFolderAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
     m_rescanLibraryAction->setEnabled(m_librarySnapshot && !m_libraryBusy && !m_libraryFolders.isEmpty());
+    m_importITunesAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
+    m_importPlaylistAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
     m_addToIpodAction->setEnabled(library && deviceWritable && m_table->selectionModel()->hasSelection());
     m_deleteAction->setText(library ? tr("&Remove from Library…") : tr("&Delete from iPod…"));
     m_exportSelectedAction->setText(library ? tr("Copy Selected Songs to Folder…") : tr("Copy Selected Songs to Computer…"));

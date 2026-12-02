@@ -6,6 +6,7 @@
 
 - Browse, search, play and edit the music on your computer, with playlists and album art.
 - Add library folders and scan them in the background. Songs appear as the scan runs. Rescans read new and changed files, and keep missing songs visible in grey.
+- Import songs, playlists, ratings and play history from an iTunes Library XML export, or import M3U, M3U8 and PLS playlist files.
 - Edits to song tags are saved in the music files. Library ratings stay in mamPod's database. Removing songs from the library leaves their files on disk.
 - Copy library songs to the iPod or to one of its playlists, from the sidebar or the Edit menu. A song that's already on the iPod goes into the playlist without being copied again.
 
@@ -68,7 +69,7 @@
 
 The [library and sync design](library-and-sync.md#building-it-in-stages) describes the remaining library stages.
 
-- **Library:** importing an iTunes library (`iTunes Library.xml`) and M3U/M3U8/PLS playlists, and creating and editing smart playlists.
+- **Library:** creating, editing and importing smart playlists.
 - **Scrobbling:** direct Last.fm and ListenBrainz scrobbling (today there's a `.scrobbler.log` export).
 - **Devices:** writing to the iPod nano 5G/6G/7G and iPod shuffle (read-only for now).
 - **Metadata and artwork:** look up missing metadata and artwork (MusicBrainz, AcoustID fingerprinting, Cover Art Archive, Discogs).

@@ -131,14 +131,16 @@ Library smart playlists use the iPod's own rule model (fields such as artist, ge
 
 ### Importing from iTunes
 
-`iTunes Library.xml` (File → Import iTunes Library…):
+Choose **File → Import iTunes Library…** and select `iTunes Library.xml` or `iTunes Music Library.xml`.
 
-- Songs: the `Location` file URLs are added to the library (their folders become library folders), with iTunes' **ratings, play counts, skip counts, last played and date added**.
-- Playlists: normal playlists, with their order.
-- Smart playlists: the `Smart Criteria` blob is the same rule format as on the iPod; parse it with libgpod's rule parser where possible and import what's supported, listing anything that isn't.
-- Files that no longer exist are reported, not imported.
+- mamPod reads tags from the music files referenced in the export and adds those files individually. Streams, podcasts, videos and missing files are listed in the import summary.
+- For songs already in the library, mamPod matches by path (case-insensitively on Windows). It keeps the higher play and skip counts, the latest last-played date and the earliest date added. It uses the imported track rating when the library song has no rating. iTunes ratings on the 0–100 scale are rounded to the nearest star on mamPod's 0–5 scale.
+- Normal playlists retain their song order. Playlists inside folders appear directly in the library. Built-in playlists, folders and smart playlists appear in the skipped list.
+- Re-importing updates the playlists associated with that export. Playlists you created yourself keep their contents, even if they have the same name.
 
-M3U/M3U8/PLS playlists import the same way, with fuzzy matching (by path, then file name, then tags) for entries whose paths don't match.
+Choose **File → Import Playlist…** to select one or more M3U, M3U8 or PLS files. mamPod resolves relative paths from each playlist's folder. It tries the library path first, then adds an existing file on disk, then looks for a unique filename match and finally a unique artist and title match from the entry's metadata. The summary lists unmatched entries. Importing the same playlist file again replaces the contents of the playlist created for that file.
+
+Imports run in the background. Stopping an import rolls back its changes.
 
 ## Building it in stages
 
@@ -149,7 +151,7 @@ Each stage is useful on its own and ships separately.
 | 1 | Library database, folder scanning, browse/search/play/edit in the library, drag songs to an iPod | 1–2 weeks |
 | 2 | Implemented. Per-iPod settings, preview, resumable song sync, playlist sync, and an optional prompt on connect | 2 weeks |
 | 3 | Implemented. Import plays, skips, ratings and last-played dates, and sync counts and ratings back | 3–5 days |
-| 4 | Import from iTunes (songs, playlists, stats) and M3U/PLS | 1 week |
+| 4 | Implemented. Import songs, playlists and stats from iTunes, and import M3U/M3U8/PLS playlists | 1 week |
 | 5 | Smart playlists in the library and on the iPod, rule editor, iTunes smart playlist import | 1–2 weeks |
 
 Tests for every stage run against fake iPods and generated libraries in temporary folders, like today. Sync is tested with interruptions at every step (fault injection after N songs) to prove it resumes cleanly.

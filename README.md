@@ -26,6 +26,7 @@ The first time you change an iPod, mamPod explains that it backs up the iPod's d
 | To... | Do this |
 | --- | --- |
 | Add music | Drop files or folders onto **Library** or the iPod in the sidebar, or use **File → Add Songs…** (Ctrl+Shift+A) |
+| Import an iTunes library or playlist files | Use **File → Import iTunes Library…** for an XML export or **File → Import Playlist…** for M3U, M3U8 and PLS files |
 | Copy library songs to an iPod | Drag them onto the iPod or one of its playlists, or use **Edit → Add to iPod**. Formats the iPod can't play are converted. |
 | Sync an iPod | **Device → Sync Settings…** to choose what goes on it, then **Sync iPod** to review and confirm |
 | Play a song | Double-click it, or press Enter. Space pauses. |

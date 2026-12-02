@@ -17,7 +17,7 @@
 namespace mampod {
 namespace {
 
-constexpr int kSchemaVersion = 3;
+constexpr int kSchemaVersion = 4;
 constexpr int kBackupsKept = 5;
 
 QAtomicInt g_connectionCounter;
@@ -281,6 +281,10 @@ bool LibraryDatabase::migrate(int fromVersion) {
                  "  PRIMARY KEY (device_id, ipod_playlist_id),"
                  "  UNIQUE (device_id, library_playlist_id))"));
     }
+    if (ok && fromVersion < 4) {
+        ok = exec(QStringLiteral("ALTER TABLE playlists ADD COLUMN import_key TEXT")) &&
+             exec(QStringLiteral("CREATE UNIQUE INDEX playlists_by_import_key ON playlists(import_key)"));
+    }
     if (ok) ok = exec(QStringLiteral("PRAGMA user_version=%1").arg(kSchemaVersion));
     if (!ok) {
         rollback();
@@ -408,7 +412,8 @@ QHash<QString, LibraryDatabase::FileState> LibraryDatabase::fileStates() const {
     return result;
 }
 
-quint64 LibraryDatabase::insertTrack(const QString& path, qint64 size, qint64 modifiedMs, const AudioTags& tags) {
+quint64 LibraryDatabase::insertTrack(const QString& path, qint64 size, qint64 modifiedMs, const AudioTags& tags,
+                                    qint64 addedMs) {
     const QString clean = normalizePath(path);
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral(
@@ -423,7 +428,7 @@ quint64 LibraryDatabase::insertTrack(const QString& path, qint64 size, qint64 mo
           QVariant(tags.trackCount), QVariant(tags.discNumber), QVariant(tags.discCount),
           QVariant(tags.compilation ? 1 : 0), QVariant(tags.lengthMs), QVariant(tags.bitrateKbps),
           QVariant(tags.sampleRate), QVariant(fileTypeFor(clean, tags)), QVariant(tags.artwork.isEmpty() ? 0 : 1),
-          QVariant(QDateTime::currentMSecsSinceEpoch())})
+          QVariant(addedMs > 0 ? addedMs : QDateTime::currentMSecsSinceEpoch())})
         q.addBindValue(v);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
@@ -563,7 +568,7 @@ bool LibraryDatabase::playlistExists(quint64 id) const {
     return q.exec() && q.next();
 }
 
-bool LibraryDatabase::addToPlaylist(quint64 id, const QList<quint64>& trackIds) {
+bool LibraryDatabase::addToPlaylist(quint64 id, const QList<quint64>& trackIds, const std::atomic<bool>* cancel) {
     QSqlQuery next(QSqlDatabase::database(m_connection));
     next.prepare(QStringLiteral("SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_items WHERE playlist_id = ?"));
     next.addBindValue(id);
@@ -575,6 +580,7 @@ bool LibraryDatabase::addToPlaylist(quint64 id, const QList<quint64>& trackIds) 
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral("INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?, ?, ?)"));
     for (quint64 track : trackIds) {
+        if (cancel && *cancel) return false;
         q.addBindValue(id);
         q.addBindValue(position++);
         q.addBindValue(track);
@@ -583,6 +589,58 @@ bool LibraryDatabase::addToPlaylist(quint64 id, const QList<quint64>& trackIds) 
             return false;
         }
     }
+    return true;
+}
+
+bool LibraryDatabase::replaceImportedPlaylist(const QString& key, const QString& name,
+                                              const QList<quint64>& trackIds, bool& created,
+                                              const std::atomic<bool>* cancel) {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("SELECT id FROM playlists WHERE import_key = ?"));
+    q.addBindValue(key);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    const auto existing = q.next() ? q.value(0).toULongLong() : 0;
+    q.finish();
+    created = existing == 0;
+    const auto id = created ? createPlaylist(name) : existing;
+    if (!id || (!created && !renamePlaylist(id, name))) return false;
+
+    q.prepare(created ? QStringLiteral("UPDATE playlists SET import_key = ? WHERE id = ?")
+                      : QStringLiteral("DELETE FROM playlist_items WHERE playlist_id = ?"));
+    if (created) q.addBindValue(key);
+    q.addBindValue(id);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    return addToPlaylist(id, trackIds, cancel);
+}
+
+bool LibraryDatabase::mergeImportedStats(quint64 id, int rating, int plays, int skips, qint64 playedMs,
+                                         qint64 addedMs, bool& changed) {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral(
+        "UPDATE tracks SET rating = CASE WHEN rating = 0 THEN :rating ELSE rating END,"
+        " play_count = MAX(play_count, :plays), skip_count = MAX(skip_count, :skips),"
+        " last_played = MAX(last_played, :played),"
+        " date_added = CASE WHEN :added > 0 AND (date_added = 0 OR date_added > :added)"
+        "                   THEN :added ELSE date_added END"
+        " WHERE id = :id AND ((rating = 0 AND :rating > 0) OR play_count < :plays OR skip_count < :skips"
+        " OR last_played < :played OR (:added > 0 AND (date_added = 0 OR date_added > :added)))"));
+    q.bindValue(QStringLiteral(":rating"), rating);
+    q.bindValue(QStringLiteral(":plays"), plays);
+    q.bindValue(QStringLiteral(":skips"), skips);
+    q.bindValue(QStringLiteral(":played"), playedMs);
+    q.bindValue(QStringLiteral(":added"), addedMs);
+    q.bindValue(QStringLiteral(":id"), id);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    changed = q.numRowsAffected() > 0;
     return true;
 }
 

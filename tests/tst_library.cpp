@@ -6,6 +6,7 @@
 
 #include "device/DeviceSession.h"
 #include "library/LibraryDatabase.h"
+#include "library/LibraryImport.h"
 #include "library/LibrarySession.h"
 #include "library/SyncPlan.h"
 #include "media/TagReader.h"
@@ -19,6 +20,7 @@
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QScopeGuard>
+#include <QUrl>
 #include <QtTest>
 
 using namespace mampod;
@@ -48,6 +50,11 @@ public:
                          });
         QObject::connect(&session, &LibrarySession::artworkReady,
                          [this](quint64, const QImage& i) { artwork = i; });
+        QObject::connect(&session, &LibrarySession::importFinished,
+                         [this](const LibraryImportResult& r, const SnapshotPtr& s) {
+                             imported = r;
+                             snapshot = s;
+                         });
         session.open(path);
     }
 
@@ -90,6 +97,7 @@ public:
     QStringList folders;
     QString error;
     LibraryScanResult scan;
+    LibraryImportResult imported;
     ChangeResult result;
     QImage artwork;
 };
@@ -102,6 +110,15 @@ bool makeSong(const QString& path, const QString& codec, const QString& title, Q
                             QStringLiteral("artist=Library Band"), QStringLiteral("-metadata"),
                             QStringLiteral("album=Shelf")},
                            error);
+}
+
+bool writeFixture(const QString& path, const QByteArray& contents) {
+    QFile file(path);
+    return file.open(QIODevice::WriteOnly) && file.write(contents) == contents.size();
+}
+
+QString fileUrl(const QString& path) {
+    return QString::fromLatin1(QUrl::fromLocalFile(path).toEncoded()).toHtmlEscaped();
 }
 
 }  // namespace
@@ -118,6 +135,10 @@ private Q_SLOTS:
     void syncPlans();
     void syncSettingsAndLinksAreStored();
     void migratesSyncSettingsFromV2();
+    void migratesPlaylistProvenanceFromV3();
+    void importsITunesLibrary();
+    void importsPlaylistFiles();
+    void cancelsImport();
     void syncsToAnIpod();
     void importsAndSyncsDeviceStats();
     void adoptedSongsBringTheirPlaysToTheLibrary();
@@ -619,6 +640,8 @@ void LibraryTest::migratesSyncSettingsFromV2() {
         db.setDatabaseName(path);
         QVERIFY(db.open());
         QSqlQuery q(db);
+        QVERIFY(q.exec(QStringLiteral("DROP INDEX playlists_by_import_key")));
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists DROP COLUMN import_key")));
         QVERIFY(q.exec(QStringLiteral("DROP TABLE device_playlists")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN sync_on_connect")));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=2")));
@@ -643,6 +666,246 @@ void LibraryTest::migratesSyncSettingsFromV2() {
     QSqlQuery q(backup);
     QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
     QCOMPARE(q.value(0).toInt(), 2);
+}
+
+void LibraryTest::migratesPlaylistProvenanceFromV3() {
+    const QString dir = m_tmp.filePath(QStringLiteral("migrate-import"));
+    const QString path = dir + QStringLiteral("/library.sqlite");
+    quint64 original = 0;
+    quint64 song = 0;
+    {
+        LibraryDatabase db;
+        QString error;
+        QVERIFY2(db.open(path, &error), qPrintable(error));
+        original = db.createPlaylist(QStringLiteral("Mix"));
+        song = db.insertTrack(QStringLiteral("C:/Music/song.mp3"), 100, 1, AudioTags{});
+        QVERIFY(original && song);
+        QVERIFY(db.addToPlaylist(original, {song}));
+    }
+    const auto connection = QStringLiteral("v3-import-migration");
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    {
+        auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(path);
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(q.exec(QStringLiteral("DROP INDEX playlists_by_import_key")));
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists DROP COLUMN import_key")));
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=3")));
+    }
+
+    LibraryDatabase migrated;
+    QString error;
+    QVERIFY2(migrated.open(path, &error), qPrintable(error));
+    bool created = false;
+    QVERIFY(migrated.transaction());
+    QVERIFY(migrated.replaceImportedPlaylist(QStringLiteral("test-source"), QStringLiteral("Mix"), {}, created));
+    QVERIFY(created);
+    QVERIFY(migrated.commit());
+    const auto snapshot = migrated.snapshot();
+    QCOMPARE(snapshot.playlists.size(), 3);
+    QCOMPARE(snapshot.playlists[1].id, original);
+    QCOMPARE(snapshot.playlists[1].trackIndexes.size(), 1);
+    QCOMPARE(snapshot.tracks[snapshot.playlists[1].trackIndexes.front()].id, song);
+
+    const QDir backups(dir + QStringLiteral("/library-backups"));
+    const auto files = backups.entryList({QStringLiteral("*.sqlite")}, QDir::Files);
+    QCOMPARE(files.size(), 1);
+    auto db = QSqlDatabase::database(connection, false);
+    db.close();
+    db.setDatabaseName(backups.filePath(files.front()));
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
+    QCOMPARE(q.value(0).toInt(), 3);
+    q.finish();
+    db.close();
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
+    QCOMPARE(q.value(0).toInt(), 4);
+}
+
+void LibraryTest::importsITunesLibrary() {
+    const QString one = music() + QStringLiteral("/Ålbum/01 One.mp3");
+    const QString two = music() + QStringLiteral("/Ålbum/02 Two.flac");
+    const QString missing = music() + QStringLiteral("/Missing.mp3");
+    const QString xmlPath = m_tmp.filePath(QStringLiteral("iTunes Library.xml"));
+    auto fixture = [&](bool second) {
+        QString oneUrl = fileUrl(one);
+        QVERIFY(oneUrl.contains(QStringLiteral("%20")));
+        oneUrl.replace(QStringLiteral("file:///"), QStringLiteral("file://localhost/"));
+        const QString xml = QStringLiteral(R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Library Persistent ID</key><string>ABCD</string>
+<key>Playlists</key><array>
+  <dict><key>Name</key><string>Music</string><key>Distinguished Kind</key><integer>4</integer></dict>
+  <dict><key>Name</key><string>Folder</string><key>Folder</key><true/></dict>
+  <dict><key>Name</key><string>Smart</string><key>Smart Info</key><data>YQ==</data></dict>
+  <dict><key>Name</key><string>Mix</string><key>Playlist Persistent ID</key><string>DEAD</string>
+    <key>Parent Persistent ID</key><string>1234</string>
+    <key>Playlist Items</key><array>
+      <dict><key>Track ID</key><integer>%1</integer></dict>
+      <dict><key>Track ID</key><integer>%2</integer></dict>
+      <dict><key>Track ID</key><integer>3</integer></dict>
+    </array>
+  </dict>
+</array>
+<key>Tracks</key><dict>
+  <key>1</key><dict><key>Track ID</key><integer>1</integer><key>Location</key><string>%3</string>
+    <key>Track Type</key><string>File</string>
+    <key>Rating</key><integer>%4</integer>
+    <key>Play Count</key><integer>%5</integer><key>Skip Count</key><integer>%6</integer>
+    <key>Play Date UTC</key><date>%7</date><key>Date Added</key><date>%8</date>
+  </dict>
+  <key>2</key><dict><key>Location</key><string>%9</string>
+    <key>Album Rating</key><integer>100</integer><key>Rating Computed</key><true/>
+    <key>Rating</key><integer>%10</integer>
+    <key>Play Date UTC</key><date>%11</date><key>Date Added</key><date>%12</date>
+  </dict>
+  <key>3</key><dict><key>Location</key><string>%13</string></dict>
+  <key>4</key><dict><key>Name</key><string>Radio</string><key>Track Type</key><string>URL</string>
+    <key>Location</key><string>https://example.com/live</string></dict>
+  <key>5</key><dict><key>Name</key><string>Podcast</string><key>Podcast</key><true/>
+    <key>Location</key><string>%3</string></dict>
+</dict></dict></plist>)xml")
+            .arg(QString::number(second ? 1 : 2), QString::number(second ? 2 : 1), oneUrl,
+                 QString::number(second ? 100 : 60), QString::number(second ? 7 : 4), QString::number(second ? 2 : 5),
+                 QStringView(second ? u"2024-02-01T12:00:00Z" : u"2024-01-01T12:00:00Z"),
+                 QStringView(second ? u"2022-01-01T12:00:00Z" : u"2023-01-01T12:00:00Z"),
+                 fileUrl(two), QString::number(second ? 40 : 0),
+                 QStringView(second ? u"2024-01-01T12:00:00Z" : u"2024-02-01T12:00:00Z"),
+                 QStringView(second ? u"2023-01-01T12:00:00Z" : u"2022-01-01T12:00:00Z"),
+                 fileUrl(missing));
+        QVERIFY(writeFixture(xmlPath, xml.toUtf8()));
+    };
+    const QString path = m_tmp.filePath(QStringLiteral("itunes/library.sqlite"));
+    quint64 manualId = 0;
+    {
+        LibraryDatabase db;
+        QString error;
+        QVERIFY2(db.open(path, &error), qPrintable(error));
+        manualId = db.createPlaylist(QStringLiteral("Mix"));
+        QVERIFY(manualId);
+    }
+    Library lib(path);
+    fixture(false);
+    lib.session.importITunesLibrary(xmlPath);
+    QVERIFY2(lib.imported.ok, qPrintable(lib.imported.message));
+    QCOMPARE(lib.imported.songsAdded, 2);
+    QCOMPARE(lib.imported.statsUpdated, 0);
+    QCOMPARE(lib.imported.playlistsCreated, 1);
+    QCOMPARE(lib.imported.smartPlaylists, 1);
+    QCOMPARE(lib.imported.skipped.size(), 5);
+    QCOMPARE(lib.imported.missing, QStringList{QDir::toNativeSeparators(missing)});
+    QVERIFY(lib.folders.isEmpty());
+    QCOMPARE(lib.snapshot->playlists.size(), 3);
+    const auto importedId = lib.snapshot->playlists.back().id;
+    QVERIFY(importedId != manualId);
+    QCOMPARE(lib.titles(lib.snapshot->playlists.back()), (QStringList{QStringLiteral("Two"), QStringLiteral("One")}));
+    QCOMPARE(lib.find(QStringLiteral("Two"))->rating, 0);
+
+    fixture(true);
+    lib.session.importITunesLibrary(xmlPath);
+    QVERIFY2(lib.imported.ok, qPrintable(lib.imported.message));
+    QCOMPARE(lib.imported.songsAdded, 0);
+    QCOMPARE(lib.imported.statsUpdated, 2);
+    QCOMPARE(lib.imported.playlistsCreated, 0);
+    QCOMPARE(lib.imported.playlistsUpdated, 1);
+    QCOMPARE(lib.snapshot->playlists.size(), 3);
+    QCOMPARE(lib.playlist(QStringLiteral("Mix"))->id, manualId);
+    QVERIFY(lib.playlist(QStringLiteral("Mix"))->trackIndexes.isEmpty());
+    QCOMPARE(lib.snapshot->playlists.back().id, importedId);
+    QCOMPARE(lib.titles(lib.snapshot->playlists.back()), (QStringList{QStringLiteral("One"), QStringLiteral("Two")}));
+    const auto* first = lib.find(QStringLiteral("One"));
+    const auto* second = lib.find(QStringLiteral("Two"));
+    QVERIFY(first && second);
+    const auto played = QDateTime::fromString(QStringLiteral("2024-02-01T12:00:00Z"), Qt::ISODate);
+    const auto added = QDateTime::fromString(QStringLiteral("2022-01-01T12:00:00Z"), Qt::ISODate);
+    QCOMPARE(first->playCount, 7);
+    QCOMPARE(first->skipCount, 5);
+    QCOMPARE(first->rating, 3);
+    QCOMPARE(first->lastPlayed, played);
+    QCOMPARE(first->added, added);
+    QCOMPARE(second->rating, 2);
+    QCOMPARE(second->lastPlayed, played);
+    QCOMPARE(second->added, added);
+
+    lib.session.importITunesLibrary(xmlPath);
+    QVERIFY2(lib.imported.ok, qPrintable(lib.imported.message));
+    QCOMPARE(lib.imported.songsAdded, 0);
+    QCOMPARE(lib.imported.statsUpdated, 0);
+    QCOMPARE(lib.imported.playlistsCreated, 0);
+    QCOMPARE(lib.snapshot->playlists.back().id, importedId);
+}
+
+void LibraryTest::importsPlaylistFiles() {
+    const QString one = m_tmp.filePath(QStringLiteral("Import Ålbum/01 One.mp3"));
+    const QString two = m_tmp.filePath(QStringLiteral("Import Ålbum/02 Two.flac"));
+    const QString relative = QStringLiteral("Import Ålbum\\03 Three.m4a");
+    QString error;
+    QVERIFY2(makeSong(one, QStringLiteral("libmp3lame"), QStringLiteral("One"), &error), qPrintable(error));
+    QVERIFY2(makeSong(two, QStringLiteral("flac"), QStringLiteral("Two"), &error), qPrintable(error));
+    QVERIFY2(makeSong(m_tmp.filePath(QStringLiteral("Import Ålbum/03 Three.m4a")), QStringLiteral("aac"),
+                      QStringLiteral("Three"), &error), qPrintable(error));
+    const QString m3u = m_tmp.filePath(QStringLiteral("Relative.m3u"));
+    const QString m3u8 = m_tmp.filePath(QStringLiteral("Unicode.m3u8"));
+    const QString pls = m_tmp.filePath(QStringLiteral("Fallback.pls"));
+    // A BOM allows UTF-8 even with the M3U extension.
+    QVERIFY(writeFixture(m3u, QByteArray::fromHex("efbbbf") +
+                              QStringLiteral("#EXTM3U\r\n#EXTINF:1,Ignored\r\n%1\r\n%2\r\n")
+                                  .arg(relative, QDir::toNativeSeparators(one)).toUtf8()));
+    QVERIFY(writeFixture(m3u8, (QDir(m_tmp.path()).relativeFilePath(two) + u'\n').toUtf8()));
+    QVERIFY(writeFixture(pls, "[playlist]\nFile2=gone/not-the-name.flac\nTitle2=Library Band - Two\n"
+                              "File1=gone/01 One.mp3\nTitle1=Library Band - Two\nFile3=missing.mp3\n"
+                              "NumberOfEntries=3\nVersion=2\n"));
+    Library lib(m_tmp.filePath(QStringLiteral("playlist-import/library.sqlite")));
+    lib.session.importPlaylists({m3u, m3u8, pls});
+    QVERIFY2(lib.imported.ok, qPrintable(lib.imported.message));
+    QCOMPARE(lib.imported.songsAdded, 3);
+    QCOMPARE(lib.imported.playlistsCreated, 3);
+    QVERIFY2(lib.imported.unmatched.size() == 1, qPrintable(lib.imported.unmatched.join(u'\n')));
+    QVERIFY(lib.imported.unmatched.front().endsWith(QStringLiteral("missing.mp3")));
+    QCOMPARE(lib.titles(*lib.playlist(QStringLiteral("Relative"))),
+             (QStringList{QStringLiteral("Three"), QStringLiteral("One")}));
+    QCOMPARE(lib.titles(*lib.playlist(QStringLiteral("Unicode"))), QStringList{QStringLiteral("Two")});
+    QCOMPARE(lib.titles(*lib.playlist(QStringLiteral("Fallback"))),
+             (QStringList{QStringLiteral("One"), QStringLiteral("Two")}));
+
+    const auto original = lib.playlist(QStringLiteral("Relative"))->id;
+    QVERIFY(writeFixture(m3u, "#EXTM3U\n#EXTINF:1,Library Band - Three\nmissing-file.m4a\n"));
+    lib.session.importPlaylists({m3u});
+    QVERIFY2(lib.imported.ok, qPrintable(lib.imported.message));
+    QCOMPARE(lib.imported.songsAdded, 0);
+    QCOMPARE(lib.imported.playlistsCreated, 0);
+    QCOMPARE(lib.imported.playlistsUpdated, 1);
+    QCOMPARE(lib.playlist(QStringLiteral("Relative"))->id, original);
+    QCOMPARE(lib.titles(*lib.playlist(QStringLiteral("Relative"))), QStringList{QStringLiteral("Three")});
+    QCOMPARE(lib.snapshot->playlists.size(), 4);
+#ifdef Q_OS_WIN
+    QCOMPARE(LibraryDatabase::pathKey(localFileUrl(QStringLiteral("file://NAS/share/My%20Music.mp3"))),
+             QStringLiteral("//nas/share/my music.mp3"));
+#endif
+}
+
+void LibraryTest::cancelsImport() {
+    const QString playlist = m_tmp.filePath(QStringLiteral("Cancel.m3u8"));
+    QVERIFY(writeFixture(playlist, (fileUrl(music() + QStringLiteral("/Ålbum/01 One.mp3")) + u'\n').toUtf8()));
+    Library lib(m_tmp.filePath(QStringLiteral("cancel-import/library.sqlite")));
+    const auto cancel = connect(&lib.session, &LibrarySession::progress, &lib.session,
+                                [&](const QString&, int done, int) {
+                                    if (done > 0) lib.session.requestCancel();
+                                });
+    lib.session.importPlaylists({playlist});
+    disconnect(cancel);
+    QVERIFY(lib.imported.ok);
+    QCOMPARE(lib.imported.songsAdded, 0);
+    QVERIFY(lib.snapshot->tracks.isEmpty());
+    QVERIFY(!lib.playlist(QStringLiteral("Cancel")));
+    lib.session.importPlaylists({playlist});
+    QVERIFY2(lib.imported.ok, qPrintable(lib.imported.message));
+    QCOMPARE(lib.imported.songsAdded, 1);
 }
 
 namespace {

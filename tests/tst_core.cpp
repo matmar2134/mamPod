@@ -9,6 +9,7 @@
 #include "device/IpodDatabase.h"
 #include "device/SysInfoReader.h"
 #include "library/Exporter.h"
+#include "media/ConversionCache.h"
 #include "media/TagReader.h"
 #include "media/Transcoder.h"
 
@@ -174,6 +175,7 @@ private Q_SLOTS:
     void rebuildRepairsDatabase();
     void rebuildFromScratch();
     void rebuildRefusesWithoutMusicFiles();
+    void conversionsAreCached();
 
 private:
     QString freshDir(const QString& name);
@@ -322,6 +324,16 @@ void CoreTest::addsAndConvertsSongs() {
                                  meta(QStringLiteral("HiRes Song"), 4),
                              &error),
              qPrintable(error));
+    QVERIFY2(test::makeAudio(media + QStringLiteral("/05 Opus.opus"),
+                             sine(587, 3) + QStringList{QStringLiteral("-c:a"), QStringLiteral("libopus")} +
+                                 meta(QStringLiteral("Opus Song"), 5),
+                             &error),
+             qPrintable(error));
+    QVERIFY2(test::makeAudio(media + QStringLiteral("/06 WMA.wma"),
+                             sine(698, 3) + QStringList{QStringLiteral("-c:a"), QStringLiteral("wmav2")} +
+                                 meta(QStringLiteral("WMA Song"), 6),
+                             &error),
+             qPrintable(error));
 
     AudioTags tags;
     QVERIFY(TagReader::read(media + QStringLiteral("/02 FLAC.flac"), &tags));
@@ -334,19 +346,23 @@ void CoreTest::addsAndConvertsSongs() {
     const ChangeResult r = s.apply(set);
     QVERIFY2(r.ok, qPrintable(r.message + u'\n' + r.warnings.join(u'\n')));
     QVERIFY2(r.warnings.isEmpty(), qPrintable(r.warnings.join(u'\n')));
-    QCOMPARE(s.snapshot->tracks.size(), 7);
+    QCOMPARE(s.snapshot->tracks.size(), 9);
 
     const Track* mp3 = s.find(QStringLiteral("MP3 Song"));
     const Track* flac = s.find(QStringLiteral("FLAC Song"));
     const Track* ogg = s.find(QStringLiteral("Ogg Song"));
     const Track* hires = s.find(QStringLiteral("HiRes Song"));
-    QVERIFY(mp3 && flac && ogg && hires);
+    const Track* opus = s.find(QStringLiteral("Opus Song"));
+    const Track* wma = s.find(QStringLiteral("WMA Song"));
+    QVERIFY(mp3 && flac && ogg && hires && opus && wma);
     QCOMPARE(mp3->fileType, QStringLiteral("MPEG audio file"));
     QCOMPARE(flac->fileType, QStringLiteral("Apple Lossless audio file"));
     QCOMPARE(ogg->fileType, QStringLiteral("AAC audio file"));
+    QCOMPARE(opus->fileType, QStringLiteral("AAC audio file"));
+    QCOMPARE(wma->fileType, QStringLiteral("AAC audio file"));
     QCOMPARE(hires->sampleRate, 44100);
     QCOMPARE(mp3->artist, QStringLiteral("Tëst Ärtist"));
-    for (const Track* t : {mp3, flac, ogg, hires}) {
+    for (const Track* t : {mp3, flac, ogg, hires, opus, wma}) {
         QVERIFY2(QFileInfo::exists(t->filePath(dir)), qPrintable(t->title));
         QVERIFY(t->lengthMs > 2500);
     }
@@ -359,12 +375,13 @@ void CoreTest::skipsDuplicates() {
     const QString dir = m_tmp.filePath(QStringLiteral("add"));  // from addsAndConvertsSongs
     if (!IpodDatabase::looksLikeIpod(dir)) QSKIP("depends on addsAndConvertsSongs");
     Session s(dir);
+    const auto trackCount = s.snapshot->tracks.size();
     ChangeSet set;
     set.addFiles << m_tmp.filePath(QStringLiteral("Músic Fïles/Ålbum/01 MP3 ü.mp3"));
     const ChangeResult r = s.apply(set);
     QVERIFY(r.ok);
     QCOMPARE(r.message, QStringLiteral("No changes were needed"));
-    QCOMPARE(s.snapshot->tracks.size(), 7);
+    QCOMPARE(s.snapshot->tracks.size(), trackCount);
 }
 
 void CoreTest::editsPersist() {
@@ -898,6 +915,83 @@ void CoreTest::rebuildRefusesWithoutMusicFiles() {
     // The songs' files are missing, but so is every other file: more likely
     // an unreadable folder than a reason to empty the database.
     QVERIFY(!plan.blocker.isEmpty());
+}
+
+void CoreTest::conversionsAreCached() {
+    if (!requireFfmpeg()) QSKIP("ffmpeg not available");
+    // A separate data folder, so the cache starts empty.
+    const QByteArray dataDir = m_tmp.filePath(QStringLiteral("cache-data")).toUtf8();
+    const QByteArray previous = qgetenv("MAMPOD_DATA_DIR");
+    qputenv("MAMPOD_DATA_DIR", dataDir);
+    auto restore = qScopeGuard([&] { qputenv("MAMPOD_DATA_DIR", previous); });
+
+    const QString source = m_tmp.filePath(QStringLiteral("cache-src/Song.flac"));
+    QString error;
+    QVERIFY2(test::makeAudio(source,
+                             {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                              QStringLiteral("sine=frequency=440:duration=2"), QStringLiteral("-c:a"),
+                              QStringLiteral("flac"), QStringLiteral("-metadata"), QStringLiteral("title=Cached")},
+                             &error),
+             qPrintable(error));
+    QTemporaryDir work;
+    AddOptions options;
+    options.conversionCacheBytes = 1024LL * 1024 * 1024;
+
+    bool temporary = true;
+    bool fromCache = true;
+    const QString first = ConversionCache::convert(source, options, work.path(), &temporary, &fromCache, &error);
+    QVERIFY2(!first.isEmpty(), qPrintable(error));
+    QVERIFY(!temporary);
+    QVERIFY(!fromCache);
+    QVERIFY(first.startsWith(ConversionCache::directory()));
+
+    // The same file again: reused.
+    const QString second = ConversionCache::convert(source, options, work.path(), &temporary, &fromCache, &error);
+    QCOMPARE(second, first);
+    QVERIFY(fromCache);
+
+    // Other settings, or a changed source file: converted anew.
+    AddOptions aac = options;
+    aac.losslessTarget = LosslessTarget::Aac;
+    const QString third = ConversionCache::convert(source, aac, work.path(), &temporary, &fromCache, &error);
+    QVERIFY(!fromCache);
+    QVERIFY(third != first);
+    {
+        QFile f(source);
+        QVERIFY(f.open(QIODevice::ReadWrite));
+        QVERIFY(f.setFileTime(QDateTime::currentDateTime().addSecs(60), QFileDevice::FileModificationTime));
+    }
+    ConversionCache::convert(source, options, work.path(), &temporary, &fromCache, &error);
+    QVERIFY(!fromCache);
+    const qint64 used = ConversionCache::sizeBytes();
+    QVERIFY(used > 0);
+
+    // Trimming removes the least recently used files first.
+    ConversionCache::trim(used - 1);
+    QVERIFY(ConversionCache::sizeBytes() < used);
+
+    // Turned off: the converted file is temporary and goes to the work folder.
+    AddOptions off = options;
+    off.conversionCacheBytes = 0;
+    const QString uncached = ConversionCache::convert(source, off, work.path(), &temporary, &fromCache, &error);
+    QVERIFY(temporary);
+    QVERIFY(uncached.startsWith(work.path()));
+
+    // Adding to an iPod keeps the cached file (it is not deleted after copying).
+    ConversionCache::clear();
+    QCOMPARE(ConversionCache::sizeBytes(), 0);
+    const QString dir = freshDir(QStringLiteral("cache-ipod"));
+    QVERIFY2(test::createVideoIpod(dir, 0, &error), qPrintable(error));
+    Session s(dir);
+    ChangeSet add;
+    add.addFiles << source;
+    add.addOptions = options;
+    add.addOptions.skipDuplicates = false;
+    QVERIFY2(s.apply(add).ok, qPrintable(s.result.message));
+    QVERIFY(ConversionCache::sizeBytes() > 0);
+    QVERIFY2(s.apply(add).ok, qPrintable(s.result.message));  // added again, from the cache
+    QCOMPARE(s.snapshot->tracks.size(), 2);
+    QCOMPARE(QDir(ConversionCache::directory()).entryList(QDir::Files).size(), 1);
 }
 
 #include "tst_core.moc"

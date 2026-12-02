@@ -8,7 +8,9 @@ set -euo pipefail
 
 BUILD_DIR=${BUILD_DIR:-build}
 DIST_DIR=${DIST_DIR:-dist/mamPod}
+FFMPEG_DIR=build/ffmpeg
 
+./scripts/build-ffmpeg.sh
 cmake -S . -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build "$BUILD_DIR"
 
@@ -16,13 +18,16 @@ rm -rf "$DIST_DIR"
 mkdir -p "$DIST_DIR"
 cp "$BUILD_DIR/mamPod.exe" "$BUILD_DIR/third_party/libgpod/libgpod.dll" "$DIST_DIR/"
 
-# ffmpeg converts formats the iPod cannot play. It sits next to mamPod.exe
-# and shares the FFmpeg libraries that Qt Multimedia's playback plugin uses.
-cp "$(command -v ffmpeg)" "$DIST_DIR/"
+# ffmpeg.exe and Qt's playback plugin share the slim FFmpeg libraries.
+cp "$FFMPEG_DIR/bin/"*.{dll,exe} "$DIST_DIR/"
 
 # Qt plugins (platform, styles, image formats, multimedia) and Qt DLLs.
 windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw \
-  --no-compiler-runtime "$DIST_DIR/mamPod.exe"
+  --no-compiler-runtime --no-ffmpeg --exclude-plugins windowsmediaplugin "$DIST_DIR/mamPod.exe"
+if [[ ! -f "$DIST_DIR/multimedia/ffmpegmediaplugin.dll" ]]; then
+  echo "Qt's FFmpeg multimedia plugin was not deployed." >&2
+  exit 1
+fi
 
 # gdk-pixbuf loads image formats through loader modules; libgpod needs the
 # JPEG and PNG loaders to read album art embedded in songs.
@@ -37,14 +42,22 @@ done
 awk 'BEGIN { RS=""; ORS="\n\n" } /libpixbufloader-(png|jpeg|bmp|gif)\.dll/' \
   "$(dirname "$PIXBUF_LOADERS_DIR")/loaders.cache" > "$PIXBUF_DIST/loaders.cache"
 
-# Every remaining DLL the executables or plugins load from MSYS2
-# (GLib, libplist, TagLib, FFmpeg, SQLite, the GCC runtime, ...).
+# Walk direct PE imports, resolving against the package first. ldd would
+# follow Qt's plugin imports into the full FFmpeg on the MSYS2 PATH.
 copy_deps() {
-  ldd "$1" | awk '/ucrt64/ { print $3 }' | while read -r dll; do
-    local name
-    name=$(basename "$dll")
-    if [ ! -f "$DIST_DIR/$name" ]; then
-      cp "$dll" "$DIST_DIR/"
+  local imports name
+  imports=$(objdump -p "$1" | awk '/DLL Name:/ { print $3 }')
+  for name in $imports; do
+    [[ -f "$DIST_DIR/$name" ]] && continue
+    case ${name,,} in
+      avcodec-*.dll|avdevice-*.dll|avfilter-*.dll|avformat-*.dll|avutil-*.dll|swresample-*.dll|swscale-*.dll)
+        echo "$(basename "$1") requires $name, which is missing from the slim FFmpeg build." >&2
+        echo "Check that the pinned FFmpeg version matches the Qt plugin's ABI." >&2
+        return 1
+        ;;
+    esac
+    if [[ -f "/ucrt64/bin/$name" ]]; then
+      cp "/ucrt64/bin/$name" "$DIST_DIR/"
       copy_deps "$DIST_DIR/$name"
     fi
   done
@@ -57,14 +70,7 @@ done < <(find "$DIST_DIR" \( -name '*.exe' -o -name '*.dll' \) -print0)
 # configuration is recorded as its license requires.
 cp LICENSE THIRD_PARTY_NOTICES.md "$DIST_DIR/"
 cp -r licenses "$DIST_DIR/"
-{
-  echo "FFmpeg binary bundled with mamPod (from MSYS2)."
-  echo "Source code: https://ffmpeg.org/releases/ and https://github.com/msys2/MINGW-packages/tree/master/mingw-w64-ffmpeg"
-  echo
-  ffmpeg -hide_banner -version
-  echo
-  ffmpeg -hide_banner -buildconf
-} > "$DIST_DIR/licenses/ffmpeg/BUILD-CONFIGURATION.txt" 2>&1
+cp "$FFMPEG_DIR/licenses/"* "$DIST_DIR/licenses/ffmpeg/"
 
 # Every bundled MSYS2 package: version, license and source, plus the
 # license files the package installed.
@@ -76,6 +82,7 @@ done < <(find /ucrt64/bin /ucrt64/share/qt6/plugins /ucrt64/lib/gdk-pixbuf-2.0 -
 SOURCES=()
 while IFS= read -r -d '' binary; do
   name=$(basename "$binary")
+  [[ -f "$FFMPEG_DIR/bin/$name" ]] && continue
   [ -n "${ORIGIN[$name]:-}" ] && SOURCES+=("${ORIGIN[$name]}")
 done < <(find "$DIST_DIR" \( -name '*.exe' -o -name '*.dll' \) -print0)
 mapfile -t PACKAGES < <(pacman -Qqo "${SOURCES[@]}" 2>/dev/null | sort -u)
@@ -83,6 +90,9 @@ mapfile -t PACKAGES < <(pacman -Qqo "${SOURCES[@]}" 2>/dev/null | sort -u)
 mkdir -p "$DIST_DIR/licenses/bundled"
 {
   echo "# Bundled runtime packages"
+  echo
+  echo "FFmpeg is built from the upstream release listed in [its build configuration](ffmpeg/BUILD-CONFIGURATION.txt),"
+  echo "which includes the exact version, corresponding source and configure flags (GPL-3.0-or-later)."
   echo
   echo "These MSYS2 packages provide the DLLs and programs shipped with this build of mamPod."
   echo "Each package's own license files are in \`licenses/bundled/<package>/\`."

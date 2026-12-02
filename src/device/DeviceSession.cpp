@@ -4,6 +4,7 @@
 #include "device/Ejector.h"
 #include "device/IpodDatabase.h"
 #include "library/Plural.h"
+#include "media/ConversionCache.h"
 #include "media/TagReader.h"
 #include "media/Transcoder.h"
 
@@ -501,13 +502,15 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
 
         // Convert anything the iPod cannot play, including hi-res files.
         QString fileToCopy = source;
+        bool temporaryCopy = false;  // fileToCopy must be deleted afterwards
         if (!Transcoder::isNativeFormat(source) || tags.sampleRate > 48000) {
             if (!workDir.isValid()) {
                 result->warnings << tr("%1: no temporary folder for conversion").arg(name);
                 continue;
             }
             Q_EMIT progress(tr("Converting %1").arg(name), i, static_cast<int>(files.size()));
-            fileToCopy = Transcoder::convert(source, workDir.path(), options, &error);
+            bool fromCache = false;
+            fileToCopy = ConversionCache::convert(source, options, workDir.path(), &temporaryCopy, &fromCache, &error);
             if (fileToCopy.isEmpty()) {
                 result->warnings << tr("%1: %2").arg(name, error);
                 continue;
@@ -525,7 +528,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
         storage.refresh();
         if (storage.bytesAvailable() < size + kFreeSpaceMargin) {
             result->warnings << tr("%1: not enough free space on the iPod").arg(name);
-            if (fileToCopy != source) QFile::remove(fileToCopy);
+            if (temporaryCopy) QFile::remove(fileToCopy);
             break;
         }
 
@@ -536,7 +539,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
         if (!itdb_cp_track_to_ipod(t, fileToCopy.toUtf8().constData(), &gerror)) {
             result->warnings << tr("%1: copy failed (%2)").arg(name, errorText(gerror, "unknown error"));
             itdb_track_remove(t);
-            if (fileToCopy != source) QFile::remove(fileToCopy);
+            if (temporaryCopy) QFile::remove(fileToCopy);
             continue;
         }
         itdb_playlist_add_track(mpl, t, -1);
@@ -544,7 +547,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
             itdb_track_set_thumbnails_from_data(t, reinterpret_cast<const guchar*>(tags.artwork.constData()),
                                                 static_cast<gsize>(tags.artwork.size()));
         }
-        if (fileToCopy != source) QFile::remove(fileToCopy);
+        if (temporaryCopy) QFile::remove(fileToCopy);
 
         m_tracks.insert(t->dbid, t);
         existing.insert(key);

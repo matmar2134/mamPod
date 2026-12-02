@@ -47,7 +47,7 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
   - If the database can still be read, it adds songs that are on the iPod but missing from the list, and removes entries whose file is gone. Playlists, play counts and ratings are kept.
   - If it can't be read, mamPod builds a new one. Song details and artwork come from the files' own tags; playlists, play counts and ratings can't be recovered.
 - **"mamPod is already running."** Only one copy runs at a time, so two copies can't change the same iPod at once. Look for it in the taskbar.
-- **Where are my backups and settings?** Backups are in `%LOCALAPPDATA%\mamPod\backups`, one folder per iPod. Settings are in the registry under `HKEY_CURRENT_USER\Software\mamPod`. Uninstalling mamPod keeps them; delete those two locations to remove them too.
+- **Where are my backups and settings?** Backups are in `%LOCALAPPDATA%\mamPod\backups`, one folder per iPod. Converted copies of songs are kept in `%LOCALAPPDATA%\mamPod\conversions` (**Edit → Preferences… → Clear** empties it). Settings are in the registry under `HKEY_CURRENT_USER\Software\mamPod`. Uninstalling mamPod keeps all of these; delete `%LOCALAPPDATA%\mamPod` and that registry key to remove them too.
 - **I'd rather not install anything.** Download the `.zip` from the same release instead, unzip it anywhere and run `mamPod\mamPod.exe`. Keep the files together: `mamPod.exe` needs the DLLs next to it. To remove it, delete the folder.
 
 ## What is mamPod?
@@ -88,12 +88,14 @@ mamPod aims to be fast, modern, and built for iPods first.
 ### Managing music on the iPod
 - **Add songs** by menu or by dragging files and folders onto the window. Tags and embedded cover art are read automatically, and songs already on the iPod are skipped.
 - **Automatic conversion** of formats the iPod cannot play (FLAC, Ogg Vorbis, Opus, WMA, APE, WavPack, ...) to Apple Lossless or AAC, and of hi-res files (above 48 kHz) to iPod-compatible files
+- A smaller Windows package with FFmpeg built for mamPod's conversion and playback formats
 - **Edit song info** for one song or many at once: title, artist, album artist, album, genre, composer, comment, year, track/disc numbers, rating, compilation flag and artwork. With several songs selected, only the fields you change are applied.
 - **Edit song info in the table** with F2, including text, year, track and disc numbers, and rating
 - **Delete songs** from the iPod, including their files and playlist entries
 - **Playlists**: create (empty or from a selection), rename, delete, add songs (by menu or drag and drop) and remove songs
 - **Automatic database backup before every change.** Backups are incremental (unchanged files are hard-linked), and any backup can be restored from **Device → Backups**.
 - Stopping a long add operation partway keeps everything added so far
+- **Converted files are kept** (up to 5 GB by default, set in **Edit → Preferences…**), so a song added again, to another iPod or after deleting it, doesn't have to be converted again
 
 ### Getting music and data off the iPod
 - Copy selected songs, or the whole iPod, to a folder on the computer, organized as `Artist/Album/01 Title.ext`
@@ -126,10 +128,8 @@ mamPod aims to be fast, modern, and built for iPods first.
 - Look up missing metadata and artwork (MusicBrainz, AcoustID fingerprinting, Cover Art Archive, Discogs)
 
 ### Formats and conversion
-- Cache converted files, so files aren't re-encoded every time they are added
 - Convert ReplayGain to Sound Check, and keep gapless playback data
 - Convert video to formats compatible with iPods that can play video
-- A smaller FFmpeg built only with the codecs mamPod needs
 
 ### Media types
 - Audiobooks, podcasts, and video, with bookmarks and chapters for audiobooks
@@ -159,8 +159,10 @@ Starting with the iPod classic 6th gen and the iPod nano 3rd gen, Apple signs th
 mamPod is written in **C++20** with **Qt 6 (Widgets)** and built with CMake. The core dependencies are:
 
 - **[libgpod](https://github.com/strawberrymusicplayer/strawberry-libgpod)** (Strawberry's maintained fork) for reading and writing the iPod's database (iTunesDB), artwork database (ArtworkDB), and the device checksums (hash58/hash72)
-- **[FFmpeg](https://ffmpeg.org/)**, bundled with mamPod, for audio conversion and (through Qt Multimedia) playback, built as GPL v3 (`--enable-gpl --enable-version3`). It is never built with `--enable-nonfree`.
+- **[FFmpeg](https://ffmpeg.org/)** for audio conversion to Apple Lossless and AAC, and playback through Qt Multimedia. The Windows package builds a pinned FFmpeg release under GPL v3 with the decoders and formats mamPod uses. `ffmpeg.exe` and Qt's playback plugin share the same DLLs.
 - **[TagLib](https://taglib.org/)** for reading song tags and embedded artwork
+
+Windows playback uses Qt's FFmpeg backend for ALAC and AIFF support. On Windows 10, Qt's optional Media Foundation backend played MP3 and AAC but rejected the ALAC and AIFF test files.
 
 The UI never touches libgpod directly. A `DeviceSession` object on its own thread owns the open database. The UI receives immutable snapshots of it and sends batches of changes (`ChangeSet`), which are applied in a single backed-up database write.
 
@@ -182,8 +184,9 @@ mamPod isn't the only effort in this space, and it benefits from the work of oth
 1. Install [MSYS2](https://www.msys2.org/) (to `C:\msys64`), open the **MSYS2 UCRT64** shell, and install the toolchain and libraries:
 
    ```sh
-   pacman -S --needed git \
+   pacman -S --needed curl git make \
      mingw-w64-ucrt-x86_64-{toolchain,cmake,ninja,pkgconf} \
+     mingw-w64-ucrt-x86_64-nasm \
      mingw-w64-ucrt-x86_64-{qt6-base,qt6-tools,qt6-multimedia} \
      mingw-w64-ucrt-x86_64-{glib2,gdk-pixbuf2,libplist,libxml2,sqlite3,zlib} \
      mingw-w64-ucrt-x86_64-{taglib,ffmpeg}
@@ -197,7 +200,7 @@ mamPod isn't the only effort in this space, and it benefits from the work of oth
    ./scripts/deploy-windows.sh
    ```
 
-   This builds, then creates a self-contained `dist/mamPod` folder (including `ffmpeg.exe`, all license texts and a list of every bundled package). Run `dist/mamPod/mamPod.exe`. Set `DIST_DIR` to package somewhere else.
+   This creates a self-contained `dist/mamPod` folder with the app, slim FFmpeg, licenses and a runtime package list. `scripts/build-ffmpeg.sh` checks the upstream tarball against its pinned SHA-256 and caches the Windows binaries in `build/ffmpeg`. The pinned FFmpeg version must provide the DLL ABI that MSYS2's Qt playback plugin was built against. Run `dist/mamPod/mamPod.exe`. Set `DIST_DIR` to package somewhere else.
 
 3. Run the tests:
 
@@ -205,7 +208,7 @@ mamPod isn't the only effort in this space, and it benefits from the work of oth
    ctest --test-dir build --output-on-failure
    ```
 
-   The tests build fake iPods (including an iPod classic 6G with a signed database and album art) in a temporary folder, generate audio with ffmpeg, and check adding, converting, editing, deleting, playlists, artwork, play counts, backups and exports, plus a UI smoke test. They never touch a real iPod.
+   Tests create temporary fake iPods and use the full MSYS2 `ffmpeg` on `PATH` to generate audio. To exercise the packaged converter, run `MAMPOD_FFMPEG="$(cygpath -m "$PWD/dist/mamPod/ffmpeg.exe")" ctest --test-dir build --output-on-failure`. The add-to-iPod test covers FLAC to ALAC with artwork, Vorbis, Opus and WMA to AAC, and 96 kHz to 44.1 kHz resampling.
 
 The changes mamPod needs in libgpod are numbered patch files in [`patches/libgpod/`](patches/libgpod), and CMake applies them in order at configure time:
 
@@ -257,6 +260,7 @@ Environment variables for testing:
 | Variable | Effect |
 | --- | --- |
 | `MAMPOD_DATA_DIR` | Keeps backups in this folder instead of `%LOCALAPPDATA%\mamPod` |
+| `MAMPOD_FFMPEG` | Path to the conversion executable to use in tests |
 | `MAMPOD_NO_DEVICE_WATCH` | Stops the app from detecting connected iPods |
 | `MAMPOD_SYSINFO_XML` | Path to a SysInfoExtended file to use as if it were read from the device |
 
@@ -270,7 +274,7 @@ GitHub Actions builds and tests everything on Windows:
 
 | Workflow | When | What |
 | --- | --- | --- |
-| [CI](.github/workflows/ci.yml) | Every pull request | Builds mamPod and runs the tests. `main` is protected: a pull request can only be merged once **Build and test (Windows)** passes. |
+| [CI](.github/workflows/ci.yml) | Every pull request | Packages the app, runs the automated tests with the bundled converter, and checks startup and playback with a Windows-only `PATH`. The **Build and test (Windows)** job is required to merge. |
 | [Release](.github/workflows/release.yml) | Every merge to `main` | Runs the tests again, builds the installer (`.msi`, with [WiX](https://wixtoolset.org) via `scripts/build-msi.ps1`) and the zip, and deploys them to **staging** (the `staging` pre-release, replaced each time). It then waits for **approval** before deploying to **production** (release `v<version>`). |
 
 To publish a release:
@@ -289,7 +293,7 @@ Issues and pull requests are welcome. Every pull request is built and tested aut
 
 mamPod is free software, licensed under the **GNU General Public License v3.0 or later**. See [LICENSE](LICENSE).
 
-mamPod bundles third-party components under their own licenses, all compatible with the GPL v3: Qt 6 (used under GPL v3), FFmpeg (GPL v3 build), x264 (GPL v2+), TagLib, libgpod, GLib, gdk-pixbuf and libplist (LGPL v2.1+), libxml2 (MIT), zlib, and SQLite (public domain). Their license texts are in [`licenses/`](licenses), and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) explains how source code for each one is provided with every release.
+mamPod bundles third-party components under their own licenses, including Qt 6 (used under GPL v3), FFmpeg (GPL v3 build), TagLib, libgpod, GLib, gdk-pixbuf, libplist, libxml2, zlib and SQLite. Their license texts are in [`licenses/`](licenses). [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) explains how to get their corresponding source code.
 
 Copyright (C) 2026 Matt Marana
 

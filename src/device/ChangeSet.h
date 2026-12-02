@@ -52,6 +52,9 @@ struct AddOptions {
     LosslessTarget losslessTarget = LosslessTarget::Alac;
     int aacBitrateKbps = 256;
     bool skipDuplicates = true;   // same artist + title + album already on the iPod
+    // Converted files are kept up to this size so they aren't converted again
+    // (0 = don't keep them). See ConversionCache.
+    qint64 conversionCacheBytes = 0;
 };
 
 // One batch of modifications, applied in a single database write:

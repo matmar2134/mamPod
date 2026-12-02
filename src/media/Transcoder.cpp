@@ -57,7 +57,10 @@ QStringList Transcoder::inputFilters() {
 }
 
 QString Transcoder::ffmpegPath() {
-    // Bundled next to mamPod (shares the codec libraries Qt Multimedia uses).
+    const QString configuredPath = qEnvironmentVariable("MAMPOD_FFMPEG");
+    if (!configuredPath.isEmpty()) return configuredPath;
+
+    // The Windows package shares the slim codec libraries with Qt Multimedia.
     const QDir appDir(QCoreApplication::applicationDirPath());
     for (const QString& name : {QStringLiteral("ffmpeg.exe"), QStringLiteral("ffmpeg")}) {
         const QString candidate = appDir.filePath(name);

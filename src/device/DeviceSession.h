@@ -15,6 +15,29 @@ struct _Itdb_Track;
 
 namespace mampod {
 
+// What rebuilding an iPod's database would do; from DeviceSession::scanForRebuild.
+struct RebuildPlan {
+    QString mountPoint;
+    // The database can't be read (or is missing): a new one is built from the
+    // music files, and playlists, play counts and ratings can't be recovered.
+    bool fromScratch = false;
+    QString readError;            // why the database couldn't be read
+    int tracksInDatabase = 0;
+    int filesOnIpod = 0;          // music and video files found on the iPod
+    QStringList filesToAdd;       // files on the iPod that the database doesn't list
+    // Files the database doesn't list that are copies of songs it does list
+    // (or of another file being added): left over by an interrupted sync.
+    QStringList copies;
+    qint64 copiesBytes = 0;
+    bool deleteCopies = false;    // set by the caller: delete `copies` to free space
+    int missingFiles = 0;         // database entries whose file is gone
+    QString blocker;              // non-empty: rebuilding is not possible
+
+    bool hasWork() const {
+        return fromScratch || !filesToAdd.isEmpty() || !copies.isEmpty() || missingFiles > 0;
+    }
+};
+
 // Owns one open iPod database. Lives on its own worker thread: libgpod is not
 // thread-safe, so every call into it happens here, one at a time. The UI talks
 // to it only through queued signals and slots.
@@ -36,6 +59,14 @@ public Q_SLOTS:
     void restoreBackup(const QString& backupPath, const QString& description);
     // Closes the database and ejects the drive.
     void eject();
+    // Compares the database with the music files on the iPod (read-only) and
+    // emits rebuildScanned. If the database at `mountPoint` is not open (it
+    // could not be read), plans a rebuild from scratch.
+    void scanForRebuild(const QString& mountPoint);
+    // Carries out a plan from scanForRebuild: backs up the database, removes
+    // entries whose files are gone, adds the files the database doesn't list
+    // (in place, nothing is copied), writes it and emits changesApplied.
+    void rebuildDatabase(const mampod::RebuildPlan& plan);
 
 Q_SIGNALS:
     void restoreFinished(bool ok, const QString& message);
@@ -46,6 +77,7 @@ Q_SIGNALS:
     void progress(const QString& message, int done, int total);
     void changesApplied(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void backupFinished(bool ok, const QString& message);
+    void rebuildScanned(const mampod::RebuildPlan& plan);
 
 private:
     void publish();
@@ -57,6 +89,8 @@ private:
     int editTracks(const QList<TrackEdit>& edits, ChangeResult* result);
     QList<quint64> addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result);
     void changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result);
+    int removeTracksWithoutFiles();
+    int addFilesInPlace(const QStringList& files, ChangeResult* result);
 
     _Itdb_iTunesDB* m_db = nullptr;
     QString m_mountPoint;
@@ -67,3 +101,5 @@ private:
 };
 
 }  // namespace mampod
+
+Q_DECLARE_METATYPE(mampod::RebuildPlan)

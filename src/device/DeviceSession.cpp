@@ -8,9 +8,11 @@
 #include "media/Transcoder.h"
 
 #include <QDateTime>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QDir>
 #include <QFileInfo>
+#include <QLocale>
 #include <QSet>
 #include <QStorageInfo>
 #include <QTemporaryDir>
@@ -47,15 +49,128 @@ QString errorText(GError* error, const char* fallback) {
     return text;
 }
 
+QString suffixOf(const QString& path) {
+    return QFileInfo(path).suffix().toLower();
+}
+
+bool isVideoFile(const QString& path) {
+    static const QStringList video{QStringLiteral("m4v"), QStringLiteral("mp4"), QStringLiteral("mov")};
+    return video.contains(suffixOf(path));
+}
+
+// Files the iPod can play, as they are stored in its Music folders.
+bool isIpodMediaFile(const QString& path) {
+    static const QStringList audio{QStringLiteral("mp3"), QStringLiteral("m4a"), QStringLiteral("m4b"),
+                                   QStringLiteral("m4p"), QStringLiteral("aac"), QStringLiteral("wav"),
+                                   QStringLiteral("aif"), QStringLiteral("aiff")};
+    return audio.contains(suffixOf(path)) || isVideoFile(path);
+}
+
 QString fileTypeFor(const QString& path, const AudioTags& tags) {
-    const QString suffix = QFileInfo(path).suffix().toLower();
+    const QString suffix = suffixOf(path);
     if (suffix == u"mp3") return QStringLiteral("MPEG audio file");
     if (suffix == u"wav") return QStringLiteral("WAV audio file");
     if (suffix == u"aif" || suffix == u"aiff") return QStringLiteral("AIFF audio file");
+    if (suffix == u"m4p") return QStringLiteral("Protected AAC audio file");
+    if (isVideoFile(path)) return QStringLiteral("MPEG-4 video file");
     // M4A holds either AAC or Apple Lossless; lossless has a high bitrate.
     if (tags.bitrateKbps > 400) return QStringLiteral("Apple Lossless audio file");
     return QStringLiteral("AAC audio file");
 }
+
+// A new track for `file` (as it will be stored on the iPod), from its tags.
+Itdb_Track* newTrack(const AudioTags& tags, const QString& file, qint64 size) {
+    Itdb_Track* t = itdb_track_new();
+    setString(&t->title, tags.title);
+    setString(&t->artist, tags.artist);
+    setString(&t->albumartist, tags.albumArtist);
+    setString(&t->album, tags.album);
+    setString(&t->genre, tags.genre);
+    setString(&t->composer, tags.composer);
+    setString(&t->comment, tags.comment);
+    setString(&t->filetype, fileTypeFor(file, tags));
+    t->year = tags.year;
+    t->track_nr = tags.trackNumber;
+    t->tracks = tags.trackCount;
+    t->cd_nr = tags.discNumber;
+    t->cds = tags.discCount;
+    t->compilation = tags.compilation ? 1 : 0;
+    t->tracklen = static_cast<gint32>(tags.lengthMs);
+    t->bitrate = tags.bitrateKbps;
+    t->samplerate = static_cast<guint16>(tags.sampleRate);
+    t->size = static_cast<guint32>(size);
+    t->mediatype = isVideoFile(file)              ? ITDB_MEDIATYPE_MOVIE
+                   : suffixOf(file) == u"m4b"     ? ITDB_MEDIATYPE_AUDIOBOOK
+                                                  : ITDB_MEDIATYPE_AUDIO;
+    if (t->mediatype == ITDB_MEDIATYPE_MOVIE) t->movie_flag = 1;
+    t->time_added = t->time_modified = std::time(nullptr);
+    return t;
+}
+
+// Compares file names the way the iPod's FAT32 file system does.
+QString fileKey(const QString& path) {
+    return QDir::cleanPath(QFileInfo(path).absoluteFilePath()).toCaseFolded();
+}
+
+// The music and video files in the iPod's Music folders.
+QStringList mediaFilesOnIpod(const QString& mountPoint) {
+    QString musicDir;
+    if (gchar* dir = itdb_get_music_dir(QDir::toNativeSeparators(mountPoint).toUtf8().constData())) {
+        musicDir = fromUtf8(dir);
+        g_free(dir);
+    } else {
+        musicDir = QDir(mountPoint).filePath(QStringLiteral("iPod_Control/Music"));
+    }
+    QStringList files;
+    QDirIterator it(musicDir, QDir::Files | QDir::Hidden, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QFileInfo info = it.nextFileInfo();
+        // Skip macOS "._" metadata files and empty files.
+        if (info.fileName().startsWith(QLatin1String("._")) || info.size() == 0) continue;
+        if (isIpodMediaFile(info.filePath())) files << info.filePath();
+    }
+    files.sort();
+    return files;
+}
+
+// libgpod's form of a path on the iPod: ":iPod_Control:Music:F00:ABCD.mp3".
+QString ipodPathFor(const QString& mountPoint, const QString& file) {
+    return u':' + QDir(mountPoint).relativeFilePath(file).replace(u'/', u':');
+}
+
+// Recognizes another copy of a song: same artist and title, or same artist,
+// album and track number, with nearly the same length. Titles often differ
+// slightly between copies ("Song" vs "Song feat. X"), track numbers don't.
+class SongIndex {
+public:
+    void add(const QString& artist, const QString& album, const QString& title, int trackNumber, qint64 lengthMs) {
+        m_byTitle[titleKey(artist, title)].append(lengthMs);
+        if (const QString key = trackKey(artist, album, trackNumber); !key.isEmpty()) m_byTrack[key].append(lengthMs);
+    }
+
+    bool contains(const QString& artist, const QString& album, const QString& title, int trackNumber,
+                  qint64 lengthMs) const {
+        return near(m_byTitle.value(titleKey(artist, title)), lengthMs, 3000) ||
+               near(m_byTrack.value(trackKey(artist, album, trackNumber)), lengthMs, 2000);
+    }
+
+private:
+    static QString titleKey(const QString& artist, const QString& title) {
+        return artist.trimmed().toCaseFolded() + u'\x1f' + title.trimmed().toCaseFolded();
+    }
+    static QString trackKey(const QString& artist, const QString& album, int trackNumber) {
+        if (album.trimmed().isEmpty() || trackNumber <= 0) return {};
+        return artist.trimmed().toCaseFolded() + u'\x1f' + album.trimmed().toCaseFolded() + u'\x1f' +
+               QString::number(trackNumber);
+    }
+    static bool near(const QList<qint64>& lengths, qint64 length, qint64 tolerance) {
+        return std::any_of(lengths.begin(), lengths.end(),
+                           [&](qint64 l) { return std::abs(l - length) <= tolerance; });
+    }
+
+    QHash<QString, QList<qint64>> m_byTitle;
+    QHash<QString, QList<qint64>> m_byTrack;
+};
 
 }  // namespace
 
@@ -414,27 +529,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
             break;
         }
 
-        Itdb_Track* t = itdb_track_new();
-        setString(&t->title, tags.title);
-        setString(&t->artist, tags.artist);
-        setString(&t->albumartist, tags.albumArtist);
-        setString(&t->album, tags.album);
-        setString(&t->genre, tags.genre);
-        setString(&t->composer, tags.composer);
-        setString(&t->comment, tags.comment);
-        setString(&t->filetype, fileTypeFor(fileToCopy, tags));
-        t->year = tags.year;
-        t->track_nr = tags.trackNumber;
-        t->tracks = tags.trackCount;
-        t->cd_nr = tags.discNumber;
-        t->cds = tags.discCount;
-        t->compilation = tags.compilation ? 1 : 0;
-        t->tracklen = static_cast<gint32>(tags.lengthMs);
-        t->bitrate = tags.bitrateKbps;
-        t->samplerate = static_cast<guint16>(tags.sampleRate);
-        t->size = static_cast<guint32>(size);
-        t->mediatype = ITDB_MEDIATYPE_AUDIO;
-        t->time_added = t->time_modified = std::time(nullptr);
+        Itdb_Track* t = newTrack(tags, fileToCopy, size);
 
         itdb_track_add(m_db, t, -1);
         GError* gerror = nullptr;
@@ -501,6 +596,256 @@ void DeviceSession::changePlaylists(const QList<PlaylistChange>& changes, Change
                 break;
         }
     }
+}
+
+// --- Rebuilding the database ----------------------------------------------------
+
+void DeviceSession::scanForRebuild(const QString& mountPoint) {
+    RebuildPlan plan;
+    plan.mountPoint = mountPoint;
+    const bool haveDb = m_db && m_snapshot && QDir(m_mountPoint) == QDir(mountPoint);
+    Q_EMIT progress(tr("Looking at the music files on the iPod…"), 0, 0);
+
+    if (haveDb) {
+        if (!m_snapshot->device.canWrite) plan.blocker = m_snapshot->device.writeBlocker;
+    } else {
+        QHash<QString, QString> extended;
+        QString error;
+        if (Itdb_iTunesDB* db = IpodDatabase::open(mountPoint, &extended, &error)) {
+            IpodDatabase::close(db);
+            plan.blocker = tr("The iPod's database can be read now. Reload the iPod (Device → Reload) and try again.");
+            Q_EMIT rebuildScanned(plan);
+            return;
+        }
+        plan.fromScratch = true;
+        plan.readError = error;
+        // Check that a new database could be written (model, checksum).
+        QString createError;
+        Itdb_iTunesDB* fresh = IpodDatabase::createEmpty(mountPoint, tr("iPod"), &extended, &createError);
+        if (!fresh) {
+            plan.blocker = tr("The iPod's device information could not be read: %1").arg(createError);
+        } else {
+            const DeviceInfo info = IpodDatabase::buildSnapshot(fresh, mountPoint, extended).device;
+            IpodDatabase::close(fresh);
+            if (!info.canWrite) plan.blocker = info.writeBlocker;
+        }
+    }
+    if (!plan.blocker.isEmpty()) {
+        Q_EMIT rebuildScanned(plan);
+        return;
+    }
+
+    QSet<QString> known;
+    if (haveDb) {
+        for (GList* it = m_db->tracks; it; it = it->next) {
+            ++plan.tracksInDatabase;
+            if (gchar* file = itdb_filename_on_ipod(static_cast<Itdb_Track*>(it->data))) {
+                known.insert(fileKey(fromUtf8(file)));
+                g_free(file);
+            } else {
+                ++plan.missingFiles;
+            }
+        }
+    }
+    const QStringList files = mediaFilesOnIpod(mountPoint);
+    plan.filesOnIpod = static_cast<int>(files.size());
+    QStringList unlisted;
+    for (const QString& file : files) {
+        if (!known.contains(fileKey(file))) unlisted << file;
+    }
+
+    // Sort out copies of songs that are already in the database (or of
+    // another unlisted file), so they aren't added twice.
+    SongIndex songs;
+    if (haveDb) {
+        for (const Track& t : m_snapshot->tracks) {
+            songs.add(t.artist, t.album, t.title, t.trackNumber, t.lengthMs);
+        }
+    }
+    const QDir root(mountPoint);
+    for (int i = 0; i < unlisted.size(); ++i) {
+        const QString& file = unlisted[i];
+        Q_EMIT progress(tr("Reading %1").arg(QDir::toNativeSeparators(root.relativeFilePath(file))), i,
+                        static_cast<int>(unlisted.size()));
+        AudioTags tags;
+        if (TagReader::read(file, &tags) &&
+            songs.contains(tags.artist, tags.album, tags.title, tags.trackNumber, tags.lengthMs)) {
+            plan.copies << file;
+            plan.copiesBytes += QFileInfo(file).size();
+            continue;
+        }
+        plan.filesToAdd << file;
+        songs.add(tags.artist, tags.album, tags.title, tags.trackNumber, tags.lengthMs);
+    }
+    // No files at all usually means the folder could not be read, not that
+    // every song is gone: never empty the database because of that.
+    if (files.isEmpty() && (plan.fromScratch || plan.tracksInDatabase > 0)) {
+        plan.blocker = tr("No music files were found on the iPod, so there is nothing to rebuild the database from.");
+    }
+    Q_EMIT rebuildScanned(plan);
+}
+
+void DeviceSession::rebuildDatabase(const RebuildPlan& plan) {
+    ChangeResult result;
+    m_cancel = false;
+    const bool haveDb = m_db && m_snapshot && QDir(m_mountPoint) == QDir(plan.mountPoint);
+    if (!plan.fromScratch && !haveDb) {
+        result.message = tr("The iPod is no longer open. Nothing was changed.");
+        Q_EMIT changesApplied(result, m_snapshot);
+        return;
+    }
+    // Gives up, leaving the iPod as it was.
+    auto fail = [&](const QString& message) {
+        result.ok = false;
+        result.message = message;
+        if (plan.fromScratch) close();
+        Q_EMIT changesApplied(result, plan.fromScratch ? SnapshotPtr() : m_snapshot);
+    };
+
+    if (plan.fromScratch) {
+        close();
+        QString error;
+        m_db = IpodDatabase::createEmpty(plan.mountPoint, tr("iPod"), &m_extended, &error);
+        if (!m_db) return fail(tr("The iPod's device information could not be read: %1").arg(error));
+        m_mountPoint = plan.mountPoint;
+        publish();
+        // Keep the iPod's name: mamPod's backups of this iPod record it.
+        if (const QString serial = m_snapshot->device.serial; !serial.isEmpty()) {
+            for (const BackupInfo& backup : BackupManager::list(serial)) {
+                if (backup.deviceName.isEmpty()) continue;
+                setString(&itdb_playlist_mpl(m_db)->name, backup.deviceName);
+                publish();
+                break;
+            }
+        }
+    }
+    if (!m_snapshot->device.canWrite) return fail(m_snapshot->device.writeBlocker);
+
+    Q_EMIT progress(tr("Backing up the iPod database…"), 0, 0);
+    if (!backupBeforeWrite(tr("Before rebuilding the database"), &result)) return fail(result.message);
+
+    const int removed = plan.fromScratch ? 0 : removeTracksWithoutFiles();
+    const int added = addFilesInPlace(plan.filesToAdd, &result);
+
+    // Leftover copies: only files the database still doesn't list.
+    int deletedCopies = 0;
+    qint64 freed = 0;
+    if (plan.deleteCopies && !m_cancel) {
+        QSet<QString> listed;
+        for (GList* it = m_db->tracks; it; it = it->next) {
+            if (gchar* file = itdb_filename_on_ipod(static_cast<Itdb_Track*>(it->data))) {
+                listed.insert(fileKey(fromUtf8(file)));
+                g_free(file);
+            }
+        }
+        for (const QString& copy : plan.copies) {
+            if (listed.contains(fileKey(copy))) continue;
+            const qint64 size = QFileInfo(copy).size();
+            if (QFile::remove(copy)) {
+                ++deletedCopies;
+                freed += size;
+            } else {
+                result.warnings << tr("Could not delete the leftover copy %1").arg(QDir::toNativeSeparators(copy));
+            }
+        }
+    }
+
+    Q_EMIT progress(tr("Writing the iPod database…"), 0, 0);
+    GError* error = nullptr;
+    if (!itdb_write(m_db, &error)) {
+        const QString message = tr("Writing the database failed: %1\nA backup from just before the rebuild is in %2.")
+                                    .arg(errorText(error, "unknown error"), QDir::toNativeSeparators(result.backupPath));
+        if (plan.fromScratch) return fail(message);
+        result.message = message;
+        open(plan.mountPoint);  // reload what is actually on the device
+        Q_EMIT changesApplied(result, m_snapshot);
+        return;
+    }
+
+    QStringList summary;
+    if (plan.fromScratch) {
+        summary << tr("Rebuilt the database with %1").arg(plural(added, "song", "songs"));
+    } else {
+        if (added) summary << tr("%1 recovered").arg(plural(added, "song", "songs"));
+        if (removed) summary << tr("%1 without a file removed").arg(plural(removed, "song", "songs"));
+    }
+    if (deletedCopies) {
+        summary << tr("%1 deleted (%2 freed)")
+                       .arg(plural(deletedCopies, "leftover copy", "leftover copies"), QLocale().formattedDataSize(freed));
+    }
+    if (m_cancel) summary << tr("stopped before finishing");
+    result.ok = true;
+    result.message = summary.isEmpty() ? tr("No changes were needed") : summary.join(QStringLiteral(", "));
+
+    publish();
+    BackupManager::refreshBaseline(m_mountPoint, m_snapshot->device.backupKey);
+    Q_EMIT changesApplied(result, m_snapshot);
+}
+
+int DeviceSession::removeTracksWithoutFiles() {
+    QList<Itdb_Track*> gone;
+    for (GList* it = m_db->tracks; it; it = it->next) {
+        auto* t = static_cast<Itdb_Track*>(it->data);
+        gchar* file = itdb_filename_on_ipod(t);
+        if (!file) gone << t;
+        g_free(file);
+    }
+    for (Itdb_Track* t : std::as_const(gone)) {
+        for (GList* it = m_db->playlists; it; it = it->next) {
+            auto* pl = static_cast<Itdb_Playlist*>(it->data);
+            while (itdb_playlist_contains_track(pl, t)) itdb_playlist_remove_track(pl, t);
+        }
+        m_tracks.remove(t->dbid);
+        itdb_track_remove(t);
+    }
+    return static_cast<int>(gone.size());
+}
+
+int DeviceSession::addFilesInPlace(const QStringList& files, ChangeResult* result) {
+    // Files the database already lists (in case the plan is out of date).
+    QSet<QString> known;
+    for (GList* it = m_db->tracks; it; it = it->next) {
+        if (gchar* file = itdb_filename_on_ipod(static_cast<Itdb_Track*>(it->data))) {
+            known.insert(fileKey(fromUtf8(file)));
+            g_free(file);
+        }
+    }
+    Itdb_Playlist* mpl = itdb_playlist_mpl(m_db);
+    const QDir root(m_mountPoint);
+    int added = 0;
+    for (int i = 0; i < files.size(); ++i) {
+        if (m_cancel) break;
+        const QString& file = files[i];
+        const QFileInfo info(file);
+        if (!info.exists() || known.contains(fileKey(file))) continue;
+        const QString shown = QDir::toNativeSeparators(root.relativeFilePath(file));
+        Q_EMIT progress(tr("Recovering %1").arg(shown), i, static_cast<int>(files.size()));
+
+        AudioTags tags;
+        if (!TagReader::read(file, &tags)) tags = AudioTags();
+        // TagReader also falls back to the file name when there is no title.
+        if (tags.title.trimmed().isEmpty() || tags.title == info.completeBaseName()) {
+            tags.title = info.completeBaseName();
+            result->warnings << tr("%1: the file has no song title, so the song is named after the file").arg(shown);
+        }
+
+        Itdb_Track* t = newTrack(tags, file, info.size());
+        setString(&t->ipod_path, ipodPathFor(m_mountPoint, file));
+        t->transferred = TRUE;
+        if (const QDateTime modified = info.lastModified(); modified.isValid()) {
+            t->time_added = static_cast<time_t>(modified.toSecsSinceEpoch());
+        }
+        itdb_track_add(m_db, t, -1);
+        itdb_playlist_add_track(mpl, t, -1);
+        if (!tags.artwork.isEmpty()) {
+            itdb_track_set_thumbnails_from_data(t, reinterpret_cast<const guchar*>(tags.artwork.constData()),
+                                                static_cast<gsize>(tags.artwork.size()));
+        }
+        m_tracks.insert(t->dbid, t);
+        known.insert(fileKey(file));
+        ++added;
+    }
+    return added;
 }
 
 }  // namespace mampod

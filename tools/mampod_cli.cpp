@@ -79,6 +79,33 @@ int main(int argc, char** argv) {
     });
 
     session.open(mountPoint);
+
+    // rebuild-check: what Device → Rebuild Database would do (read-only).
+    // rebuild: does it. Both work when the database can't be read.
+    if (command == u"rebuild-check" || command == u"rebuild") {
+        if (!snapshot) out << "database unreadable: " << failure << '\n';
+        RebuildPlan plan;
+        QObject::connect(&session, &DeviceSession::rebuildScanned, [&](const RebuildPlan& p) { plan = p; });
+        session.scanForRebuild(mountPoint);
+        out << "from scratch: " << (plan.fromScratch ? "yes" : "no") << "\ntracks in database: " << plan.tracksInDatabase
+            << "\nmusic files on iPod: " << plan.filesOnIpod << "\nfiles to add: " << plan.filesToAdd.size()
+            << "\nentries without a file: " << plan.missingFiles << '\n';
+        for (const QString& f : std::as_const(plan.filesToAdd)) out << "  + " << f << '\n';
+        out << "leftover copies: " << plan.copies.size() << " (" << plan.copiesBytes / (1024 * 1024) << " MB)\n";
+        for (const QString& f : std::as_const(plan.copies)) out << "  = " << f << '\n';
+        if (!plan.blocker.isEmpty()) {
+            out << "blocked: " << plan.blocker << '\n';
+            return 1;
+        }
+        if (command == u"rebuild-check" || !plan.hasWork()) return 0;
+        plan.deleteCopies = rest.contains(QStringLiteral("--delete-copies"));
+        session.rebuildDatabase(plan);
+        out << (result.ok ? "OK: " : "FAILED: ") << result.message << '\n';
+        for (const QString& w : result.warnings) out << "  warning: " << w << '\n';
+        if (!result.backupPath.isEmpty()) out << "  backup: " << result.backupPath << '\n';
+        return result.ok ? 0 : 1;
+    }
+
     if (!snapshot) {
         out << "open failed: " << failure << '\n';
         return 1;

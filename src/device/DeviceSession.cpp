@@ -667,8 +667,8 @@ bool DeviceSession::writeDatabase(ChangeResult* result) {
 void DeviceSession::sync(const SyncJob& job) {
     ChangeResult result;
     m_cancel = false;
-    if (!m_db || !m_snapshot) {
-        result.message = tr("No iPod is open.");
+    if (!m_db || !m_snapshot || job.deviceKey != m_snapshot->device.backupKey) {
+        result.message = tr("The iPod to sync is no longer open.");
         Q_EMIT changesApplied(result, m_snapshot);
         return;
     }
@@ -678,7 +678,7 @@ void DeviceSession::sync(const SyncJob& job) {
         return;
     }
     Q_EMIT progress(tr("Backing up the iPod database…"), 0, 0);
-    if (!backupBeforeWrite(tr("Before sync"), &result)) {
+    if (!job.isEmpty() && !backupBeforeWrite(tr("Before sync"), &result)) {
         Q_EMIT changesApplied(result, m_snapshot);
         return;
     }
@@ -695,6 +695,7 @@ void DeviceSession::sync(const SyncJob& job) {
 
     // 3. Additions, in batches.
     int added = 0;
+    auto tracksByLibrary = job.ipodTracksByLibrary;
     bool outOfSpace = false;
     const int total = static_cast<int>(job.additions.size());
     const int batchSize = std::max(1, job.batchSize);
@@ -710,6 +711,7 @@ void DeviceSession::sync(const SyncJob& job) {
             if (run.idsByFile[i] == 0) continue;
             const SyncAddition& a = batch[i];
             linked.append({run.idsByFile[i], a.libraryTrackId, a.sourceSize, a.sourceModifiedMs});
+            tracksByLibrary.insert(a.libraryTrackId, run.idsByFile[i]);
         }
         added += static_cast<int>(linked.size());
         outOfSpace = run.outOfSpace;
@@ -723,33 +725,77 @@ void DeviceSession::sync(const SyncJob& job) {
     }
     if (unsaved && !writeDatabase(&result)) return failed();
 
+    // Resolve playlist members after additions have been saved. A stopped
+    // sync leaves this phase for the next run.
+    int playlistsChanged = 0;
+    if (!m_cancel && !outOfSpace) {
+        auto playlistLinks = job.retainedPlaylists;
+        using Kind = SyncPlaylistChange::Kind;
+        for (const auto& change : job.playlists) {
+            auto link = change.link;
+            Itdb_Playlist* current = link.ipodPlaylistId ? itdb_playlist_by_id(m_db, link.ipodPlaylistId) : nullptr;
+            if (change.kind != Kind::Create &&
+                (!current || current->is_spl || itdb_playlist_is_mpl(current) || itdb_playlist_is_podcasts(current)))
+                continue;
+
+            if (change.kind == Kind::Remove) {
+                changePlaylists({{PlaylistChange::Kind::Delete, link.ipodPlaylistId, {}, {}}}, &result);
+            } else {
+                QList<quint64> trackIds;
+                for (quint64 libraryId : change.libraryTrackIds) {
+                    if (const quint64 ipodId = tracksByLibrary.value(libraryId)) trackIds.append(ipodId);
+                }
+                if (change.kind == Kind::Create) {
+                    const auto created = changePlaylists({{PlaylistChange::Kind::Create, 0, change.name, trackIds}},
+                                                         &result);
+                    link.ipodPlaylistId = created.front();
+                } else {
+                    // Replacing the list also handles duplicates and order.
+                    g_list_free(current->members);
+                    current->members = nullptr;
+                    current->num = 0;
+                    current->sortorder = ITDB_PSO_MANUAL;
+                    changePlaylists({{PlaylistChange::Kind::Rename, link.ipodPlaylistId, change.name, {}},
+                                     {PlaylistChange::Kind::AddTracks, link.ipodPlaylistId, {}, trackIds}}, &result);
+                }
+                playlistLinks.append(link);
+            }
+            ++playlistsChanged;
+        }
+        if (playlistsChanged && !writeDatabase(&result)) return failed();
+        Q_EMIT syncFinished(job.deviceKey, playlistLinks);
+    }
+
     QStringList summary;
     if (added) summary << tr("%1 added").arg(plural(added, "song", "songs"));
     if (edited) summary << tr("%1 updated").arg(plural(edited, "song", "songs"));
     if (removed) summary << tr("%1 removed").arg(plural(removed, "song", "songs"));
+    if (playlistsChanged) summary << tr("playlists updated");
     if (outOfSpace) summary << tr("stopped: the iPod is full");
     else if (m_cancel) summary << tr("stopped before finishing");
     result.ok = true;
     result.message = summary.isEmpty() ? tr("The iPod is already in sync") : tr("Synced: %1").arg(summary.join(QStringLiteral(", ")));
-    if (removed || edited || added) {
+    if (removed || edited || added || playlistsChanged) {
         publish();
         BackupManager::refreshBaseline(m_mountPoint, m_snapshot->device.backupKey);
     }
     Q_EMIT changesApplied(result, m_snapshot);
 }
 
-void DeviceSession::changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result) {
+QList<quint64> DeviceSession::changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result) {
     auto find = [this](quint64 id) -> Itdb_Playlist* {
         Itdb_Playlist* pl = itdb_playlist_by_id(m_db, id);
         // Never touch the master playlist or the podcasts list through this path.
         return pl && !itdb_playlist_is_mpl(pl) && !itdb_playlist_is_podcasts(pl) ? pl : nullptr;
     };
 
+    QList<quint64> created;
     for (const PlaylistChange& change : changes) {
         switch (change.kind) {
             case PlaylistChange::Kind::Create: {
                 Itdb_Playlist* pl = itdb_playlist_new(change.name.toUtf8().constData(), FALSE);
                 itdb_playlist_add(m_db, pl, -1);
+                created.append(pl->id);
                 for (quint64 id : change.trackIds) {
                     if (Itdb_Track* t = trackById(id)) itdb_playlist_add_track(pl, t, -1);
                 }
@@ -781,6 +827,7 @@ void DeviceSession::changePlaylists(const QList<PlaylistChange>& changes, Change
                 break;
         }
     }
+    return created;
 }
 
 // --- Rebuilding the database ----------------------------------------------------

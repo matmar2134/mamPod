@@ -619,10 +619,15 @@ void MainWindow::buildUi() {
 
 void MainWindow::connectSession() {
     connect(m_session, &DeviceSession::opened, this, [this](const SnapshotPtr& snapshot) {
+        const bool openingDevice = !m_loadingMountPoint.isEmpty();
         m_loadingMountPoint.clear();
         m_unreadableMountPoint.clear();
         showSnapshot(snapshot, m_selectDeviceOnOpen);
         m_selectDeviceOnOpen = false;
+        if (openingDevice && snapshot->device.canWrite) {
+            m_syncOnConnectDevice = snapshot;
+            planSyncOnConnect();
+        }
     });
     connect(m_session, &DeviceSession::openFailed, this, [this](const QString& mountPoint, const QString& error) {
         m_loadingMountPoint.clear();
@@ -710,6 +715,7 @@ void MainWindow::connectSession() {
 
 void MainWindow::connectLibrary() {
     connect(m_session, &DeviceSession::syncSaved, m_library, &LibrarySession::recordSyncLinks, Qt::QueuedConnection);
+    connect(m_session, &DeviceSession::syncFinished, m_library, &LibrarySession::finishSync, Qt::QueuedConnection);
     connect(m_library, &LibrarySession::syncPlanned, this, &MainWindow::previewSync);
     connect(m_library, &LibrarySession::syncSettingsRead, this,
             [this](const QString& key, const SyncSettings& settings) {
@@ -733,6 +739,7 @@ void MainWindow::connectLibrary() {
             startLibraryJob(tr("Checking library folders…"), true, true);
             QMetaObject::invokeMethod(m_library, &LibrarySession::rescan);
         }
+        planSyncOnConnect();
     });
     connect(m_library, &LibrarySession::openFailed, this, [this](const QString& error) {
         const QString message = tr("Could not open the library. %1").arg(error);
@@ -755,6 +762,7 @@ void MainWindow::connectLibrary() {
                 if (!result.ok || (!quiet && !result.warnings.isEmpty())) {
                     showResultDetails(this, tr("Library Scan"), result.message, result.warnings, QMessageBox::Warning);
                 }
+                planSyncOnConnect();
             });
     connect(m_library, &LibrarySession::changesApplied, this, [this](const ChangeResult& result,
                                                                     const SnapshotPtr& snapshot) {
@@ -764,6 +772,7 @@ void MainWindow::connectLibrary() {
         if (!result.ok || !result.warnings.isEmpty()) {
             showResultDetails(this, tr("Library Changes"), result.message, result.warnings, QMessageBox::Warning);
         }
+        planSyncOnConnect();
     });
     connect(m_library, &LibrarySession::updated, this, [this](const SnapshotPtr& snapshot) {
         if (snapshot) showSnapshot(snapshot);
@@ -832,6 +841,7 @@ void MainWindow::clearDevice(const QString& message) {
     if (m_deviceSnapshot && m_player->mountPoint() == m_deviceSnapshot->device.mountPoint) m_player->stop();
     if (m_snapshot == m_deviceSnapshot) m_snapshot = m_librarySnapshot;
     m_deviceSnapshot.reset();
+    m_syncOnConnectDevice.reset();
     rebuildSidebar();
     if (!m_snapshot) {
         m_displayedSnapshot.reset();
@@ -1693,14 +1703,26 @@ void MainWindow::editSyncSettings(const SnapshotPtr& ipod, const SyncSettings& s
 }
 
 void MainWindow::planSync() {
-    if (!m_syncAction->isEnabled()) return;
+    if (m_syncAction->isEnabled()) requestSyncPlan(false);
+}
+
+void MainWindow::planSyncOnConnect() {
+    if (m_syncOnConnectDevice && m_syncOnConnectDevice == m_deviceSnapshot && m_syncAction->isEnabled())
+        requestSyncPlan(true);
+}
+
+void MainWindow::requestSyncPlan(bool onConnect) {
+    m_syncOnConnectDevice.reset();
+    m_syncPlanningOnConnect = onConnect;
     const auto ipod = m_deviceSnapshot;
     m_syncPlanningDevice = ipod;
     const QString message = tr("Preparing to sync…");
     beginBusy(message, false);
     startLibraryJob(message, false, true);
     const AddOptions options = Preferences::load().addOptions;
-    QMetaObject::invokeMethod(m_library, [library = m_library, ipod, options] { library->planSync(ipod, options); });
+    QMetaObject::invokeMethod(m_library, [library = m_library, ipod, options, onConnect] {
+        library->planSync(ipod, options, onConnect);
+    });
 }
 
 void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan, const SyncJob& job,
@@ -1710,15 +1732,42 @@ void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan,
     finishLibraryJob();
     endBusy();
     statusBar()->clearMessage();
+    const bool onConnect = std::exchange(m_syncPlanningOnConnect, false);
     if (ipod != m_deviceSnapshot || job.deviceKey != ipod->device.backupKey) return;
     if (plan.isEmpty()) {
+        if (onConnect) return;
         QMessageBox::information(this, tr("Sync iPod"), tr("The iPod is already in sync."));
         return;
     }
 
     const auto library = m_librarySnapshot;
-    SyncPreviewDialog dialog(*library, *ipod, plan, this);
-    const int answer = dialog.exec();
+    int answer = QDialog::Rejected;
+    bool review = true;
+    if (onConnect && plan.removeUnknown.isEmpty()) {
+        QString summary = tr("%1 to add, %2 to remove")
+                              .arg(plan.add.size()).arg(plan.remove.size());
+        if (!plan.updateFiles.isEmpty() || !plan.updateInfo.isEmpty())
+            summary += tr(", %1 to update").arg(plan.updateFiles.size() + plan.updateInfo.size());
+        if (!plan.adopt.isEmpty()) summary += tr(", %1 to link").arg(plan.adopt.size());
+        if (!plan.playlists.isEmpty()) summary += tr(", %1 playlist changes").arg(plan.playlists.size());
+
+        QMessageBox prompt(QMessageBox::Question, tr("Sync %1").arg(ipod->device.name), summary,
+                           QMessageBox::NoButton, this);
+        auto* sync = prompt.addButton(tr("Sync"), QMessageBox::AcceptRole);
+        sync->setEnabled(plan.fits());
+        auto* details = prompt.addButton(tr("Review…"), QMessageBox::ActionRole);
+        auto* later = prompt.addButton(tr("Not now"), QMessageBox::RejectRole);
+        prompt.setDefaultButton(later);
+        prompt.setEscapeButton(later);
+        prompt.exec();
+        review = prompt.clickedButton() == details;
+        if (prompt.clickedButton() == sync) answer = QDialog::Accepted;
+    }
+    if (review) {
+        if (ipod != m_deviceSnapshot || library != m_librarySnapshot) return;
+        SyncPreviewDialog dialog(*library, *ipod, plan, this);
+        answer = dialog.exec();
+    }
     if (answer == SyncPreviewDialog::OpenSettings) {
         editSyncSettings(ipod, settings);
         return;

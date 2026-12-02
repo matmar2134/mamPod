@@ -27,6 +27,7 @@ struct SyncSettings {
     QStringList genres;
     // Remove iPod songs that didn't come from the library. Off by default.
     bool removeUnknown = false;
+    bool syncOnConnect = false;
 
     static QString albumKey(const QString& artist, const QString& album);
     bool operator==(const SyncSettings&) const = default;
@@ -41,7 +42,23 @@ struct SyncLink {
     bool operator==(const SyncLink&) const = default;
 };
 
+struct SyncPlaylistLink {
+    quint64 ipodPlaylistId = 0;
+    quint64 libraryPlaylistId = 0;  // 0: removed from the library
+};
+
+struct SyncPlaylistChange {
+    enum class Kind { Create, Update, Remove, Adopt };
+    Kind kind;
+    SyncPlaylistLink link;
+    QString name;
+    QList<quint64> libraryTrackIds;
+};
+
 struct SyncPlan {
+    QList<SyncPlaylistChange> playlists;
+    QList<SyncPlaylistLink> retainedPlaylists;
+    QHash<quint64, quint64> ipodTracksByLibrary;
     // Wanted library songs that aren't on the iPod yet.
     QList<quint64> add;
     // iPod songs that match a wanted library song (copied by iTunes or before
@@ -75,7 +92,7 @@ struct SyncPlan {
     bool fits() const { return bytesNeeded() <= freeBytes; }
     bool isEmpty() const {
         return add.isEmpty() && adopt.isEmpty() && updateFiles.isEmpty() && updateInfo.isEmpty() &&
-               remove.isEmpty() && removeUnknown.isEmpty();
+               remove.isEmpty() && removeUnknown.isEmpty() && playlists.isEmpty();
     }
 };
 
@@ -84,7 +101,8 @@ struct SyncPlan {
 // device_tracks rows for this iPod. Links to songs no longer on the iPod are
 // ignored.
 SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, const SyncSettings& settings,
-                       const QList<SyncLink>& links, const AddOptions& options);
+                       const QList<SyncLink>& links, const AddOptions& options,
+                       const QList<SyncPlaylistLink>& playlistLinks = {}, bool firstSync = true);
 
 // Estimated size of a library song once on the iPod (after conversion).
 qint64 estimatedSizeOnIpod(const Track& libraryTrack, const AddOptions& options);
@@ -102,13 +120,16 @@ struct SyncJob {
     QList<quint64> removeTracks;   // iPod track ids, including old copies of changed files
     QList<TrackEdit> edits;
     QList<SyncAddition> additions;
+    QList<SyncPlaylistChange> playlists;
+    QList<SyncPlaylistLink> retainedPlaylists;
+    QHash<quint64, quint64> ipodTracksByLibrary;
     AddOptions options;
     // The iPod database is written after this many added songs, or this long,
     // whichever comes first, so a stopped sync keeps what it did.
     int batchSize = 50;
     qint64 batchMs = 2 * 60 * 1000;
 
-    bool isEmpty() const { return removeTracks.isEmpty() && edits.isEmpty() && additions.isEmpty(); }
+    bool isEmpty() const { return removeTracks.isEmpty() && edits.isEmpty() && additions.isEmpty() && playlists.isEmpty(); }
 };
 
 SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QString& deviceKey,
@@ -122,3 +143,4 @@ Q_DECLARE_METATYPE(mampod::SyncSettings)
 Q_DECLARE_METATYPE(mampod::SyncPlan)
 Q_DECLARE_METATYPE(mampod::SyncJob)
 Q_DECLARE_METATYPE(QList<mampod::SyncLink>)
+Q_DECLARE_METATYPE(QList<mampod::SyncPlaylistLink>)

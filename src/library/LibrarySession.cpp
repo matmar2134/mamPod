@@ -306,12 +306,24 @@ void LibrarySession::readSyncSettings(const QString& deviceKey) {
     Q_EMIT syncSettingsRead(deviceKey, m_db ? m_db->syncSettings(deviceKey) : SyncSettings{});
 }
 
-void LibrarySession::planSync(const SnapshotPtr& ipod, const AddOptions& options) {
+void LibrarySession::planSync(const SnapshotPtr& ipod, const AddOptions& options, bool onConnect) {
     if (!m_db || !m_snapshot || !ipod) return;
     const QString key = ipod->device.backupKey;
     const SyncSettings settings = m_db->syncSettings(key);
-    const SyncPlan plan = buildSyncPlan(*m_snapshot, *ipod, settings, m_db->syncLinks(key), options);
+    if (onConnect && !settings.syncOnConnect) {
+        Q_EMIT syncPlanned(settings, {}, {}, {});
+        return;
+    }
+    const SyncPlan plan = buildSyncPlan(*m_snapshot, *ipod, settings, m_db->syncLinks(key), options,
+                                        m_db->syncPlaylistLinks(key), !m_db->hasSynced(key));
     Q_EMIT syncPlanned(settings, plan, makeSyncJob(plan, *m_snapshot, key, options), adoptionLinks(plan, *m_snapshot));
+}
+
+void LibrarySession::finishSync(const QString& deviceKey, const QList<SyncPlaylistLink>& playlistLinks) {
+    if (!m_db) return;
+    if (m_db->transaction() && m_db->finishSync(deviceKey, playlistLinks) && m_db->commit()) return;
+    m_db->rollback();
+    Q_EMIT syncLinksFailed(m_db->lastError());
 }
 
 void LibrarySession::recordSyncLinks(const QString& deviceKey, const QList<SyncLink>& linked,

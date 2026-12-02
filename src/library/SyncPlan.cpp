@@ -62,6 +62,81 @@ QHash<TrackField, QVariant> differingFields(const Track& lib, const Track& ipod)
     return fields;
 }
 
+void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapshot& ipod,
+                   const SyncSettings& settings, const QList<SyncPlaylistLink>& links, bool firstSync) {
+    using Kind = SyncPlaylistChange::Kind;
+    QHash<quint64, const Playlist*> normalOnIpod;
+    QHash<QString, QList<quint64>> candidatesByName;
+    for (const Playlist& playlist : ipod.playlists) {
+        if (playlist.kind == Playlist::Kind::Normal) normalOnIpod.insert(playlist.id, &playlist);
+    }
+    // Manual: nothing automatic. Playlists an earlier sync made stay as they
+    // are (and stay managed, for when the mode changes back).
+    if (settings.mode == SyncMode::Manual) {
+        for (const auto& link : links) {
+            if (normalOnIpod.contains(link.ipodPlaylistId)) plan.retainedPlaylists.append(link);
+        }
+        return;
+    }
+    QHash<quint64, const Playlist*> managedByLibrary;
+    QSet<quint64> managed;
+    for (const auto& link : links) {
+        managed.insert(link.ipodPlaylistId);
+        if (link.libraryPlaylistId && normalOnIpod.contains(link.ipodPlaylistId))
+            managedByLibrary.insert(link.libraryPlaylistId, normalOnIpod.value(link.ipodPlaylistId));
+    }
+    if (firstSync) {
+        for (const Playlist& playlist : ipod.playlists) {
+            if (playlist.kind == Playlist::Kind::Normal && !managed.contains(playlist.id))
+                candidatesByName[playlist.name].append(playlist.id);
+        }
+    }
+
+    QSet<quint64> kept;
+    const QSet<quint64> chosen(settings.playlists.begin(), settings.playlists.end());
+    QSet<quint64> pending(plan.add.begin(), plan.add.end());
+    for (const SyncLink& link : std::as_const(plan.updateFiles)) pending.insert(link.libraryTrackId);
+
+    for (const Playlist& playlist : library.playlists) {
+        if (playlist.kind != Playlist::Kind::Normal ||
+            (settings.mode == SyncMode::Selected && !chosen.contains(playlist.id))) continue;
+
+        const Playlist* current = managedByLibrary.value(playlist.id);
+        Kind kind = current ? Kind::Update : Kind::Create;
+        if (!current && candidatesByName.value(playlist.name).size() == 1) {
+            current = normalOnIpod.value(candidatesByName.take(playlist.name).front());
+            kind = Kind::Adopt;
+        }
+
+        SyncPlaylistChange change{kind, {current ? current->id : 0, playlist.id}, playlist.name, {}};
+        QList<quint64> wantedIds;
+        for (int index : playlist.trackIndexes) {
+            const quint64 libraryId = library.tracks[index].id;
+            change.libraryTrackIds.append(libraryId);
+            if (pending.contains(libraryId)) wantedIds.append(0);  // the copy has no iPod id yet
+            else if (const quint64 id = plan.ipodTracksByLibrary.value(libraryId)) wantedIds.append(id);
+        }
+        if (current) {
+            kept.insert(current->id);
+            if (kind == Kind::Update && current->name == playlist.name) {
+                QList<quint64> currentIds;
+                for (int index : current->trackIndexes) currentIds.append(ipod.tracks[index].id);
+                if (currentIds == wantedIds) {
+                    plan.retainedPlaylists.append(change.link);
+                    continue;
+                }
+            }
+        }
+        plan.playlists.append(change);
+    }
+
+    for (const auto& link : links) {
+        const Playlist* current = normalOnIpod.value(link.ipodPlaylistId);
+        if (current && !kept.contains(current->id))
+            plan.playlists.append({Kind::Remove, link, current->name, {}});
+    }
+}
+
 }  // namespace
 
 QString SyncSettings::albumKey(const QString& artist, const QString& album) {
@@ -79,7 +154,8 @@ qint64 estimatedSizeOnIpod(const Track& t, const AddOptions& options) {
 }
 
 SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, const SyncSettings& settings,
-                       const QList<SyncLink>& links, const AddOptions& options) {
+                       const QList<SyncLink>& links, const AddOptions& options,
+                       const QList<SyncPlaylistLink>& playlistLinks, bool firstSync) {
     SyncPlan plan;
     plan.freeBytes = ipod.device.freeBytes;
 
@@ -161,8 +237,10 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             const Track& onIpod = ipod.tracks[ipodIndex.value(ipodId)];
             if (!lib.missing && (lib.sizeBytes != link.sourceSize || lib.sourceModifiedMs != link.sourceModifiedMs)) {
                 plan.updateFiles.append(link);
-            } else if (auto fields = differingFields(lib, onIpod); !fields.isEmpty()) {
-                plan.updateInfo.append(TrackEdit{{ipodId}, fields, {}, false});
+            } else {
+                plan.ipodTracksByLibrary.insert(lib.id, ipodId);
+                if (auto fields = differingFields(lib, onIpod); !fields.isEmpty())
+                    plan.updateInfo.append(TrackEdit{{ipodId}, fields, {}, false});
             }
             continue;
         }
@@ -171,6 +249,7 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             adopted.insert(onIpod.id);
             keptIpod.insert(onIpod.id);
             plan.adopt.append({lib.id, onIpod.id});
+            plan.ipodTracksByLibrary.insert(lib.id, onIpod.id);
             if (auto fields = differingFields(lib, onIpod); !fields.isEmpty())
                 plan.updateInfo.append(TrackEdit{{onIpod.id}, fields, {}, false});
             continue;
@@ -205,6 +284,7 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
         plan.bytesToRemove += ipod.tracks[ipodIndex.value(link.ipodTrackId)].sizeBytes;
         plan.bytesToAdd += estimatedSizeOnIpod(library.tracks[libraryIndex.value(link.libraryTrackId)], options);
     }
+    planPlaylists(plan, library, ipod, settings, playlistLinks, firstSync);
     return plan;
 }
 
@@ -226,6 +306,9 @@ SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QSt
     job.options.skipDuplicates = false;
     job.removeTracks = plan.remove + plan.removeUnknown;
     job.edits = plan.updateInfo;
+    job.playlists = plan.playlists;
+    job.retainedPlaylists = plan.retainedPlaylists;
+    job.ipodTracksByLibrary = plan.ipodTracksByLibrary;
     auto addition = [&](quint64 libraryId) {
         if (const Track* t = libraryTrack(library, libraryId))
             job.additions.append({t->id, t->localPath, t->sizeBytes, t->sourceModifiedMs});

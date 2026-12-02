@@ -78,6 +78,10 @@ public:
     IpodSnapshot snapshot() const;
 
     // Sync (stage 2), per iPod. deviceKey is DeviceInfo::backupKey.
+    bool hasSynced(const QString& deviceKey) const;
+    QList<SyncPlaylistLink> syncPlaylistLinks(const QString& deviceKey) const;
+    // Called in a transaction after the playlist phase has completed.
+    bool finishSync(const QString& deviceKey, const QList<SyncPlaylistLink>& playlistLinks);
     SyncSettings syncSettings(const QString& deviceKey) const;  // defaults if never set
     bool setSyncSettings(const QString& deviceKey, const QString& name, const SyncSettings& settings);
     QList<SyncLink> syncLinks(const QString& deviceKey) const;

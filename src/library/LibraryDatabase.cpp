@@ -17,7 +17,7 @@
 namespace mampod {
 namespace {
 
-constexpr int kSchemaVersion = 2;
+constexpr int kSchemaVersion = 3;
 constexpr int kBackupsKept = 5;
 
 QAtomicInt g_connectionCounter;
@@ -268,6 +268,16 @@ bool LibraryDatabase::migrate(int fromVersion) {
                 break;
             }
         }
+    }
+    if (ok && fromVersion < 3) {
+        ok = exec(QStringLiteral("ALTER TABLE devices ADD COLUMN sync_on_connect INTEGER NOT NULL DEFAULT 0")) &&
+             exec(QStringLiteral(
+                 "CREATE TABLE device_playlists ("
+                 "  device_id INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,"
+                 "  ipod_playlist_id INTEGER NOT NULL,"
+                 "  library_playlist_id INTEGER REFERENCES playlists(id) ON DELETE SET NULL,"
+                 "  PRIMARY KEY (device_id, ipod_playlist_id),"
+                 "  UNIQUE (device_id, library_playlist_id))"));
     }
     if (ok) ok = exec(QStringLiteral("PRAGMA user_version=%1").arg(kSchemaVersion));
     if (!ok) {
@@ -713,16 +723,68 @@ qint64 LibraryDatabase::deviceId(const QString& deviceKey, bool create) {
     return insert.lastInsertId().toLongLong();
 }
 
+bool LibraryDatabase::hasSynced(const QString& deviceKey) const {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("SELECT last_sync FROM devices WHERE device_key = ?"));
+    q.addBindValue(deviceKey);
+    // If reading the history fails, don't offer to take over existing playlists.
+    return !q.exec() || (q.next() && q.value(0).toLongLong() != 0);
+}
+
+QList<SyncPlaylistLink> LibraryDatabase::syncPlaylistLinks(const QString& deviceKey) const {
+    QList<SyncPlaylistLink> links;
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral(
+        "SELECT ipod_playlist_id, library_playlist_id FROM device_playlists "
+        "WHERE device_id = (SELECT id FROM devices WHERE device_key = ?) ORDER BY rowid"));
+    q.addBindValue(deviceKey);
+    if (!q.exec()) {
+        m_lastError = q.lastError().text();
+        return links;
+    }
+    while (q.next()) links.append({fromSqlId(q.value(0)), q.value(1).toULongLong()});
+    return links;
+}
+
+bool LibraryDatabase::finishSync(const QString& deviceKey, const QList<SyncPlaylistLink>& playlistLinks) {
+    const qint64 id = deviceId(deviceKey, true);
+    if (!id) return false;
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    auto run = [&] {
+        if (q.exec()) return true;
+        m_lastError = q.lastError().text();
+        return false;
+    };
+    q.prepare(QStringLiteral("DELETE FROM device_playlists WHERE device_id = ?"));
+    q.addBindValue(id);
+    if (!run()) return false;
+
+    q.prepare(QStringLiteral(
+        "INSERT INTO device_playlists (device_id, ipod_playlist_id, library_playlist_id) "
+        "VALUES (?, ?, (SELECT id FROM playlists WHERE id = ?))"));
+    for (const auto& link : playlistLinks) {
+        q.addBindValue(id);
+        q.addBindValue(toSqlId(link.ipodPlaylistId));
+        q.addBindValue(link.libraryPlaylistId);
+        if (!run()) return false;
+    }
+    q.prepare(QStringLiteral("UPDATE devices SET last_sync = ? WHERE id = ?"));
+    q.addBindValue(QDateTime::currentSecsSinceEpoch());
+    q.addBindValue(id);
+    return run();
+}
+
 SyncSettings LibraryDatabase::syncSettings(const QString& deviceKey) const {
     SyncSettings settings;
     QSqlQuery q(QSqlDatabase::database(m_connection));
-    q.prepare(QStringLiteral("SELECT sync_mode, selection, remove_unknown FROM devices WHERE device_key = ?"));
+    q.prepare(QStringLiteral("SELECT sync_mode, selection, remove_unknown, sync_on_connect FROM devices WHERE device_key = ?"));
     q.addBindValue(deviceKey);
     if (q.exec() && q.next()) {
         const int mode = q.value(0).toInt();
         if (mode >= int(SyncMode::Manual) && mode <= int(SyncMode::Selected)) settings.mode = SyncMode(mode);
         readSelection(q.value(1).toByteArray(), &settings);
         settings.removeUnknown = q.value(2).toBool();
+        settings.syncOnConnect = q.value(3).toBool();
     }
     return settings;
 }
@@ -732,11 +794,12 @@ bool LibraryDatabase::setSyncSettings(const QString& deviceKey, const QString& n
     if (!id) return false;
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral(
-        "UPDATE devices SET name = ?, sync_mode = ?, selection = ?, remove_unknown = ? WHERE id = ?"));
+        "UPDATE devices SET name = ?, sync_mode = ?, selection = ?, remove_unknown = ?, sync_on_connect = ? WHERE id = ?"));
     q.addBindValue(name);
     q.addBindValue(int(settings.mode));
     q.addBindValue(QString::fromUtf8(selectionJson(settings)));
     q.addBindValue(settings.removeUnknown ? 1 : 0);
+    q.addBindValue(settings.syncOnConnect ? 1 : 0);
     q.addBindValue(id);
     if (!q.exec()) {
         m_lastError = q.lastError().text();

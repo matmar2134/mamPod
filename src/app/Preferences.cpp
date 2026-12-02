@@ -1,21 +1,32 @@
 #include "app/Preferences.h"
 
+#include "media/ConversionCache.h"
+
 #include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
 #include <QGroupBox>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QLocale>
 #include <QPainter>
 #include <QPalette>
 #include <QPixmap>
+#include <QPushButton>
 #include <QSettings>
 #include <QStyle>
 #include <QStyleHints>
 #include <QVBoxLayout>
 
 namespace mampod {
+namespace {
+
+constexpr qint64 kGigabyte = 1024LL * 1024 * 1024;
+constexpr qint64 kDefaultCacheBytes = 5 * kGigabyte;
+
+}  // namespace
 
 QList<QPair<QString, QColor>> Preferences::accentChoices() {
     return {
@@ -39,6 +50,8 @@ Preferences Preferences::load() {
         static_cast<LosslessTarget>(s.value(QStringLiteral("add/losslessTarget"), 0).toInt());
     p.addOptions.aacBitrateKbps = s.value(QStringLiteral("add/aacBitrate"), 256).toInt();
     p.addOptions.skipDuplicates = s.value(QStringLiteral("add/skipDuplicates"), true).toBool();
+    p.addOptions.conversionCacheBytes =
+        s.value(QStringLiteral("add/conversionCacheBytes"), kDefaultCacheBytes).toLongLong();
     return p;
 }
 
@@ -49,6 +62,9 @@ void Preferences::save() const {
     s.setValue(QStringLiteral("add/losslessTarget"), static_cast<int>(addOptions.losslessTarget));
     s.setValue(QStringLiteral("add/aacBitrate"), addOptions.aacBitrateKbps);
     s.setValue(QStringLiteral("add/skipDuplicates"), addOptions.skipDuplicates);
+    s.setValue(QStringLiteral("add/conversionCacheBytes"), addOptions.conversionCacheBytes);
+    // A lower limit takes effect right away.
+    ConversionCache::trim(addOptions.conversionCacheBytes);
 }
 
 void Preferences::applyTheme() const {
@@ -77,6 +93,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
       m_accent(new QComboBox(this)),
       m_lossless(new QComboBox(this)),
       m_bitrate(new QComboBox(this)),
+      m_cache(new QComboBox(this)),
       m_skipDuplicates(new QCheckBox(tr("Skip songs that are already on the iPod"), this)) {
     setWindowTitle(tr("Preferences"));
     const Preferences p = Preferences::load();
@@ -104,6 +121,13 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     for (int kbps : {128, 192, 256, 320}) m_bitrate->addItem(tr("%1 kbps").arg(kbps), kbps);
     m_bitrate->setCurrentIndex(std::max(0, m_bitrate->findData(p.addOptions.aacBitrateKbps)));
     m_skipDuplicates->setChecked(p.addOptions.skipDuplicates);
+    m_cache->addItem(tr("Don't keep them"), qint64(0));
+    for (int gb : {2, 5, 10, 25}) m_cache->addItem(tr("Up to %1 GB").arg(gb), qint64(gb) * kGigabyte);
+    if (m_cache->findData(p.addOptions.conversionCacheBytes) < 0) {
+        m_cache->addItem(QLocale().formattedDataSize(p.addOptions.conversionCacheBytes),
+                         p.addOptions.conversionCacheBytes);
+    }
+    m_cache->setCurrentIndex(m_cache->findData(p.addOptions.conversionCacheBytes));
 
     auto* look = new QGroupBox(tr("Appearance"), this);
     auto* lookForm = new QFormLayout(look);
@@ -121,6 +145,28 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     addForm->addRow(tr("Convert lossless to"), m_lossless);
     addForm->addRow(tr("AAC quality"), m_bitrate);
     addForm->addRow(QString(), m_skipDuplicates);
+
+    // Converted files: kept so adding a song again (to another iPod, or after
+    // deleting it) doesn't convert it again.
+    auto* cacheRow = new QHBoxLayout;
+    cacheRow->addWidget(m_cache, 1);
+    auto* clearCache = new QPushButton(tr("Clear"), adding);
+    cacheRow->addWidget(clearCache);
+    addForm->addRow(tr("Keep converted files"), cacheRow);
+    auto* cacheNote = new QLabel(adding);
+    cacheNote->setForegroundRole(QPalette::PlaceholderText);
+    auto showCacheSize = [cacheNote, clearCache] {
+        const qint64 used = ConversionCache::sizeBytes();
+        cacheNote->setText(tr("Using %1, so songs added again don't have to be converted again.")
+                               .arg(QLocale().formattedDataSize(used)));
+        clearCache->setEnabled(used > 0);
+    };
+    showCacheSize();
+    connect(clearCache, &QPushButton::clicked, this, [showCacheSize] {
+        ConversionCache::clear();
+        showCacheSize();
+    });
+    addForm->addRow(QString(), cacheNote);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
@@ -145,6 +191,7 @@ Preferences PreferencesDialog::preferences() const {
     p.addOptions.losslessTarget = static_cast<LosslessTarget>(m_lossless->currentData().toInt());
     p.addOptions.aacBitrateKbps = m_bitrate->currentData().toInt();
     p.addOptions.skipDuplicates = m_skipDuplicates->isChecked();
+    p.addOptions.conversionCacheBytes = m_cache->currentData().toLongLong();
     return p;
 }
 

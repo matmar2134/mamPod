@@ -85,6 +85,7 @@ private:
     void exportSongs(bool selectionOnly);
     void exportPlaylist();
     void exportPlays();
+    void renameDevice();
     void showBackups();
     void rebuildDatabase();
     void confirmRebuild(const mampod::RebuildPlan& plan);
@@ -110,6 +111,7 @@ private:
     QLineEdit* m_search = nullptr;
     QStackedWidget* m_stack = nullptr;
     QLabel* m_emptyLabel = nullptr;
+    QLabel* m_macIpodWarning = nullptr;
     DeviceInfoPanel* m_infoPanel = nullptr;
     QLabel* m_artwork = nullptr;
     PlaylistSidebar* m_playlists = nullptr;
@@ -122,6 +124,7 @@ private:
     // Actions
     QAction* m_openAction = nullptr;
     QAction* m_reloadAction = nullptr;
+    QAction* m_renameDeviceAction = nullptr;
     QAction* m_addFilesAction = nullptr;
     QAction* m_addFolderAction = nullptr;
     QAction* m_exportSelectedAction = nullptr;

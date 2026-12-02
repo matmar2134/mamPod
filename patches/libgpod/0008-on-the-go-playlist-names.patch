@@ -1,0 +1,26 @@
+diff --git a/src/itdb_itunesdb.c b/src/itdb_itunesdb.c
+--- a/src/itdb_itunesdb.c
++++ b/src/itdb_itunesdb.c
+@@ -2858,6 +2858,7 @@ static gboolean read_OTG_playlists (FImport *fimp)
+     gchar *db[] = {"OTGPlaylistInfo", NULL};
+     gchar *dirname, *otgname;
+     gint i=1;
++    gint playlist_num=1;
+
+     g_return_val_if_fail (fimp, FALSE);
+     g_return_val_if_fail (fimp->itdb, FALSE);
+@@ -2872,7 +2873,13 @@ static gboolean read_OTG_playlists (FImport *fimp)
+         FContents *cts = fcontents_read (otgname, &fimp->error);
+         if (cts)
+         {
+-            gchar *plname = g_strdup_printf (_("OTG Playlist %d"), i);
++            gchar *plname = g_strdup_printf (_("On-The-Go %d"), playlist_num);
++            /* A previous sync may already have saved an On-The-Go playlist. */
++            while (itdb_playlist_by_name (fimp->itdb, plname))
++            {
++                g_free (plname);
++                plname = g_strdup_printf (_("On-The-Go %d"), ++playlist_num);
++            }
+             process_OTG_file (fimp, cts, plname);
+             g_free (plname);
+             fcontents_free (cts);

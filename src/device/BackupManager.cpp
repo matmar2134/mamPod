@@ -24,7 +24,7 @@ QString sanitize(QString s) {
     static const QRegularExpression bad(QStringLiteral(R"([<>:"/\\|?*\x00-\x1f])"));
     s.replace(bad, QStringLiteral("_"));
     s = s.trimmed();
-    return s.isEmpty() ? QStringLiteral("iPod") : s;
+    return s.isEmpty() || s == u"." || s == u".." ? QStringLiteral("iPod") : s;
 }
 
 std::filesystem::path toPath(const QString& s) {
@@ -33,6 +33,10 @@ std::filesystem::path toPath(const QString& s) {
 
 QString deviceDirectory(const QString& deviceKey) {
     return QDir(BackupManager::rootDirectory()).filePath(sanitize(deviceKey));
+}
+
+QString deviceKeyPath(quint64 databaseId) {
+    return QDir(BackupManager::rootDirectory()).filePath(QStringLiteral("_database-keys/%1").arg(databaseId, 0, 16));
 }
 
 QJsonObject readManifest(const QString& dir) {
@@ -109,6 +113,20 @@ QString BackupManager::rootDirectory() {
                              : QDir(QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation))
                                    .filePath(QStringLiteral("mamPod"));
     return QDir(base).filePath(QStringLiteral("backups"));
+}
+
+QString BackupManager::deviceKey(quint64 databaseId, const QString& fallback) {
+    QFile file(deviceKeyPath(databaseId));
+    if (!file.open(QIODevice::ReadOnly)) return fallback;
+    return QString::fromUtf8(file.readAll());
+}
+
+bool BackupManager::rememberDeviceKey(quint64 databaseId, const QString& key) {
+    const QString path = deviceKeyPath(databaseId);
+    if (!QDir().mkpath(QFileInfo(path).absolutePath())) return false;
+    QSaveFile file(path);
+    const QByteArray data = key.toUtf8();
+    return file.open(QIODevice::WriteOnly) && file.write(data) == data.size() && file.commit();
 }
 
 BackupInfo BackupManager::create(const QString& mountPoint, const QString& deviceKey, const QString& deviceName,

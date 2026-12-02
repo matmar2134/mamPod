@@ -20,6 +20,7 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <algorithm>
 #include <filesystem>
 
 using namespace mampod;
@@ -134,6 +135,16 @@ QByteArray playCountsFile(const QList<quint32>& plays, quint32 when) {
     return data;
 }
 
+QByteArray onTheGoFile(const QList<quint32>& trackIndexes) {
+    QByteArray data;
+    QDataStream stream(&data, QIODevice::WriteOnly);
+    stream.setByteOrder(QDataStream::LittleEndian);
+    stream.writeRawData("mhpo", 4);
+    stream << quint32(0x14) << quint32(4) << quint32(trackIndexes.size()) << quint32(0);
+    for (quint32 index : trackIndexes) stream << index;
+    return data;
+}
+
 }  // namespace
 
 class CoreTest : public QObject {
@@ -144,6 +155,7 @@ private Q_SLOTS:
     void cleanup();
 
     void opensVideoIpod();
+    void renamesIpodAndRetainsBackups();
     void sysInfoValuesAreParsed();
     void transcoderKnowsFormats();
     void addsAndConvertsSongs();
@@ -151,6 +163,7 @@ private Q_SLOTS:
     void editsPersist();
     void artworkSurvivesUnrelatedWrites();
     void playlistLifecycle();
+    void onTheGoPlaylistsSurviveWrite();
     void deleteRemovesFileAndEntries();
     void playCountsAreMergedOnce();
     void classicArtworkSurvivesWrite();
@@ -208,6 +221,39 @@ void CoreTest::opensVideoIpod() {
     QVERIFY2(s.snapshot->device.canWrite, qPrintable(s.snapshot->device.writeBlocker));
     QVERIFY(!s.snapshot->device.isDrive);
     QCOMPARE(s.snapshot->playlists.first().kind, Playlist::Kind::Master);
+}
+
+void CoreTest::renamesIpodAndRetainsBackups() {
+    const QString dir = freshDir(QStringLiteral("rename"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 3, &error), qPrintable(error));
+    Session session(dir);
+    QVERIFY2(session.snapshot, qPrintable(session.error));
+    QVERIFY(session.snapshot->device.serial.isEmpty());
+    const QString oldName = session.snapshot->device.name;
+    const quint64 masterId = session.snapshot->playlists.first().id;
+
+    ChangeSet change;
+    change.deviceName = QStringLiteral("  Matt's iPod  ");
+    QVERIFY(!change.isEmpty());
+    const ChangeResult result = session.apply(change);
+    QVERIFY2(result.ok, qPrintable(result.message));
+    QCOMPARE(session.snapshot->device.name, QStringLiteral("Matt's iPod"));
+    QCOMPARE(session.snapshot->playlists.first().id, masterId);
+    QCOMPARE(session.snapshot->playlists.first().trackIndexes.size(), 3);
+
+    const Session reopened(dir);
+    QVERIFY2(reopened.snapshot, qPrintable(reopened.error));
+    QCOMPARE(reopened.snapshot->device.name, QStringLiteral("Matt's iPod"));
+    QCOMPARE(reopened.snapshot->device.backupKey, oldName);
+    const auto backups = BackupManager::list(reopened.snapshot->device.backupKey);
+    QVERIFY(std::any_of(backups.cbegin(), backups.cend(), [&](const BackupInfo& backup) {
+        return backup.path == result.backupPath;
+    }));
+
+    const Session beforeRename(result.backupPath);
+    QVERIFY2(beforeRename.snapshot, qPrintable(beforeRename.error));
+    QCOMPARE(beforeRename.snapshot->device.name, oldName);
 }
 
 void CoreTest::sysInfoValuesAreParsed() {
@@ -446,6 +492,56 @@ void CoreTest::playlistLifecycle() {
     QVERIFY(reopened.apply(ds).ok);
     QVERIFY(!reopened.playlist(QStringLiteral("Road Trip 2")));
     QCOMPARE(reopened.snapshot->tracks.size(), 6);  // songs stay
+}
+
+void CoreTest::onTheGoPlaylistsSurviveWrite() {
+    const QString dir = freshDir(QStringLiteral("on-the-go"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 4, &error), qPrintable(error));
+    {
+        Session session(dir);
+        QVERIFY2(session.snapshot, qPrintable(session.error));
+        ChangeSet change;
+        PlaylistChange playlist;
+        playlist.name = QStringLiteral("On-The-Go 1");
+        playlist.trackIds << session.snapshot->tracks[1].id;
+        change.playlists << playlist;
+        const ChangeResult result = session.apply(change);
+        QVERIFY2(result.ok, qPrintable(result.message));
+    }
+
+    const QString otgPath = QDir(dir).filePath(QStringLiteral("iPod_Control/iTunes/OTGPlaylistInfo"));
+    const auto writeFile = [](const QString& path, const QByteArray& bytes) {
+        QFile file(path);
+        return file.open(QIODevice::WriteOnly) && file.write(bytes) == bytes.size();
+    };
+    QVERIFY(writeFile(otgPath, onTheGoFile({2, 0, 2})));
+    QVERIFY(writeFile(otgPath + QStringLiteral("_1"), onTheGoFile({3})));
+
+    const auto checkPlaylists = [](const Session& session) {
+        QVERIFY2(session.snapshot, qPrintable(session.error));
+        const QList<QVector<int>> expected{{1}, {2, 0, 2}, {3}};
+        for (int i = 0; i < expected.size(); ++i) {
+            const Playlist* playlist = session.playlist(QStringLiteral("On-The-Go %1").arg(i + 1));
+            QVERIFY(playlist);
+            QCOMPARE(playlist->kind, Playlist::Kind::Normal);
+            QCOMPARE(playlist->trackIndexes, expected[i]);
+        }
+        QCOMPARE(session.snapshot->playlists.size(), 4);  // master and three playlists
+    };
+    Session session(dir);
+    checkPlaylists(session);
+    QVERIFY(QFile::exists(otgPath));  // Opening only reads the pending list.
+    QVERIFY(session.snapshot);
+    ChangeSet change;
+    TrackEdit edit;
+    edit.trackIds << session.snapshot->tracks.first().id;
+    edit.fields.insert(TrackField::Genre, QStringLiteral("Jazz"));
+    change.edits << edit;
+    const ChangeResult result = session.apply(change);
+    QVERIFY2(result.ok, qPrintable(result.message));
+    QVERIFY(!QFile::exists(otgPath));
+    checkPlaylists(Session(dir));
 }
 
 void CoreTest::deleteRemovesFileAndEntries() {

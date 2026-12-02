@@ -208,7 +208,10 @@ void DeviceSession::publish() {
         auto* t = static_cast<Itdb_Track*>(it->data);
         m_tracks.insert(t->dbid, t);
     }
-    m_snapshot = std::make_shared<const IpodSnapshot>(IpodDatabase::buildSnapshot(m_db, m_mountPoint, m_extended));
+    IpodSnapshot snapshot = IpodDatabase::buildSnapshot(m_db, m_mountPoint, m_extended);
+    DeviceInfo& info = snapshot.device;
+    info.backupKey = info.serial.isEmpty() ? BackupManager::deviceKey(m_db->id, info.name) : info.serial;
+    m_snapshot = std::make_shared<const IpodSnapshot>(std::move(snapshot));
 }
 
 Itdb_Track* DeviceSession::trackById(quint64 id) const {
@@ -233,9 +236,8 @@ void DeviceSession::requestArtwork(quint64 trackId, int size) {
 
 bool DeviceSession::backupBeforeWrite(const QString& label, ChangeResult* result) {
     const DeviceInfo& info = m_snapshot->device;
-    const QString key = info.serial.isEmpty() ? info.name : info.serial;
     QString error;
-    const BackupInfo backup = BackupManager::create(m_mountPoint, key, info.name,
+    const BackupInfo backup = BackupManager::create(m_mountPoint, info.backupKey, info.name,
                                                     static_cast<int>(m_snapshot->tracks.size()), label, &error);
     if (backup.path.isEmpty()) {
         result->message = QStringLiteral("Nothing was changed: the database backup failed (%1).").arg(error);
@@ -296,6 +298,15 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
         return;
     }
 
+    Itdb_Playlist* master = itdb_playlist_mpl(m_db);
+    const QString name = changes.deviceName.trimmed();
+    const bool renamed = !name.isEmpty() && name != m_snapshot->device.name;
+    if (renamed && (!master || name.contains(QChar::Null))) {
+        result.message = tr("Could not rename the iPod using that name.");
+        Q_EMIT changesApplied(result, m_snapshot);
+        return;
+    }
+
     QElapsedTimer clock;
     clock.start();
     QStringList timing;
@@ -305,6 +316,12 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
 
     Q_EMIT progress(tr("Backing up the iPod database…"), 0, 0);
     if (!backupBeforeWrite(description, &result)) {
+        Q_EMIT changesApplied(result, m_snapshot);
+        return;
+    }
+    if (renamed && m_snapshot->device.serial.isEmpty() &&
+        !BackupManager::rememberDeviceKey(m_db->id, m_snapshot->device.backupKey)) {
+        result.message = tr("Could not keep the backup history for the renamed iPod.");
         Q_EMIT changesApplied(result, m_snapshot);
         return;
     }
@@ -324,10 +341,11 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
         playlistChanges.append(add);
     }
     changePlaylists(playlistChanges, &result);
+    if (renamed) setString(&master->name, name);
 
     // Nothing actually changed (e.g. every file was a duplicate): leave the
     // database untouched.
-    if (deleted == 0 && edited == 0 && added.isEmpty() && playlistChanges.isEmpty()) {
+    if (deleted == 0 && edited == 0 && added.isEmpty() && playlistChanges.isEmpty() && !renamed) {
         result.ok = true;
         result.message = tr("No changes were needed");
         Q_EMIT changesApplied(result, m_snapshot);
@@ -350,6 +368,7 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
     lap("write");
 
     QStringList summary;
+    if (renamed) summary << tr("iPod renamed to %1").arg(name);
     if (deleted) summary << tr("%1 deleted").arg(plural(deleted, "song", "songs"));
     if (edited) summary << tr("%1 updated").arg(plural(edited, "song", "songs"));
     if (!changes.addFiles.isEmpty()) summary << tr("%1 added").arg(plural(added.size(), "song", "songs"));
@@ -363,8 +382,7 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
 
     // Keep a local copy of what was just written (still cached by the OS),
     // so the next backup does not have to read it back over USB.
-    const DeviceInfo& info = m_snapshot->device;
-    BackupManager::refreshBaseline(m_mountPoint, info.serial.isEmpty() ? info.name : info.serial);
+    BackupManager::refreshBaseline(m_mountPoint, m_snapshot->device.backupKey);
     lap("baseline");
     result.timing = timing.join(QStringLiteral(", "));
     Q_EMIT changesApplied(result, m_snapshot);
@@ -760,8 +778,7 @@ void DeviceSession::rebuildDatabase(const RebuildPlan& plan) {
     result.message = summary.isEmpty() ? tr("No changes were needed") : summary.join(QStringLiteral(", "));
 
     publish();
-    const DeviceInfo& info = m_snapshot->device;
-    BackupManager::refreshBaseline(m_mountPoint, info.serial.isEmpty() ? info.name : info.serial);
+    BackupManager::refreshBaseline(m_mountPoint, m_snapshot->device.backupKey);
     Q_EMIT changesApplied(result, m_snapshot);
 }
 

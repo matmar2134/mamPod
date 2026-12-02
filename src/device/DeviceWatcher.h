@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QFutureWatcher>
 #include <QObject>
 #include <QSet>
 #include <QString>
@@ -23,12 +24,15 @@ public:
 Q_SIGNALS:
     void ipodConnected(const QString& mountPoint);
     void ipodDisconnected(const QString& mountPoint);
+    void macIpodDetected(bool detected);
 
 private:
     void scan();
 
     QTimer m_timer;
     QSet<QString> m_connected;
+    QFutureWatcher<bool> m_macScan;
+    bool m_macIpodDetected = false;
 };
 
 }  // namespace mampod

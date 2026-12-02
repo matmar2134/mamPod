@@ -40,10 +40,12 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QSplitter>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyle>
+#include <QStyledItemDelegate>
 #include <QTableView>
 #include <QThread>
 #include <QTimer>
@@ -57,6 +59,24 @@ namespace mampod {
 namespace {
 
 constexpr int kArtworkSize = 240;
+constexpr TrackTableModel::Column kOptionalTrackColumns[] = {
+    TrackTableModel::AlbumArtist, TrackTableModel::Composer, TrackTableModel::DiscNumber,
+    TrackTableModel::TrackCount, TrackTableModel::DiscCount, TrackTableModel::Comment,
+};
+
+class TrackEditDelegate : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    QWidget* createEditor(QWidget* parent, const QStyleOptionViewItem& option,
+                          const QModelIndex& index) const override {
+        const int maximum = TrackTableModel::numericEditMaximum(index.column());
+        if (maximum == 0) return QStyledItemDelegate::createEditor(parent, option, index);
+        auto* editor = new QSpinBox(parent);
+        editor->setRange(0, std::max(maximum, index.data(Qt::EditRole).toInt()));
+        return editor;
+    }
+};
 
 QString songs(int n) {
     return plural(n, "song", "songs");
@@ -116,6 +136,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     connect(m_watcher, &DeviceWatcher::ipodConnected, this, &MainWindow::onIpodConnected);
     connect(m_watcher, &DeviceWatcher::ipodDisconnected, this, &MainWindow::onIpodDisconnected);
+    connect(m_watcher, &DeviceWatcher::macIpodDetected, m_macIpodWarning, &QWidget::setVisible);
 
     showEmptyState(tr("Connect an iPod to get started.\n\n"
                       "mamPod finds it automatically once it appears as a drive in File Explorer.\n"
@@ -173,6 +194,7 @@ void MainWindow::buildActions() {
         }
     }, QKeySequence::Refresh);
     m_reloadAction->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
+    m_renameDeviceAction = make(tr("&Rename iPod…"), &MainWindow::renameDevice);
 
     m_addFilesAction = make(tr("&Add Songs…"), &MainWindow::chooseFilesToAdd, QKeySequence(tr("Ctrl+Shift+A")));
     m_addFilesAction->setIcon(style()->standardIcon(QStyle::SP_FileDialogNewFolder));
@@ -235,6 +257,7 @@ void MainWindow::buildMenus() {
 
     QMenu* device = menuBar()->addMenu(tr("&Device"));
     device->addAction(m_reloadAction);
+    device->addAction(m_renameDeviceAction);
     device->addAction(m_backupAction);
     device->addAction(m_backupsAction);
     device->addAction(m_rebuildAction);
@@ -334,7 +357,8 @@ void MainWindow::buildUi() {
     m_table->setAlternatingRowColors(true);
     m_table->setShowGrid(false);
     m_table->setWordWrap(false);
-    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->setEditTriggers(QAbstractItemView::EditKeyPressed | QAbstractItemView::SelectedClicked);
+    m_table->setItemDelegate(new TrackEditDelegate(m_table));
     m_table->setContextMenuPolicy(Qt::CustomContextMenu);
     m_table->verticalHeader()->hide();
     m_table->verticalHeader()->setDefaultSectionSize(m_table->fontMetrics().height() + 8);
@@ -351,8 +375,43 @@ void MainWindow::buildUi() {
     // The title column absorbs the remaining width so every column stays visible.
     header->setSectionResizeMode(TrackTableModel::Title, QHeaderView::Stretch);
     header->setStretchLastSection(false);
+    for (const auto column : kOptionalTrackColumns) {
+        header->resizeSection(column, em * 13);
+        m_table->hideColumn(column);
+    }
+    header->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(header, &QWidget::customContextMenuRequested, this, [this, header, em](const QPoint& pos) {
+        QMenu menu(this);
+        for (const auto column : kOptionalTrackColumns) {
+            auto* action = menu.addAction(m_model->headerData(column, Qt::Horizontal, Qt::DisplayRole).toString());
+            action->setCheckable(true);
+            action->setChecked(!m_table->isColumnHidden(column));
+            connect(action, &QAction::toggled, this, [this, header, column, em](bool visible) {
+                if (visible && header->sectionResizeMode(TrackTableModel::Title) == QHeaderView::Stretch) {
+                    const int titleWidth = header->sectionSize(TrackTableModel::Title);
+                    header->setSectionResizeMode(TrackTableModel::Title, QHeaderView::Interactive);
+                    header->resizeSection(TrackTableModel::Title, std::max(titleWidth, 20 * em));
+                }
+                m_table->setColumnHidden(column, !visible);
+                if (std::all_of(std::begin(kOptionalTrackColumns), std::end(kOptionalTrackColumns),
+                                [this](int c) { return m_table->isColumnHidden(c); })) {
+                    header->setSectionResizeMode(TrackTableModel::Title, QHeaderView::Stretch);
+                }
+            });
+        }
+        menu.exec(header->viewport()->mapToGlobal(pos));
+    });
 
     connect(m_table, &QTableView::doubleClicked, this, &MainWindow::playSelected);
+    connect(m_model, &TrackTableModel::trackEdited, this, [this](const TrackEdit& edit) {
+        // Let the delegate finish closing its editor before apply() can open a dialog.
+        QTimer::singleShot(0, this, [this, edit, snapshot = m_snapshot] {
+            if (snapshot != m_snapshot) return;
+            ChangeSet set;
+            set.edits << edit;
+            apply(set, tr("Edit song info"));
+        });
+    });
     connect(m_table, &QWidget::customContextMenuRequested, this, &MainWindow::showTrackMenu);
     connect(m_table->selectionModel(), &QItemSelectionModel::selectionChanged, this, [this] {
         updateActions();
@@ -401,6 +460,17 @@ void MainWindow::buildUi() {
     auto* centralLayout = new QVBoxLayout(central);
     centralLayout->setContentsMargins(0, 0, 0, 0);
     centralLayout->setSpacing(0);
+    m_macIpodWarning = new QLabel(
+        tr("An iPod appears to be formatted for Mac (HFS+). Windows cannot read it. "
+           "To use it on Windows, restore it with iTunes or Apple Devices. "
+           "Restoring erases everything on the iPod. Copy your music off it on a Mac first."),
+        central);
+    m_macIpodWarning->setWordWrap(true);
+    m_macIpodWarning->setObjectName(QStringLiteral("macIpodWarning"));
+    m_macIpodWarning->setMargin(8);
+    m_macIpodWarning->setFrameShape(QFrame::StyledPanel);
+    m_macIpodWarning->hide();
+    centralLayout->addWidget(m_macIpodWarning);
     centralLayout->addWidget(m_stack, 1);
     centralLayout->addWidget(m_player);
     setCentralWidget(central);
@@ -622,6 +692,10 @@ void MainWindow::showSnapshot(const SnapshotPtr& snapshot) {
     }
 
     setWindowTitle(tr("%1 — mamPod").arg(d.name.isEmpty() ? tr("iPod") : d.name));
+    if (const int index = m_deviceCombo->findData(d.mountPoint); index >= 0) {
+        const QString path = QDir::toNativeSeparators(d.mountPoint);
+        m_deviceCombo->setItemText(index, d.name.isEmpty() ? path : tr("%1 (%2)").arg(d.name, path));
+    }
     m_stack->setCurrentIndex(1);
     updateActions();
 }
@@ -709,6 +783,8 @@ void MainWindow::updateActions() {
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
 
     m_reloadAction->setEnabled(open || (!m_busy && m_deviceCombo && m_deviceCombo->count() > 0));
+    m_renameDeviceAction->setEnabled(writable);
+    m_model->setEditingEnabled(writable);
     m_addFilesAction->setEnabled(writable);
     m_addFolderAction->setEnabled(writable);
     m_exportSelectedAction->setEnabled(hasSelection);
@@ -774,18 +850,19 @@ bool MainWindow::confirmFirstWrite() {
 
 void MainWindow::apply(const ChangeSet& changes, const QString& description) {
     if (!m_snapshot || m_busy || changes.isEmpty()) return;
-    if (!m_snapshot->device.canWrite) {
-        QMessageBox::information(this, tr("Read-Only"), m_snapshot->device.writeBlocker);
+    const SnapshotPtr snapshot = m_snapshot;
+    if (!snapshot->device.canWrite) {
+        QMessageBox::information(this, tr("Read-Only"), snapshot->device.writeBlocker);
         return;
     }
-    if (!confirmFirstWrite()) return;
+    if (!confirmFirstWrite() || snapshot != m_snapshot) return;
 
     // Plays recorded on the iPod are merged into total play counts by the
     // next database write; offer to export them first.
     int recentPlays = 0;
-    for (const Track& t : m_snapshot->tracks) recentPlays += t.recentPlayCount;
+    for (const Track& t : snapshot->tracks) recentPlays += t.recentPlayCount;
     static QSet<QString> offeredFor;
-    const QString key = m_snapshot->device.serial + m_snapshot->device.mountPoint;
+    const QString key = snapshot->device.serial + snapshot->device.mountPoint;
     if (recentPlays > 0 && !offeredFor.contains(key)) {
         offeredFor.insert(key);
         const auto answer = QMessageBox::question(
@@ -795,7 +872,7 @@ void MainWindow::apply(const ChangeSet& changes, const QString& description) {
                "Export them for Last.fm or ListenBrainz first?")
                 .arg(plural(recentPlays, "play", "plays")),
             QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
-        if (answer == QMessageBox::Cancel) return;
+        if (answer == QMessageBox::Cancel || snapshot != m_snapshot) return;
         if (answer == QMessageBox::Yes) exportPlays();
     }
 
@@ -807,6 +884,7 @@ void MainWindow::apply(const ChangeSet& changes, const QString& description) {
                                 "Those files will be skipped."));
     }
 
+    if (snapshot != m_snapshot || m_busy) return;
     // Release any file the player holds that might be deleted.
     if (!changes.deleteTracks.isEmpty() && changes.deleteTracks.contains(m_player->currentTrackId())) m_player->stop();
 
@@ -1111,12 +1189,24 @@ void MainWindow::exportPlays() {
 
 // --- Device --------------------------------------------------------------------
 
+void MainWindow::renameDevice() {
+    if (!m_snapshot || !m_snapshot->device.canWrite || m_busy) return;
+    const SnapshotPtr snapshot = m_snapshot;
+    bool accepted = false;
+    const QString name = QInputDialog::getText(this, tr("Rename iPod"), tr("Name:"), QLineEdit::Normal,
+                                              snapshot->device.name, &accepted).trimmed();
+    if (!accepted || name.isEmpty() || snapshot != m_snapshot || name == snapshot->device.name) return;
+    ChangeSet set;
+    set.deviceName = name;
+    apply(set, tr("Rename iPod"));
+}
+
 void MainWindow::showBackups() {
     if (!m_snapshot) return;
     const DeviceInfo& d = m_snapshot->device;
     // Restoring only copies backed-up files back, so it stays available even
     // when saving changes is blocked (that is often when it is needed most).
-    auto* dialog = new BackupsDialog(d.serial.isEmpty() ? d.name : d.serial, true, this);
+    auto* dialog = new BackupsDialog(d.backupKey, true, this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     connect(dialog, &BackupsDialog::backupRequested, this, [this] {
         beginBusy(tr("Backing up the iPod database…"), false);

@@ -65,6 +65,7 @@ struct DeviceInfo {
     QString modelNumber;      // e.g. "MB147"
     QString firmware;
     QString serial;
+    QString backupKey;        // local backup identity, stable across renames
     QString firewireGuid;
     double nominalCapacityGb = 0;
     qint64 totalBytes = 0;

@@ -7,8 +7,35 @@
 #include <QSet>
 
 #include <numeric>
+#include <optional>
 
 namespace mampod {
+namespace {
+
+std::optional<TrackField> editableField(int column) {
+    switch (column) {
+        case TrackTableModel::TrackNumber: return TrackField::TrackNumber;
+        case TrackTableModel::TrackCount: return TrackField::TrackCount;
+        case TrackTableModel::DiscNumber: return TrackField::DiscNumber;
+        case TrackTableModel::DiscCount: return TrackField::DiscCount;
+        case TrackTableModel::Title: return TrackField::Title;
+        case TrackTableModel::Artist: return TrackField::Artist;
+        case TrackTableModel::Album: return TrackField::Album;
+        case TrackTableModel::AlbumArtist: return TrackField::AlbumArtist;
+        case TrackTableModel::Genre: return TrackField::Genre;
+        case TrackTableModel::Composer: return TrackField::Composer;
+        case TrackTableModel::Comment: return TrackField::Comment;
+        case TrackTableModel::Year: return TrackField::Year;
+        case TrackTableModel::Rating: return TrackField::Rating;
+        default: return std::nullopt;
+    }
+}
+
+QString positiveNumber(int value) {
+    return value > 0 ? QString::number(value) : QString();
+}
+
+}  // namespace
 
 TrackTableModel::TrackTableModel(QObject* parent) : QAbstractTableModel(parent) {}
 
@@ -44,8 +71,48 @@ const Track* TrackTableModel::trackAt(int row) const {
 
 Qt::ItemFlags TrackTableModel::flags(const QModelIndex& index) const {
     Qt::ItemFlags f = QAbstractTableModel::flags(index);
-    if (index.isValid()) f |= Qt::ItemIsDragEnabled;
+    if (index.isValid()) {
+        f |= Qt::ItemIsDragEnabled;
+        if (m_editingEnabled && m_snapshot && m_snapshot->device.canWrite && editableField(index.column())) {
+            f |= Qt::ItemIsEditable;
+        }
+    }
     return f;
+}
+
+int TrackTableModel::numericEditMaximum(int column) {
+    switch (column) {
+        case TrackNumber:
+        case TrackCount:
+        case DiscNumber:
+        case DiscCount:
+        case Year: return 9999;
+        case Rating: return 5;
+        default: return 0;
+    }
+}
+
+bool TrackTableModel::setData(const QModelIndex& index, const QVariant& value, int role) {
+    if (role != Qt::EditRole || !flags(index).testFlag(Qt::ItemIsEditable)) return false;
+    const Track* track = trackAt(index.row());
+    if (!track) return false;
+
+    QVariant normalized;
+    if (const int maximum = numericEditMaximum(index.column()); maximum > 0) {
+        bool ok = false;
+        const int number = value.toString().toInt(&ok);
+        if (!ok || number < 0 || number > maximum) return false;
+        normalized = number;
+    } else {
+        normalized = value.toString().trimmed();
+    }
+    if (normalized == data(index, Qt::EditRole)) return true;
+
+    TrackEdit edit;
+    edit.trackIds << track->id;
+    edit.fields.insert(*editableField(index.column()), normalized);
+    Q_EMIT trackEdited(edit);
+    return true;
 }
 
 QStringList TrackTableModel::mimeTypes() const {
@@ -109,9 +176,16 @@ QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
                        u'\n' + t.composer);
     }
 
+    if (role == Qt::EditRole && editableField(index.column())) {
+        return data(index, numericEditMaximum(index.column()) > 0 ? SortRole : Qt::DisplayRole);
+    }
+
     if (role == SortRole) {
         switch (index.column()) {
             case TrackNumber: return t.trackNumber;
+            case TrackCount: return t.trackCount;
+            case DiscNumber: return t.discNumber;
+            case DiscCount: return t.discCount;
             case Length: return t.lengthMs;
             case Year: return t.year;
             case Plays: return t.playCount;
@@ -133,6 +207,9 @@ QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
     if (role == Qt::TextAlignmentRole) {
         switch (index.column()) {
             case TrackNumber:
+            case TrackCount:
+            case DiscNumber:
+            case DiscCount:
             case Length:
             case Year:
             case Plays:
@@ -148,13 +225,19 @@ QVariant TrackTableModel::data(const QModelIndex& index, int role) const {
     if (role != Qt::DisplayRole) return {};
 
     switch (index.column()) {
-        case TrackNumber: return t.trackNumber > 0 ? QString::number(t.trackNumber) : QString();
+        case TrackNumber: return positiveNumber(t.trackNumber);
+        case TrackCount: return positiveNumber(t.trackCount);
+        case DiscNumber: return positiveNumber(t.discNumber);
+        case DiscCount: return positiveNumber(t.discCount);
         case Title: return t.title;
         case Artist: return t.artist;
         case Album: return t.album;
+        case AlbumArtist: return t.albumArtist;
         case Genre: return t.genre;
+        case Composer: return t.composer;
+        case Comment: return t.comment;
         case Length: return formatLength(t.lengthMs);
-        case Year: return t.year > 0 ? QString::number(t.year) : QString();
+        case Year: return positiveNumber(t.year);
         case Kind: return t.fileType;
         case Plays: return t.playCount > 0 ? QString::number(t.playCount) : QString();
         case Rating: return QString(t.rating, QChar(0x2605));  // ★
@@ -170,7 +253,13 @@ QVariant TrackTableModel::headerData(int section, Qt::Orientation orientation, i
         case Title: return tr("Title");
         case Artist: return tr("Artist");
         case Album: return tr("Album");
+        case AlbumArtist: return tr("Album Artist");
         case Genre: return tr("Genre");
+        case Composer: return tr("Composer");
+        case Comment: return tr("Comment");
+        case DiscNumber: return tr("Disc #");
+        case DiscCount: return tr("Disc Count");
+        case TrackCount: return tr("Track Count");
         case Length: return tr("Time");
         case Year: return tr("Year");
         case Kind: return tr("Kind");

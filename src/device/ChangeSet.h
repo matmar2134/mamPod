@@ -65,6 +65,9 @@ struct ChangeSet {
     QList<quint64> deleteTracks;
     QList<TrackEdit> edits;
     QStringList addFiles;
+    // Library songs being copied, in the same order as addFiles. Their copies
+    // are linked to them for sync (DeviceSession::syncSaved).
+    QList<quint64> addLibraryIds;
     AddOptions addOptions;
     QList<PlaylistChange> playlists;
     QString deviceName;           // non-empty: rename the master playlist

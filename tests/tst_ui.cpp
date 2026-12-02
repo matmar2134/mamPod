@@ -9,6 +9,7 @@
 #include "app/MainWindow.h"
 #include "app/PlaylistSidebar.h"
 #include "app/SyncDialogs.h"
+#include "app/TrackTableView.h"
 #include "device/ChangeSet.h"
 #include "device/DeviceWatcher.h"
 #include "library/TrackFilterProxy.h"
@@ -61,6 +62,7 @@ private Q_SLOTS:
     void editsTableCellsAndReopens();
     void keepsSelectionAndRatesWithStars();
     void blocksTableEditsForReadOnlySnapshot();
+    void dragShowsASmallLabel();
 
 private:
     QTemporaryDir m_tmp;
@@ -555,4 +557,17 @@ void UiTest::blocksTableEditsForReadOnlySnapshot() {
 }
 
 QTEST_MAIN(UiTest)
+void UiTest::dragShowsASmallLabel() {
+    // Dragging songs shows a small label, not a picture of every selected row.
+    QCOMPARE(TrackTableView::dragLabel(1, QStringLiteral("Trill")), QStringLiteral("Trill"));
+    QCOMPARE(TrackTableView::dragLabel(8, QStringLiteral("Trill")), QStringLiteral("8 songs"));
+    TrackTableView view;
+    const QPixmap pixmap = view.dragPixmap(TrackTableView::dragLabel(8, {}));
+    const QSizeF size = pixmap.deviceIndependentSize();
+    QVERIFY(size.width() > 20 && size.width() < 200);
+    QVERIFY(size.height() < 60);
+    // Rounded corners: the corner pixel is see-through.
+    QCOMPARE(pixmap.toImage().pixelColor(0, 0).alpha(), 0);
+}
+
 #include "tst_ui.moc"

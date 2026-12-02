@@ -386,7 +386,9 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
 
     const int deleted = deleteTracks(changes.deleteTracks, &result);
     const int edited = editTracks(changes.edits, &result);
-    const QList<quint64> added = addFiles(changes.addFiles, changes.addOptions, &result);
+    const bool linking = !changes.addLibraryIds.isEmpty() && changes.addLibraryIds.size() == changes.addFiles.size();
+    AddRun run;
+    const QList<quint64> added = addFiles(changes.addFiles, changes.addOptions, &result, linking ? &run : nullptr);
     lap("changes");
 
     QList<PlaylistChange> playlistChanges = changes.playlists;
@@ -436,6 +438,19 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
 
     publish();
     lap("snapshot");
+
+    // Library songs copied by hand: remember which iPod song is which, so
+    // sync keeps them up to date.
+    if (linking) {
+        QList<SyncLink> linked;
+        for (int i = 0; i < run.processed; ++i) {
+            if (run.idsByFile[i] == 0) continue;
+            const QFileInfo source(changes.addFiles[i]);
+            linked.append({run.idsByFile[i], changes.addLibraryIds[i], source.size(),
+                           source.lastModified().toMSecsSinceEpoch()});
+        }
+        if (!linked.isEmpty()) Q_EMIT syncSaved(m_snapshot->device.backupKey, linked, {});
+    }
 
     // Keep a local copy of what was just written (still cached by the OS),
     // so the next backup does not have to read it back over USB.

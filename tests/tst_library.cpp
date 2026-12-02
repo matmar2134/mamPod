@@ -112,6 +112,7 @@ private Q_SLOTS:
     void syncPlans();
     void syncSettingsAndLinksAreStored();
     void syncsToAnIpod();
+    void songsAddedByHandAreKeptUpToDate();
 
 private:
     QString dbPath() const { return m_tmp.filePath(QStringLiteral("data/library.sqlite")); }
@@ -760,6 +761,53 @@ void LibraryTest::syncsToAnIpod() {
     QVERIFY2(r.ok, qPrintable(r.message));
     QCOMPARE(rig.ipod->tracks.size(), 3);
     QVERIFY(!rig.onIpod(QStringLiteral("Three")));
+}
+
+void LibraryTest::songsAddedByHandAreKeptUpToDate() {
+    // Manual sync (the default) keeps library songs copied by hand up to date.
+    const QString root = m_tmp.filePath(QStringLiteral("sync-manual"));
+    QDir(root).removeRecursively();
+    QVERIFY(QDir().mkpath(root + QStringLiteral("/Music")));
+    QString error;
+    QVERIFY2(makeSong(root + QStringLiteral("/Music/01 Hand.mp3"), QStringLiteral("libmp3lame"), QStringLiteral("Hand"),
+                      &error),
+             qPrintable(error));
+    Library lib(root + QStringLiteral("/library.sqlite"));
+    QVERIFY(lib.addFolder(root + QStringLiteral("/Music")).ok);
+    const QString ipodDir = root + QStringLiteral("/iPod");
+    QDir().mkpath(ipodDir);
+    QVERIFY2(test::createVideoIpod(ipodDir, 1, &error), qPrintable(error));
+    SyncRig rig(lib, ipodDir);
+
+    const Track* hand = lib.find(QStringLiteral("Hand"));
+    QVERIFY(hand);
+    ChangeSet copy;
+    copy.addFiles << hand->localPath;
+    copy.addLibraryIds << hand->id;
+    rig.saves = 0;
+    rig.device.applyChanges(copy, QStringLiteral("test"));
+    QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
+    QCOMPARE(rig.saves, 1);
+    QCOMPARE(rig.ipod->tracks.size(), 2);
+
+    rig.planSync();
+    QCOMPARE(rig.settings.mode, SyncMode::Manual);
+    QVERIFY(rig.plan.isEmpty());  // linked, and up to date
+    QCOMPARE(rig.plan.keepUnknown, 1);
+
+    ChangeSet edit;
+    TrackEdit e;
+    e.trackIds = {hand->id};
+    e.fields.insert(TrackField::Title, QStringLiteral("Hand (Live)"));
+    edit.edits << e;
+    QVERIFY2(lib.apply(edit).ok, qPrintable(lib.result.message));
+    rig.planSync();
+    QCOMPARE(rig.plan.updateFiles.size(), 1);
+    QVERIFY(rig.plan.add.isEmpty());
+    QVERIFY(rig.plan.remove.isEmpty());
+    QVERIFY2(rig.sync().ok, qPrintable(rig.result.message));
+    QVERIFY(rig.onIpod(QStringLiteral("Hand (Live)")));
+    QCOMPARE(rig.ipod->tracks.size(), 2);
 }
 
 QTEST_MAIN(LibraryTest)

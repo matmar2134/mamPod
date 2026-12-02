@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(mamPod
-  VERSION 0.1.3
+  VERSION 0.1.4
   DESCRIPTION "Free and open-source iPod manager"
   LANGUAGES C CXX
 )
@@ -142,6 +142,8 @@ add_library(mampod_ui STATIC
   src/app/Preferences.h
   src/app/TrackEditDialog.cpp
   src/app/TrackEditDialog.h
+  src/app/TrackTableView.cpp
+  src/app/TrackTableView.h
   src/library/TrackFilterProxy.cpp
   src/library/TrackFilterProxy.h
   src/library/TrackTableModel.cpp

@@ -7,6 +7,7 @@
 #include "app/Preferences.h"
 #include "app/SyncDialogs.h"
 #include "app/TrackEditDialog.h"
+#include "app/TrackTableView.h"
 #include "device/DeviceSession.h"
 #include "device/DeviceWatcher.h"
 #include "device/Ejector.h"
@@ -472,7 +473,7 @@ void MainWindow::buildUi() {
     });
 
     // --- Track table -------------------------------------------------------
-    m_table = new QTableView(this);
+    m_table = new TrackTableView(this);
     m_table->setModel(m_proxy);
     m_table->setSortingEnabled(true);
     m_table->sortByColumn(TrackTableModel::Artist, Qt::AscendingOrder);
@@ -1256,7 +1257,10 @@ void MainWindow::addLibrarySongsToIpod(const QList<quint64>& trackIds, quint64 p
     }
     ChangeSet set;
     for (quint64 id : trackIds) {
-        if (const auto file = files.constFind(id); file != files.cend()) set.addFiles << *file;
+        if (const auto file = files.constFind(id); file != files.cend()) {
+            set.addFiles << *file;
+            set.addLibraryIds << id;
+        }
     }
     if (set.addFiles.isEmpty()) {
         statusBar()->showMessage(tr("The selected songs are missing from disk."), 8000);

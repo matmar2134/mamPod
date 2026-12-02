@@ -105,6 +105,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 - **Automatic database backup before every change.** Backups are incremental (unchanged files are hard-linked), and any backup can be restored from **Device → Backups**.
 - Stopping a long add operation partway keeps everything added so far
 - **Converted files are kept** (up to 5 GB by default, set in **Edit → Preferences…**), so a song added again, to another iPod or after deleting it, doesn't have to be converted again
+- **Several songs are converted at once**, one per processor core by default; **Edit → Preferences… → Convert songs** sets how many
 
 ### Getting music and data off the iPod
 - Copy selected songs, or the whole iPod, to a folder on the computer, organized as `Artist/Album/01 Title.ext`

@@ -19,6 +19,7 @@
 - Sync saves in batches, so you can stop it and carry on later.
 - Songs that aren't in your library are kept, unless you choose to remove them.
 - Optionally, mamPod offers to sync when an iPod connects. It always asks first.
+- **Plays, skips and ratings come back to the library.** When you plug in an iPod, plays and skips since the last sync are added to the library, and "last played" is updated. A rating changed on the iPod goes to the library, and one changed in the library goes to the iPod at the next sync. If both changed, the iPod wins. Each iPod is counted separately, so no play is counted twice.
 
 ## Device
 
@@ -67,7 +68,7 @@
 
 The [library and sync design](library-and-sync.md#building-it-in-stages) describes the remaining library stages.
 
-- **Library:** play counts, ratings, skips and last-played dates going from the iPod back to your library (in progress). Then importing an iTunes library (`iTunes Library.xml`) and M3U/M3U8/PLS playlists, and creating and editing smart playlists.
+- **Library:** importing an iTunes library (`iTunes Library.xml`) and M3U/M3U8/PLS playlists, and creating and editing smart playlists.
 - **Scrobbling:** direct Last.fm and ListenBrainz scrobbling (today there's a `.scrobbler.log` export).
 - **Devices:** writing to the iPod nano 5G/6G/7G and iPod shuffle (read-only for now).
 - **Metadata and artwork:** look up missing metadata and artwork (MusicBrainz, AcoustID fingerprinting, Cover Art Archive, Discogs).

@@ -120,7 +120,7 @@ private Q_SLOTS:
     void migratesSyncSettingsFromV2();
     void syncsToAnIpod();
     void importsAndSyncsDeviceStats();
-    void adoptedSongsStartWithTheDeviceBaseline();
+    void adoptedSongsBringTheirPlaysToTheLibrary();
     void songsAddedByHandAreKeptUpToDate();
 
 private:
@@ -1089,7 +1089,7 @@ void LibraryTest::importsAndSyncsDeviceStats() {
     QVERIFY(rig.plan.isEmpty());
 }
 
-void LibraryTest::adoptedSongsStartWithTheDeviceBaseline() {
+void LibraryTest::adoptedSongsBringTheirPlaysToTheLibrary() {
     const QString root = m_tmp.filePath(QStringLiteral("sync-adoption-stats"));
     const QString music = root + QStringLiteral("/Music");
     QVERIFY(QDir().mkpath(music));
@@ -1122,19 +1122,27 @@ void LibraryTest::adoptedSongsStartWithTheDeviceBaseline() {
     rig.planSync();
     QCOMPARE(rig.adopted.size(), 1);
     QVERIFY(rig.plan.add.isEmpty());
+    // The iPod's plays aren't overwritten by the library's zero.
+    QVERIFY(rig.plan.updateStats.isEmpty());
 
     // Confirm the link before running the device job, as the window does.
     lib.session.recordSyncLinks(key, rig.adopted, {});
     LibraryDatabase db;
     QVERIFY2(db.open(path, &error), qPrintable(error));
     QCOMPARE(db.syncLinks(key).size(), 1);
-    QCOMPARE(db.syncLinks(key).front().playCount, 7);
-    QCOMPARE(db.syncLinks(key).front().skipCount, 2);
-    QCOMPARE(db.syncLinks(key).front().rating, 4);
-    rig.device.open(ipodDir);
-    QCOMPARE(lib.find(title)->playCount, 0);
-    QCOMPARE(lib.find(title)->skipCount, 0);
-    QCOMPARE(lib.find(title)->rating, 0);
+    QCOMPARE(db.syncLinks(key).front().playCount, 0);
+    QCOMPARE(db.syncLinks(key).front().skipCount, 0);
+    QCOMPARE(db.syncLinks(key).front().rating, 0);
+
+    // The next import brings the iPod's plays, skips and rating over, once.
+    rig.planSync();
+    QCOMPARE(lib.find(title)->playCount, 7);
+    QCOMPARE(lib.find(title)->skipCount, 2);
+    QCOMPARE(lib.find(title)->rating, 4);
+    QVERIFY(rig.plan.updateStats.isEmpty());
+    rig.planSync();
+    QCOMPARE(lib.find(title)->playCount, 7);
+    QVERIFY(rig.plan.isEmpty());
 }
 
 QTEST_MAIN(LibraryTest)

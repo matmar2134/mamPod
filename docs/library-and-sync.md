@@ -1,6 +1,6 @@
 # Design: a library on the computer, and syncing it to the iPod
 
-Status: **accepted**. The open questions were decided by the maintainer (see [Decisions](#decisions)). Stages 1?3 are implemented.
+Status: **accepted**. The open questions were decided by the maintainer (see [Decisions](#decisions)). Stages 1–3 are implemented.
 
 ## Why
 
@@ -115,11 +115,11 @@ The preview dialog shows these counts with expandable lists, the space bar, and 
 
 ### Play counts and ratings back to the library
 
-When an iPod opens with the library loaded, and before planning a sync, mamPod imports stats for songs already linked to the library. Libgpod reads the iPod's \`Play Counts\` file. mamPod adds plays and skips above the last recorded counts and keeps the later last-played date. If a count went down, mamPod records the lower count and adds nothing. Each iPod has its own baseline, so opening it again with the same data adds no plays or skips.
+When an iPod opens with the library loaded, and before planning a sync, mamPod imports stats for songs already linked to the library. libgpod reads the iPod's `Play Counts` file. mamPod adds plays and skips above the last recorded counts and keeps the later last-played date. If a count went down, mamPod records the lower count and adds nothing. Each iPod has its own baseline, so opening it again with the same data adds no plays or skips.
 
 If the iPod rating changed, it wins even if the library rating also changed. If only the library rating changed, sync sends that rating to the iPod. The sync preview lists stats updates separately from tag edits. mamPod records the written values after the iPod database is saved.
 
-Links from 0.1.4 start with a zero baseline, so the first import adds all plays and skips already on the iPod. New copies start with zero counts. When mamPod links a song already on the iPod, it records the song's current stats as the starting point.
+Links from 0.1.4 start with a zero baseline, so the first import adds all plays and skips already on the iPod. New copies start with zero counts. Songs that were already on the iPod (copied by iTunes, for example) also start at zero when mamPod links them, so their plays and skips come into the library once, instead of the first sync overwriting them. Their rating counts as changed on the iPod, so it comes into the library too.
 
 ### Smart playlists
 

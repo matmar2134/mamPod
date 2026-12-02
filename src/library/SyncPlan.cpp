@@ -258,9 +258,11 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             const Track& onIpod = ipod.tracks[found];
             adopted.insert(onIpod.id);
             keptIpod.insert(onIpod.id);
-            plan.adopt.append({onIpod.id, lib.id, lib.sizeBytes, lib.sourceModifiedMs,
-                               onIpod.playCount, onIpod.skipCount, onIpod.rating});
-            planStats(lib, onIpod, plan.adopt.constLast());
+            // The iPod's plays aren't in the library yet: a zero baseline
+            // brings them over at the next import, instead of this sync
+            // overwriting them. The rating baseline is the library's, so a
+            // different rating on the iPod counts as changed there and wins.
+            plan.adopt.append({onIpod.id, lib.id, lib.sizeBytes, lib.sourceModifiedMs, 0, 0, lib.rating});
             plan.ipodTracksByLibrary.insert(lib.id, onIpod.id);
             if (auto fields = differingFields(lib, onIpod); !fields.isEmpty())
                 plan.updateInfo.append(TrackEdit{{onIpod.id}, fields, {}, false});

@@ -165,6 +165,8 @@ private:
     QAction* m_addFolderAction = nullptr;
     QAction* m_addLibraryFolderAction = nullptr;
     QAction* m_rescanLibraryAction = nullptr;
+    QAction* m_importITunesAction = nullptr;
+    QAction* m_importPlaylistAction = nullptr;
     QAction* m_addToIpodAction = nullptr;
     QAction* m_exportSelectedAction = nullptr;
     QAction* m_exportAllAction = nullptr;

@@ -1,6 +1,7 @@
 #include "library/LibrarySession.h"
 
 #include "library/LibraryDatabase.h"
+#include "library/LibraryImport.h"
 #include "media/TagReader.h"
 #include "media/TagWriter.h"
 #include "media/Transcoder.h"
@@ -11,6 +12,7 @@
 #include <QFileInfo>
 #include <QSet>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QtConcurrent/QtConcurrentMap>
 
 #include <algorithm>
@@ -44,7 +46,6 @@ struct ReadResult {
 ReadResult readFile(const FileToRead& file) {
     ReadResult r;
     r.ok = TagReader::read(QDir::toNativeSeparators(file.path), &r.tags, &r.error);
-    r.tags.artwork.clear();  // only whether there is artwork is stored
     return r;
 }
 
@@ -57,7 +58,11 @@ bool readAndSave(LibraryDatabase* db, const QVector<FileToRead>& files, const st
     for (qsizetype start = 0; start < files.size(); start += kBatchSize) {
         if (cancel) break;
         const QVector<FileToRead> batch = files.mid(start, kBatchSize);
-        const QList<ReadResult> results = QtConcurrent::blockingMapped<QList<ReadResult>>(batch, readFile);
+        const auto results = QtConcurrent::blockingMapped<QList<ReadResult>>(batch, [](const FileToRead& file) {
+            auto result = readFile(file);
+            result.tags.artwork.clear();
+            return result;
+        });
         if (!db->transaction()) return false;
         for (qsizetype i = 0; i < batch.size(); ++i) {
             const FileToRead& f = batch[i];
@@ -103,6 +108,84 @@ FileToRead toRead(quint64 id, const QFileInfo& info) {
             info.lastModified().toMSecsSinceEpoch()};
 }
 
+class ImportSongs {
+public:
+    ImportSongs(LibraryDatabase& db, const IpodSnapshot& snapshot, bool matchFallbacks, LibraryImportResult& result)
+        : m_db(db), m_matchFallbacks(matchFallbacks), m_result(result) {
+        for (const Track& track : snapshot.tracks) {
+            index(track.id, track.localPath, track.artist, track.title);
+            if (track.missing) m_missing.insert(track.id);
+        }
+    }
+
+    quint64 byPath(const QString& path) const {
+        return m_paths.value(LibraryDatabase::pathKey(path));
+    }
+
+    quint64 byFileName(const QFileInfo& file) const {
+        return m_names.value(fileNameKey(file.fileName()));
+    }
+
+    quint64 byDisplayTitle(const QString& title) const {
+        return m_titles.value(title.simplified().toCaseFolded());
+    }
+
+    bool markPresent(quint64 id) {
+        return !m_missing.remove(id) || m_db.setMissing(id, false);
+    }
+
+    bool add(const QFileInfo& info, quint64& id, qint64 addedMs = 0) {
+        if (!isLibraryFile(info)) {
+            m_result.skipped << LibrarySession::tr("Unsupported audio file: %1")
+                .arg(QDir::toNativeSeparators(info.filePath()));
+            return true;
+        }
+        const auto file = toRead(0, info);
+        const auto read = readFile(file);
+        if (!read.ok) {
+            m_result.skipped << QStringLiteral("%1: %2").arg(QDir::toNativeSeparators(file.path), read.error);
+            return true;
+        }
+        id = m_db.insertTrack(file.path, file.size, file.modifiedMs, read.tags, addedMs);
+        if (!id) return false;
+        index(id, file.path, read.tags.artist, read.tags.title);
+        ++m_result.songsAdded;
+        return true;
+    }
+
+private:
+    static QString fileNameKey(const QString& name) {
+#ifdef Q_OS_WIN
+        return name.toCaseFolded();
+#else
+        return name;
+#endif
+    }
+
+    static void indexUnique(QHash<QString, quint64>& index, const QString& key, quint64 id) {
+        auto it = index.find(key);
+        if (it == index.end()) index.insert(key, id);
+        else *it = 0;  // Ambiguous, even if one of the songs is missing.
+    }
+
+    void index(quint64 id, const QString& path, const QString& artist, const QString& title) {
+        m_paths.insert(LibraryDatabase::pathKey(path), id);
+        if (!m_matchFallbacks) return;
+        indexUnique(m_names, fileNameKey(QFileInfo(path).fileName()), id);
+        if (!artist.trimmed().isEmpty() && !title.trimmed().isEmpty())
+            indexUnique(m_titles, (artist.trimmed() + QStringLiteral(" - ") + title.trimmed()).simplified().toCaseFolded(),
+                        id);
+    }
+
+    LibraryDatabase& m_db;
+    bool m_matchFallbacks;
+    LibraryImportResult& m_result;
+    QHash<QString, quint64> m_paths;
+    QHash<QString, quint64> m_names;
+    QHash<QString, quint64> m_titles;
+    QSet<quint64> m_missing;
+};
+
 // Library songs keep the artwork flag in sync with the file, so the artwork
 // panel knows whether to ask for it.
 bool hasEmbeddedArtwork(const QString& path) {
@@ -145,6 +228,156 @@ void LibrarySession::close() {
 
 void LibrarySession::publish() {
     m_snapshot = std::make_shared<const IpodSnapshot>(m_db->snapshot());
+}
+
+void LibrarySession::importITunesLibrary(const QString& path) {
+    importFiles({path}, true);
+}
+
+void LibrarySession::importPlaylists(const QStringList& paths) {
+    importFiles(paths, false);
+}
+
+void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
+    m_cancel = false;
+    LibraryImportResult result;
+    if (!m_db) {
+        result.message = tr("The library is not open.");
+        Q_EMIT importFinished(result, m_snapshot);
+        return;
+    }
+    if (!m_db->transaction()) {
+        result.message = tr("Could not start the import: %1").arg(m_db->lastError());
+        Q_EMIT importFinished(result, m_snapshot);
+        return;
+    }
+
+    Q_EMIT progress(tr("Preparing library import…"), 0, 0);
+    ImportSongs songs(*m_db, *m_snapshot, !itunes, result);
+    bool ok = true;
+    QString error;
+    auto savePlaylist = [&](const QString& key, const QString& name, const QList<quint64>& ids) {
+        bool created = false;
+        if (!m_db->replaceImportedPlaylist(key, name, ids, created, &m_cancel)) return false;
+        if (created) ++result.playlistsCreated;
+        else ++result.playlistsUpdated;
+        return true;
+    };
+    if (itunes) {
+        QHash<qint64, quint64> trackIds;
+        QList<ITunesPlaylist> playlists;
+        QString libraryId;
+        const auto readTrack = [&](const ITunesTrack& track) {
+            const QString path = localFileUrl(track.location);
+            if (track.nonMusic || path.isEmpty()) {
+                result.skipped << tr("Non-music or non-file track: %1")
+                    .arg(track.name.isEmpty() ? track.location : track.name);
+                return true;
+            }
+            const QFileInfo file(path);
+            if (!file.isFile()) {
+                result.missing << QDir::toNativeSeparators(path);
+                return true;
+            }
+            quint64 id = songs.byPath(path);
+            const bool existing = id != 0;
+            if (existing && !songs.markPresent(id)) return false;
+            if (!existing && !songs.add(file, id, track.addedMs)) return false;
+            if (!id) return true;
+            if (track.id) trackIds.insert(track.id, id);
+            bool changed = false;
+            const int stars = (track.rating + 10) / 20;
+            if (!m_db->mergeImportedStats(id, stars, track.plays, track.skips, track.playedMs, track.addedMs, changed))
+                return false;
+            if (existing && changed) ++result.statsUpdated;
+            return true;
+        };
+        Q_EMIT progress(tr("Reading iTunes library…"), 0, 0);
+        ok = readITunesLibrary(paths.front(), m_cancel, readTrack,
+                              [&](ITunesPlaylist&& playlist) {
+                                  if (playlist.skipReason.isEmpty()) playlists.append(std::move(playlist));
+                                  else {
+                                      if (playlist.smart) ++result.smartPlaylists;
+                                      result.skipped << QStringLiteral("%1: %2").arg(playlist.skipReason, playlist.name);
+                                  }
+                              },
+                              [&](int done, int total) { Q_EMIT progress(tr("Reading iTunes library…"), done, total); },
+                              libraryId, error);
+        const QString source = libraryId.isEmpty()
+            ? QStringLiteral("file/") + QString::fromLatin1(QUrl::toPercentEncoding(LibraryDatabase::pathKey(paths.front())))
+            : QStringLiteral("id/") + QString::fromLatin1(QUrl::toPercentEncoding(libraryId));
+        QHash<QString, int> sameNames;
+        Q_EMIT progress(tr("Importing iTunes playlists…"), 0, static_cast<int>(playlists.size()));
+        for (qsizetype i = 0; ok && !m_cancel && i < playlists.size(); ++i) {
+            const auto& playlist = playlists[i];
+            QString key = QStringLiteral("itunes/") + source;
+            if (playlist.persistentId.isEmpty()) {
+                const int index = ++sameNames[playlist.name];
+                key += QStringLiteral("/name/%1/%2").arg(QString::fromLatin1(QUrl::toPercentEncoding(playlist.name)))
+                                                       .arg(index);
+            } else {
+                key += QStringLiteral("/id/") + playlist.persistentId;
+            }
+            QList<quint64> ids;
+            for (qint64 track : playlist.tracks) {
+                if (m_cancel) break;
+                if (const auto id = trackIds.value(track)) ids << id;
+            }
+            if (!m_cancel) ok = savePlaylist(key, playlist.name, ids);
+            Q_EMIT progress(tr("Importing iTunes playlists…"), static_cast<int>(i + 1),
+                            static_cast<int>(playlists.size()));
+        }
+    } else {
+        for (const QString& path : paths) {
+            if (m_cancel || !ok) break;
+            const QFileInfo playlist(path);
+            const QString message = tr("Importing %1…").arg(playlist.fileName());
+            Q_EMIT progress(message, 0, 0);
+            QList<PlaylistEntry> entries;
+            if (!readPlaylist(path, m_cancel, entries, error)) {
+                if (!m_cancel) error = tr("%1: %2").arg(playlist.fileName(), error);
+                ok = false;
+                break;
+            }
+            const int total = static_cast<int>(entries.size());
+            QList<quint64> ids;
+            const QString directory = playlist.absolutePath();
+            for (int i = 0; i < total && !m_cancel; ++i) {
+                const auto& entry = entries[i];
+                const QString resolved = resolvePlaylistEntry(entry.location, directory);
+                quint64 id = 0;
+                if (!resolved.isEmpty()) {
+                    id = songs.byPath(resolved);
+                    const QFileInfo file(resolved);
+                    if (!id && file.isFile() && !songs.add(file, id)) {
+                        ok = false;
+                        break;
+                    }
+                    if (!id) id = songs.byFileName(file);
+                }
+                if (!id) id = songs.byDisplayTitle(entry.title);
+                if (id) ids << id;
+                else result.unmatched << QStringLiteral("%1: %2").arg(playlist.fileName(), entry.location);
+                if (i % kBatchSize == 0 || i + 1 == total) Q_EMIT progress(message, i + 1, total);
+            }
+            if (ok && !m_cancel)
+                ok = savePlaylist(QStringLiteral("playlist/") + LibraryDatabase::pathKey(path), playlist.completeBaseName(),
+                                  ids);
+        }
+    }
+
+    if (ok && !m_cancel && m_db->commit()) {
+        result.ok = true;
+        result.message = tr("Import complete");
+        publish();
+    } else {
+        if (error.isEmpty()) error = m_db->lastError();
+        m_db->rollback();
+        result.songsAdded = result.statsUpdated = result.playlistsCreated = result.playlistsUpdated = 0;
+        result.ok = m_cancel;
+        result.message = m_cancel ? tr("Import stopped. No changes were saved.") : tr("Import failed: %1").arg(error);
+    }
+    Q_EMIT importFinished(result, m_snapshot);
 }
 
 void LibrarySession::addFolder(const QString& folder) {

@@ -27,6 +27,19 @@ struct LibraryScanResult {
     QStringList warnings;     // files that could not be read
 };
 
+struct LibraryImportResult {
+    bool ok = false;
+    QString message;
+    int songsAdded = 0;
+    int statsUpdated = 0;
+    int playlistsCreated = 0;
+    int playlistsUpdated = 0;
+    int smartPlaylists = 0;
+    QStringList missing;
+    QStringList unmatched;
+    QStringList skipped;
+};
+
 // The music library on the computer (docs/library-and-sync.md, stage 1).
 //
 // Like DeviceSession, it lives on its own worker thread and the UI talks to it
@@ -73,6 +86,9 @@ public Q_SLOTS:
     // Re-reads changed files, adds new ones and marks missing ones in every
     // library folder. Cheap when nothing changed (size + modification time).
     void rescan();
+    // Imports only the supplied files. Cancellation rolls back the import.
+    void importITunesLibrary(const QString& path);
+    void importPlaylists(const QStringList& paths);
 
     void requestArtwork(quint64 trackId, int size);
     void applyChanges(const mampod::ChangeSet& changes, const QString& description);
@@ -93,6 +109,7 @@ Q_SIGNALS:
     void progress(const QString& message, int done, int total);
     void scanFinished(const mampod::LibraryScanResult& result, const mampod::SnapshotPtr& snapshot,
                       const QStringList& folders);
+    void importFinished(const mampod::LibraryImportResult& result, const mampod::SnapshotPtr& snapshot);
     void changesApplied(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void artworkReady(quint64 trackId, const QImage& image);
     // During a long scan, every few seconds: the library so far, so songs
@@ -106,6 +123,7 @@ Q_SIGNALS:
 
 private:
     void publish();
+    void importFiles(const QStringList& paths, bool itunes);
 
     std::unique_ptr<LibraryDatabase> m_db;
     SnapshotPtr m_snapshot;
@@ -115,3 +133,4 @@ private:
 }  // namespace mampod
 
 Q_DECLARE_METATYPE(mampod::LibraryScanResult)
+Q_DECLARE_METATYPE(mampod::LibraryImportResult)

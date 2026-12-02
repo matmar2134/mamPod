@@ -35,6 +35,7 @@ int main(int argc, char* argv[]) {
     qRegisterMetaType<mampod::ChangeResult>();
     qRegisterMetaType<mampod::RebuildPlan>();
     qRegisterMetaType<mampod::LibraryScanResult>();
+    qRegisterMetaType<mampod::LibraryImportResult>();
     qRegisterMetaType<mampod::SyncSettings>();
     qRegisterMetaType<mampod::SyncPlan>();
     qRegisterMetaType<mampod::SyncJob>();

@@ -84,6 +84,9 @@ Q_SIGNALS:
                       const QStringList& folders);
     void changesApplied(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void artworkReady(quint64 trackId, const QImage& image);
+    // During a long scan, every few seconds: the library so far, so songs
+    // appear while the rest are still being read. scanFinished() follows.
+    void updated(const mampod::SnapshotPtr& snapshot);
 
 private:
     void publish();

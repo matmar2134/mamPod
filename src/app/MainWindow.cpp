@@ -36,6 +36,9 @@
 #include <QLocale>
 #include <QMenu>
 #include <QMenuBar>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QScrollBar>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPointer>
@@ -78,6 +81,78 @@ public:
         auto* editor = new QSpinBox(parent);
         editor->setRange(0, std::max(maximum, index.data(Qt::EditRole).toInt()));
         return editor;
+    }
+
+    // The Rating column shows five stars; clicking one sets the rating, and
+    // clicking the current rating's star again clears it.
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        if (index.column() != TrackTableModel::Rating) {
+            QStyledItemDelegate::paint(painter, option, index);
+            return;
+        }
+        QStyleOptionViewItem opt = option;
+        initStyleOption(&opt, index);
+        opt.text.clear();
+        const QWidget* widget = option.widget;
+        QStyle* style = widget ? widget->style() : QApplication::style();
+        style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, widget);
+
+        const int rating = index.data(Qt::EditRole).toInt();
+        const bool editable = index.flags().testFlag(Qt::ItemIsEditable);
+        const bool hovered = option.state.testFlag(QStyle::State_MouseOver);
+        const QPalette::ColorGroup group =
+            option.state.testFlag(QStyle::State_Enabled) ? QPalette::Normal : QPalette::Disabled;
+        QColor on = option.palette.color(group, option.state.testFlag(QStyle::State_Selected)
+                                                    ? QPalette::HighlightedText
+                                                    : QPalette::Text);
+        if (const QVariant fg = index.data(Qt::ForegroundRole); fg.canConvert<QBrush>())
+            on = fg.value<QBrush>().color();
+        QColor off = on;
+        off.setAlphaF(hovered && editable ? 0.45f : 0.18f);
+
+        painter->save();
+        painter->setFont(option.font);
+        const QRect r = starsRect(option);
+        const int w = starWidth(option);
+        for (int i = 0; i < 5; ++i) {
+            const bool filled = i < rating;
+            if (!filled && !editable) continue;
+            painter->setPen(filled ? on : off);
+            painter->drawText(QRect(r.left() + i * w, r.top(), w, r.height()), Qt::AlignCenter,
+                              QString(QChar(filled ? 0x2605 : 0x2606)));
+        }
+        painter->restore();
+    }
+
+    bool editorEvent(QEvent* event, QAbstractItemModel* model, const QStyleOptionViewItem& option,
+                     const QModelIndex& index) override {
+        if (index.column() == TrackTableModel::Rating && index.flags().testFlag(Qt::ItemIsEditable) &&
+            event->type() == QEvent::MouseButtonRelease) {
+            const auto* mouse = static_cast<QMouseEvent*>(event);
+            const QRect r = starsRect(option);
+            const int x = static_cast<int>(mouse->position().x());
+            if (mouse->button() == Qt::LeftButton && x >= r.left() && x < r.left() + 5 * starWidth(option)) {
+                const int star = (x - r.left()) / starWidth(option) + 1;
+                const int current = index.data(Qt::EditRole).toInt();
+                model->setData(index, QString::number(star == current ? 0 : star), Qt::EditRole);
+                return true;
+            }
+        }
+        return QStyledItemDelegate::editorEvent(event, model, option, index);
+    }
+
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        if (index.column() == TrackTableModel::Rating) size.setWidth(std::max(size.width(), 5 * starWidth(option) + 8));
+        return size;
+    }
+
+private:
+    static int starWidth(const QStyleOptionViewItem& option) {
+        return option.fontMetrics.horizontalAdvance(QChar(0x2605)) + 2;
+    }
+    static QRect starsRect(const QStyleOptionViewItem& option) {
+        return option.rect.adjusted(4, 0, -4, 0);
     }
 };
 
@@ -413,6 +488,11 @@ void MainWindow::buildUi() {
     for (int c = 0; c < TrackTableModel::ColumnCount; ++c) {
         if (widths[c] > 0) header->resizeSection(c, widths[c] * em);
     }
+    // Room for the five clickable rating stars.
+    header->resizeSection(TrackTableModel::Rating,
+                          std::max(header->sectionSize(TrackTableModel::Rating),
+                                   5 * (m_table->fontMetrics().horizontalAdvance(QChar(0x2605)) + 2) + 12));
+    m_table->setMouseTracking(true);  // highlights the stars under the mouse
     // The title column absorbs the remaining width so every column stays visible.
     header->setSectionResizeMode(TrackTableModel::Title, QHeaderView::Stretch);
     header->setStretchLastSection(false);
@@ -655,6 +735,9 @@ void MainWindow::connectLibrary() {
             showResultDetails(this, tr("Library Changes"), result.message, result.warnings, QMessageBox::Warning);
         }
     });
+    connect(m_library, &LibrarySession::updated, this, [this](const SnapshotPtr& snapshot) {
+        if (snapshot) showSnapshot(snapshot);
+    });
     connect(m_library, &LibrarySession::artworkReady, this, [this](quint64 id, const QImage& image) {
         updateArtwork(true, id, image);
     });
@@ -847,15 +930,57 @@ void MainWindow::selectPlaylist(int row) {
     QSettings settings;
     settings.setValue(library ? QStringLiteral("libraryPlaylist") : QStringLiteral("ipodPlaylist"),
                       QStringLiteral("%1/%2").arg(static_cast<int>(pl.kind)).arg(pl.id));
-    if (m_displayedSnapshot != m_snapshot) {
-        m_displayedSnapshot = m_snapshot;
-        m_displayedPlaylist = -1;
-        m_model->setSnapshot(m_snapshot);
-    }
-    if (m_displayedPlaylist != index) {
+    if (m_displayedSnapshot != m_snapshot || m_displayedPlaylist != index) {
+        // A newer version of the list on screen (after an edit, an add or a
+        // scan): keep the selection, the current song and the scroll position.
+        const SnapshotPtr& old = m_displayedSnapshot;
+        const bool sameList = old && m_displayedPlaylist >= 0 && m_displayedPlaylist < old->playlists.size() &&
+                              old->device.isLibrary == d.isLibrary && old->device.mountPoint == d.mountPoint &&
+                              old->playlists[m_displayedPlaylist].kind == pl.kind &&
+                              old->playlists[m_displayedPlaylist].id == pl.id;
+        QSet<quint64> selectedIds;
+        quint64 currentId = 0;
+        int currentColumn = 0;
+        const int scrollY = m_table->verticalScrollBar()->value();
+        const int scrollX = m_table->horizontalScrollBar()->value();
+        if (sameList) {
+            for (const QModelIndex& i : m_table->selectionModel()->selectedRows()) {
+                if (const Track* t = m_model->trackAt(m_proxy->mapToSource(i).row())) selectedIds.insert(t->id);
+            }
+            if (const QModelIndex current = m_table->currentIndex(); current.isValid()) {
+                if (const Track* t = m_model->trackAt(m_proxy->mapToSource(current).row())) currentId = t->id;
+                currentColumn = current.column();
+            }
+        }
+
+        if (m_displayedSnapshot != m_snapshot) {
+            m_displayedSnapshot = m_snapshot;
+            m_model->setSnapshot(m_snapshot);
+        }
         m_displayedPlaylist = index;
         m_model->showPlaylist(index);
-        showArtworkFor(m_player->mountPoint() == d.mountPoint ? m_player->currentTrackId() : 0);
+
+        if (sameList && (!selectedIds.isEmpty() || currentId != 0)) {
+            QItemSelection selection;
+            QModelIndex current;
+            for (int r = 0; r < m_model->rowCount(); ++r) {
+                const Track* t = m_model->trackAt(r);
+                if (!t) continue;
+                if (selectedIds.contains(t->id)) {
+                    const QModelIndex i = m_proxy->mapFromSource(m_model->index(r, 0));
+                    if (i.isValid()) selection.select(i, i);
+                }
+                if (t->id == currentId) current = m_proxy->mapFromSource(m_model->index(r, currentColumn));
+            }
+            if (current.isValid()) m_table->selectionModel()->setCurrentIndex(current, QItemSelectionModel::NoUpdate);
+            m_table->selectionModel()->select(selection, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+        } else if (!sameList) {
+            showArtworkFor(m_player->mountPoint() == d.mountPoint ? m_player->currentTrackId() : 0);
+        }
+        if (sameList) {
+            m_table->verticalScrollBar()->setValue(scrollY);
+            m_table->horizontalScrollBar()->setValue(scrollX);
+        }
     }
     m_infoPanel->setVisible(!library);
     if (!library) m_infoPanel->setDevice(d, static_cast<int>(m_snapshot->tracks.size()));

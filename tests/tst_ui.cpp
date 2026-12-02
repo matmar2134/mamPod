@@ -33,6 +33,7 @@
 #include <QTableView>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QScrollBar>
 #include <QtTest>
 
 using namespace mampod;
@@ -47,6 +48,7 @@ private Q_SLOTS:
     void sortsNaturallyAndFilters();
     void renamesIpodFromDeviceMenu();
     void editsTableCellsAndReopens();
+    void keepsSelectionAndRatesWithStars();
     void blocksTableEditsForReadOnlySnapshot();
 
 private:
@@ -280,6 +282,51 @@ void UiTest::editsTableCellsAndReopens() {
     QCOMPARE(index(TrackTableModel::Title).data().toString(), QStringLiteral("Edited title"));
     QCOMPARE(index(TrackTableModel::Rating).data(Qt::EditRole).toInt(), 4);
     QVERIFY(!model->flags(index(TrackTableModel::Plays)).testFlag(Qt::ItemIsEditable));
+}
+
+void UiTest::keepsSelectionAndRatesWithStars() {
+    const QString dir = m_tmp.filePath(QStringLiteral("keep-selection"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 60, &error), qPrintable(error));
+
+    MainWindow window;
+    window.resize(900, 400);
+    window.show();
+    window.openPath(dir);
+    auto* table = window.findChild<QTableView*>();
+    QVERIFY(table);
+    auto* model = table->model();
+    QTRY_COMPARE(model->rowCount(), 60);
+
+    // Select a song further down, as when working down the list.
+    const int row = 40;
+    table->setFocus();
+    table->setCurrentIndex(model->index(row, TrackTableModel::Title));
+    table->selectRow(row);
+    table->scrollTo(model->index(row, 0), QAbstractItemView::PositionAtCenter);
+    const int scroll = table->verticalScrollBar()->value();
+    QVERIFY(scroll > 0);
+    const QVariant id = model->index(row, 0).data(TrackTableModel::TrackIdRole);
+
+    // Click the third star: rating 3, and the song stays selected where it was.
+    auto clickStar = [&](int star) {
+        const int r = table->currentIndex().row();
+        const QRect cell = table->visualRect(model->index(r, TrackTableModel::Rating));
+        const int w = table->fontMetrics().horizontalAdvance(QChar(0x2605)) + 2;
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, {},
+                          QPoint(cell.left() + 4 + (star - 1) * w + w / 2, cell.center().y()));
+    };
+    clickStar(3);
+    QTRY_COMPARE(model->index(table->currentIndex().row(), TrackTableModel::Rating).data(Qt::EditRole).toInt(), 3);
+    QCOMPARE(table->currentIndex().data(TrackTableModel::TrackIdRole), id);
+    QCOMPARE(table->selectionModel()->selectedRows().size(), 1);
+    QCOMPARE(table->selectionModel()->selectedRows().first().data(TrackTableModel::TrackIdRole), id);
+    QCOMPARE(table->verticalScrollBar()->value(), scroll);
+
+    // Clicking the same star again clears the rating.
+    clickStar(3);
+    QTRY_COMPARE(model->index(table->currentIndex().row(), TrackTableModel::Rating).data(Qt::EditRole).toInt(), 0);
+    QCOMPARE(table->currentIndex().data(TrackTableModel::TrackIdRole), id);
 }
 
 void UiTest::blocksTableEditsForReadOnlySnapshot() {

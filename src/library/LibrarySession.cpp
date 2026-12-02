@@ -7,6 +7,7 @@
 
 #include <QDir>
 #include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFileInfo>
 #include <QSet>
 #include <QStandardPaths>
@@ -20,6 +21,8 @@ namespace {
 
 // Files read in parallel per batch; each batch is saved in one transaction.
 constexpr int kBatchSize = 64;
+// How often a long scan shows the songs read so far.
+constexpr qint64 kUpdateIntervalMs = 3000;
 
 QString plural(qsizetype n, const char* one, const char* many) {
     return QStringLiteral("%1 %2").arg(n).arg(QString::fromLatin1(n == 1 ? one : many));
@@ -243,11 +246,20 @@ void LibrarySession::rescan() {
     // 3. Read the new and changed files.
     QList<quint64> inserted;
     const int total = static_cast<int>(files.size());
+    QElapsedTimer sinceUpdate;
+    sinceUpdate.start();
     if (ok && total > 0) {
         Q_EMIT progress(tr("Reading %1…").arg(plural(total, "song", "songs")), 0, total);
         ok = readAndSave(
             m_db.get(), files, m_cancel,
-            [&](int done) { Q_EMIT progress(tr("Reading songs… %1 of %2").arg(done).arg(total), done, total); },
+            [&](int done) {
+                Q_EMIT progress(tr("Reading songs… %1 of %2").arg(done).arg(total), done, total);
+                if (sinceUpdate.elapsed() >= kUpdateIntervalMs && done < total) {
+                    publish();
+                    Q_EMIT updated(m_snapshot);
+                    sinceUpdate.restart();
+                }
+            },
             &inserted, &result.updated, &result.warnings);
     }
     result.added = static_cast<int>(inserted.size());

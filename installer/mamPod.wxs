@@ -16,8 +16,11 @@
            Compressed="yes">
 
     <!-- Installing a newer version replaces the old one; the user's backups
-         and settings live elsewhere and are kept. -->
-    <MajorUpgrade DowngradeErrorMessage="A newer version of mamPod is already installed." />
+         and settings live elsewhere and are kept. A rebuild with the same
+         version number (staging builds) also replaces it, instead of adding a
+         second "mamPod" under Settings -> Apps. -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  DowngradeErrorMessage="A newer version of mamPod is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/matmar2134/mamPod" />

@@ -21,6 +21,7 @@ private:
     QRadioButton* m_everything;
     QRadioButton* m_selected;
     QCheckBox* m_removeUnknown;
+    QCheckBox* m_syncOnConnect;
     QListWidget* m_playlists;
     QListWidget* m_artists;
     QListWidget* m_albums;

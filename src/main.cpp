@@ -39,6 +39,7 @@ int main(int argc, char* argv[]) {
     qRegisterMetaType<mampod::SyncPlan>();
     qRegisterMetaType<mampod::SyncJob>();
     qRegisterMetaType<QList<mampod::SyncLink>>();
+    qRegisterMetaType<QList<mampod::SyncPlaylistLink>>();
 
     mampod::Preferences::load().applyTheme();
 

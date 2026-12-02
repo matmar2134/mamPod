@@ -80,8 +80,9 @@ public Q_SLOTS:
     // Sync (stage 2). planSync() emits syncPlanned(); nothing is changed.
     void setSyncSettings(const QString& deviceKey, const QString& name, const mampod::SyncSettings& settings);
     void readSyncSettings(const QString& deviceKey);
-    void planSync(const mampod::SnapshotPtr& ipod, const mampod::AddOptions& options);
+    void planSync(const mampod::SnapshotPtr& ipod, const mampod::AddOptions& options, bool onConnect = false);
     // Stores links: adopted songs when a sync starts, then DeviceSession::syncSaved().
+    void finishSync(const QString& deviceKey, const QList<mampod::SyncPlaylistLink>& playlistLinks);
     void recordSyncLinks(const QString& deviceKey, const QList<mampod::SyncLink>& linked,
                          const QList<quint64>& forgotten);
 

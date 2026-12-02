@@ -88,6 +88,7 @@ void UiTest::initTestCase() {
     qRegisterMetaType<SyncPlan>();
     qRegisterMetaType<SyncJob>();
     qRegisterMetaType<QList<SyncLink>>();
+    qRegisterMetaType<QList<SyncPlaylistLink>>();
 }
 
 void UiTest::opensFolderAndShowsSongs() {
@@ -218,6 +219,7 @@ void UiTest::syncSettingsRoundTrip() {
     expected.albums = {SyncSettings::albumKey(song.albumArtist, song.album)};
     expected.genres = {song.genre};
     expected.removeUnknown = true;
+    expected.syncOnConnect = true;
     SyncSettingsDialog dialog(QStringLiteral("Test iPod"), library, expected);
     dialog.show();
     QCOMPARE(dialog.settings(), expected);
@@ -233,7 +235,13 @@ void UiTest::syncSettingsRoundTrip() {
     QVERIFY(!playlists->item(0)->isHidden());
     playlists->item(0)->setCheckState(Qt::Unchecked);
     expected.playlists.clear();
-    dialog.findChild<QCheckBox*>()->click();
+    auto* onConnect = dialog.findChild<QCheckBox*>(QStringLiteral("syncOnConnect"));
+    QVERIFY(onConnect && onConnect->isChecked());
+    onConnect->click();
+    expected.syncOnConnect = false;
+    for (auto* check : dialog.findChildren<QCheckBox*>()) {
+        if (check != onConnect) check->click();
+    }
     expected.removeUnknown = false;
     QCOMPARE(dialog.settings(), expected);
 }
@@ -258,6 +266,7 @@ void UiTest::syncPreviewCountsAndSpace() {
     plan.keptUnknownIds = {2};
     plan.keepUnknown = 1;
     plan.missing = {1};
+    plan.playlists = {{SyncPlaylistChange::Kind::Adopt, {10, 11}, QStringLiteral("Favorites"), {1}}};
     plan.bytesToAdd = 100;
     plan.bytesToRemove = 20;
     plan.freeBytes = 79;
@@ -274,6 +283,7 @@ void UiTest::syncPreviewCountsAndSpace() {
         QStringLiteral("To remove (1)"),
         QStringLiteral("Kept (not from your library) (1)"),
         QStringLiteral("Missing files (skipped) (1)"),
+        QStringLiteral("Playlists (1)"),
     };
     QCOMPARE(tree->topLevelItemCount(), headings.size());
     for (int i = 0; i < headings.size(); ++i) {
@@ -282,6 +292,8 @@ void UiTest::syncPreviewCountsAndSpace() {
     }
     QCOMPARE(tree->topLevelItem(0)->child(0)->text(0), QStringLiteral("iPod song"));
     QCOMPARE(tree->topLevelItem(1)->child(0)->text(0), QStringLiteral("Library song"));
+    QCOMPARE(tree->topLevelItem(8)->child(0)->text(0),
+             QStringLiteral("Adopt existing iPod playlist Favorites"));
     const auto syncButton = [](const SyncPreviewDialog& preview) -> QAbstractButton* {
         auto* buttons = preview.findChild<QDialogButtonBox*>();
         for (auto* button : buttons->buttons()) {
@@ -339,16 +351,17 @@ void UiTest::syncsWithFakeIpod() {
     QTRY_VERIFY(sync->isEnabled());
     QCOMPARE(table->model()->rowCount(), 2);
 
-    enum Step { SetMode, TestCancel, Confirm, CheckAgain, Idle };
+    enum Step { SetMode, OnConnect, TestCancel, Confirm, CheckAgain, Idle };
     Step step = SetMode;
     SyncMode originalMode = SyncMode::Selected;
-    QString added, unchanged;
+    QString added, unchanged, summary;
     QTimer dialogs;
     dialogs.setInterval(10);
     connect(&dialogs, &QTimer::timeout, &window, [&] {
         auto* modal = QApplication::activeModalWidget();
         if (auto* dialog = qobject_cast<SyncSettingsDialog*>(modal); dialog && step == SetMode) {
             originalMode = dialog->settings().mode;
+            dialog->findChild<QCheckBox*>(QStringLiteral("syncOnConnect"))->setChecked(true);
             for (auto* radio : dialog->findChildren<QRadioButton*>()) {
                 if (radio->text() == QStringLiteral("Everything")) radio->click();
             }
@@ -368,6 +381,16 @@ void UiTest::syncsWithFakeIpod() {
                 buttons->button(QDialogButtonBox::Cancel)->click();
             }
         } else if (auto* message = qobject_cast<QMessageBox*>(modal)) {
+            if (step == OnConnect) {
+                summary = message->text();
+                for (auto* button : message->buttons()) {
+                    if (button->text() == QStringLiteral("Review…")) {
+                        step = TestCancel;
+                        button->click();
+                        return;
+                    }
+                }
+            }
             if (step == CheckAgain) unchanged = message->text();
             step = Idle;
             message->done(QMessageBox::Ok);
@@ -377,9 +400,10 @@ void UiTest::syncsWithFakeIpod() {
     settings->trigger();
     QTRY_COMPARE(step, Idle);
     QCOMPARE(originalMode, SyncMode::Manual);
-    step = TestCancel;
-    sync->trigger();
+    step = OnConnect;
+    window.openPath(dir);
     QTRY_COMPARE(step, Idle);
+    QCOMPARE(summary, QStringLiteral("1 to add, 0 to remove"));
     QCOMPARE(added, QStringLiteral("To add (1)"));
     QCOMPARE(table->model()->rowCount(), 2);
     step = Confirm;

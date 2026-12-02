@@ -14,6 +14,9 @@
 #include <QFile>
 #include <QImage>
 #include <QTemporaryDir>
+#include <QSqlDatabase>
+#include <QSqlQuery>
+#include <QScopeGuard>
 #include <QtTest>
 
 using namespace mampod;
@@ -111,6 +114,7 @@ private Q_SLOTS:
     void keptAcrossRestarts();
     void syncPlans();
     void syncSettingsAndLinksAreStored();
+    void migratesSyncSettingsFromV2();
     void syncsToAnIpod();
     void songsAddedByHandAreKeptUpToDate();
 
@@ -553,6 +557,7 @@ void LibraryTest::syncSettingsAndLinksAreStored() {
         settings.albums = {SyncSettings::albumKey(QStringLiteral("Clipse"), QStringLiteral("Hell Hath No Fury"))};
         settings.genres = {QStringLiteral("Hip-Hop")};
         settings.removeUnknown = true;
+        settings.syncOnConnect = true;
         QVERIFY2(db.setSyncSettings(QStringLiteral("SERIAL1"), QStringLiteral("polgePod"), settings),
                  qPrintable(db.lastError()));
         QCOMPARE(db.syncSettings(QStringLiteral("SERIAL1")), settings);
@@ -583,6 +588,58 @@ void LibraryTest::syncSettingsAndLinksAreStored() {
     QCOMPARE(snapshot.tracks[0].sourceModifiedMs, qint64(5));
 }
 
+void LibraryTest::migratesSyncSettingsFromV2() {
+    const QString dir = m_tmp.filePath(QStringLiteral("schema-v2"));
+    const QString path = dir + QStringLiteral("/library.sqlite");
+    const QString key = QStringLiteral("SERIAL1");
+    quint64 trackId;
+    SyncSettings settings;
+    settings.mode = SyncMode::Selected;
+    settings.artists = {QStringLiteral("Library Band")};
+    settings.removeUnknown = true;
+    {
+        LibraryDatabase db;
+        QString error;
+        QVERIFY2(db.open(path, &error), qPrintable(error));
+        trackId = db.insertTrack(QStringLiteral("C:/music/one.mp3"), 100, 5, AudioTags{});
+        QVERIFY(trackId);
+        QVERIFY(db.setSyncSettings(key, QStringLiteral("Test iPod"), settings));
+        QVERIFY(db.setSyncLinks(key, {{123, trackId, 100, 5}}));
+    }
+    // Re-create the v2 schema with its existing settings and song links.
+    const QString connection = QStringLiteral("migration-test");
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    {
+        auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(path);
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(q.exec(QStringLiteral("DROP TABLE device_playlists")));
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN sync_on_connect")));
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=2")));
+    }
+
+    LibraryDatabase migrated;
+    QString error;
+    QVERIFY2(migrated.open(path, &error), qPrintable(error));
+    QCOMPARE(migrated.syncSettings(key), settings);
+    QCOMPARE(migrated.syncLinks(key), QList<SyncLink>({{123, trackId, 100, 5}}));
+    QVERIFY(migrated.syncPlaylistLinks(key).isEmpty());
+    QVERIFY(!migrated.hasSynced(key));
+
+    const QDir backups(dir + QStringLiteral("/library-backups"));
+    const QStringList files = backups.entryList({QStringLiteral("*.sqlite")}, QDir::Files);
+    QCOMPARE(files.size(), 1);
+    auto backup = QSqlDatabase::database(connection, false);
+    backup.close();
+    backup.setDatabaseName(backups.filePath(files.front()));
+    backup.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+    QVERIFY(backup.open());
+    QSqlQuery q(backup);
+    QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
+    QCOMPARE(q.value(0).toInt(), 2);
+}
+
 namespace {
 
 // A DeviceSession on this thread whose sync links go into the library.
@@ -608,6 +665,7 @@ struct SyncRig {
                              ++saves;
                              lib.session.recordSyncLinks(key, linked, forgotten);
                          });
+        QObject::connect(&device, &DeviceSession::syncFinished, &lib.session, &LibrarySession::finishSync);
         QObject::connect(&lib.session, &LibrarySession::syncPlanned,
                          [this](const SyncSettings& s, const SyncPlan& p, const SyncJob& j, const QList<SyncLink>& a) {
                              settings = s;
@@ -630,6 +688,19 @@ struct SyncRig {
         lib.session.recordSyncLinks(job.deviceKey, adopted, {});
         job.batchSize = batchSize;
         device.sync(job);
+        return result;
+    }
+
+    const Playlist* playlist(const QString& name) const {
+        for (const Playlist& p : ipod->playlists) {
+            if (p.name == name) return &p;
+        }
+        return nullptr;
+    }
+
+    QStringList titles(const Playlist& playlist) const {
+        QStringList result;
+        for (int index : playlist.trackIndexes) result.append(ipod->tracks[index].title);
         return result;
     }
 
@@ -677,6 +748,27 @@ void LibraryTest::syncsToAnIpod() {
     const QString key = rig.ipod->device.backupKey;
     QVERIFY(!key.isEmpty());
 
+    const QString favourites = QStringLiteral("Favourites");
+    const QString adopted = QStringLiteral("Road trip");
+    const QString renamed = QStringLiteral("Weekend");
+    const QString ipodOnly = QStringLiteral("iPod only");
+    const quint64 one = lib.find(QStringLiteral("One"))->id;
+    const quint64 three = lib.find(QStringLiteral("Three"))->id;
+    const quint64 originalIpodTrack = rig.ipod->tracks.front().id;
+    ChangeSet libraryLists;
+    libraryLists.playlists = {{PlaylistChange::Kind::Create, 0, favourites, {three, one}},
+                             {PlaylistChange::Kind::Create, 0, adopted, {one}}};
+    QVERIFY2(lib.apply(libraryLists).ok, qPrintable(lib.result.message));
+    ChangeSet ipodLists;
+    ipodLists.playlists = {{PlaylistChange::Kind::Create, 0, adopted, {originalIpodTrack}},
+                          {PlaylistChange::Kind::Create, 0, ipodOnly, {originalIpodTrack}}};
+    rig.device.applyChanges(ipodLists, QStringLiteral("Seed test playlists"));
+    QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
+    QVERIFY(rig.playlist(adopted) && rig.playlist(ipodOnly));
+    const quint64 adoptedId = rig.playlist(adopted)->id;
+    const quint64 ipodOnlyId = rig.playlist(ipodOnly)->id;
+    const auto ipodOnlySongs = rig.titles(*rig.playlist(ipodOnly));
+
     // A new iPod is Manual: nothing to do.
     rig.planSync();
     QCOMPARE(rig.settings.mode, SyncMode::Manual);
@@ -689,6 +781,10 @@ void LibraryTest::syncsToAnIpod() {
     rig.planSync();
     QCOMPARE(rig.plan.add.size(), 4);
     QCOMPARE(rig.job.additions.size(), 4);
+    QCOMPARE(rig.plan.playlists.size(), 2);
+    using Kind = SyncPlaylistChange::Kind;
+    QCOMPARE(rig.plan.playlists[0].kind, Kind::Create);
+    QCOMPARE(rig.plan.playlists[1].kind, Kind::Adopt);
 
     // Stopped while adding the second song: that song finishes, and what
     // was done is kept.
@@ -702,6 +798,11 @@ void LibraryTest::syncsToAnIpod() {
     QVERIFY2(r.message.contains(QStringLiteral("stopped")), qPrintable(r.message));
     QCOMPARE(rig.ipod->tracks.size(), 4);  // 2 of the iPod's own + 2
 
+    QVERIFY(!rig.playlist(favourites));
+    QVERIFY(rig.playlist(adopted));
+    QCOMPARE(rig.playlist(adopted)->id, adoptedId);
+    QCOMPARE(rig.titles(*rig.playlist(adopted)), ipodOnlySongs);
+
     // The next sync carries on.
     rig.planSync();
     QCOMPARE(rig.plan.add.size(), 2);
@@ -713,6 +814,14 @@ void LibraryTest::syncsToAnIpod() {
     QVERIFY(rig.onIpod(QStringLiteral("Two")));
     QCOMPARE(rig.onIpod(QStringLiteral("Two"))->fileType, QStringLiteral("Apple Lossless audio file"));
 
+    QVERIFY(rig.playlist(favourites) && rig.playlist(adopted) && rig.playlist(ipodOnly));
+    const quint64 favouritesId = rig.playlist(favourites)->id;
+    QCOMPARE(rig.titles(*rig.playlist(favourites)), QStringList({QStringLiteral("Three"), QStringLiteral("One")}));
+    QCOMPARE(rig.playlist(adopted)->id, adoptedId);
+    QCOMPARE(rig.titles(*rig.playlist(adopted)), QStringList({QStringLiteral("One")}));
+    QCOMPARE(rig.playlist(ipodOnly)->id, ipodOnlyId);
+    QCOMPARE(rig.titles(*rig.playlist(ipodOnly)), ipodOnlySongs);
+
     // Nothing left to do, and the links survive reopening the iPod.
     rig.device.open(ipodDir);
     rig.planSync();
@@ -723,6 +832,46 @@ void LibraryTest::syncsToAnIpod() {
                                                 .arg(rig.plan.adopt.size())
                                                 .arg(rig.plan.remove.size())
                                                 .arg(rig.plan.removeUnknown.size())));
+
+    // A managed playlist keeps its iPod id when renamed and reordered.
+    // A name match after the first sync leaves the iPod-only playlist alone.
+    const quint64 libraryListId = lib.playlist(favourites)->id;
+    libraryLists.playlists = {{PlaylistChange::Kind::Rename, libraryListId, renamed, {}},
+                             {PlaylistChange::Kind::RemoveTracks, libraryListId, {}, {three}},
+                             {PlaylistChange::Kind::AddTracks, libraryListId, {}, {three}},
+                             {PlaylistChange::Kind::Create, 0, ipodOnly, {one}}};
+    QVERIFY2(lib.apply(libraryLists).ok, qPrintable(lib.result.message));
+    rig.planSync();
+    QCOMPARE(rig.plan.playlists.size(), 2);
+    QCOMPARE(rig.plan.playlists[0].kind, Kind::Update);
+    QCOMPARE(rig.plan.playlists[1].kind, Kind::Create);
+    r = rig.sync();
+    QVERIFY2(r.ok, qPrintable(r.message));
+    QVERIFY(rig.playlist(renamed));
+    QVERIFY(!rig.playlist(favourites));
+    QCOMPARE(rig.playlist(renamed)->id, favouritesId);
+    QCOMPARE(rig.titles(*rig.playlist(renamed)), QStringList({QStringLiteral("One"), QStringLiteral("Three")}));
+
+    // Deleting one library playlist and switching to Selected removes just
+    // the managed copies that are no longer wanted.
+    libraryLists.playlists = {{PlaylistChange::Kind::Delete, lib.playlist(adopted)->id, {}, {}}};
+    QVERIFY2(lib.apply(libraryLists).ok, qPrintable(lib.result.message));
+    auto selected = everything;
+    selected.mode = SyncMode::Selected;
+    selected.playlists = {libraryListId};
+    selected.artists = {QStringLiteral("Library Band")};
+    lib.session.setSyncSettings(key, rig.ipod->device.name, selected);
+    rig.planSync();
+    QCOMPARE(rig.plan.playlists.size(), 2);
+    for (const auto& change : rig.plan.playlists) QCOMPARE(change.kind, Kind::Remove);
+    r = rig.sync();
+    QVERIFY2(r.ok, qPrintable(r.message));
+    QVERIFY(!rig.playlist(adopted));
+    QVERIFY(rig.playlist(ipodOnly));
+    QCOMPARE(rig.playlist(ipodOnly)->id, ipodOnlyId);
+    QCOMPARE(rig.titles(*rig.playlist(ipodOnly)), ipodOnlySongs);
+    rig.planSync();
+    QVERIFY(rig.plan.isEmpty());
 
     // A tag edited in the library changes the file: the iPod copy is replaced.
     ChangeSet edit;
@@ -743,8 +892,8 @@ void LibraryTest::syncsToAnIpod() {
     QVERIFY(rig.plan.isEmpty());
 
     // Songs that didn't come from the library go only when asked.
-    everything.removeUnknown = true;
-    lib.session.setSyncSettings(key, rig.ipod->device.name, everything);
+    selected.removeUnknown = true;
+    lib.session.setSyncSettings(key, rig.ipod->device.name, selected);
     rig.planSync();
     QCOMPARE(rig.plan.removeUnknown.size(), 2);
     r = rig.sync();

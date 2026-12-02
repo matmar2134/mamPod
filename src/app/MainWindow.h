@@ -116,6 +116,8 @@ private:
     void requestSyncSettings();
     void editSyncSettings(const SnapshotPtr& ipod, const SyncSettings& settings);
     void planSync();
+    void planSyncOnConnect();
+    void requestSyncPlan(bool onConnect);
     void previewSync(const SyncSettings& settings, const SyncPlan& plan, const SyncJob& job,
                      const QList<SyncLink>& adoptedLinks);
     void showPreferences();
@@ -190,6 +192,8 @@ private:
     SnapshotPtr m_deviceSnapshot;
     SnapshotPtr m_librarySnapshot;
     SnapshotPtr m_syncPlanningDevice;
+    SnapshotPtr m_syncOnConnectDevice;
+    bool m_syncPlanningOnConnect = false;
     SnapshotPtr m_syncSettingsDevice;
     bool m_syncRunning = false;
     QStringList m_libraryFolders;

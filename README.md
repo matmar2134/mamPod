@@ -30,7 +30,7 @@ When you are done, click **Eject** and wait for "It is now safe to disconnect yo
 | Add music | Drop files or folders onto **Library** or the iPod in the sidebar. **File → Add Songs…** (Ctrl+Shift+A) adds songs to the selected source. |
 | Manage library folders | Open **Edit → Preferences… → Library Folders** to add or remove folders and rescan. |
 | Copy library songs to an iPod | Drag them onto the iPod or one of its playlists, or select them and use **Edit → Add to iPod**. mamPod converts formats the iPod cannot play. |
-| Sync an iPod with your library | Open **Device → Sync Settings…** to choose what goes on the iPod. Then click **Sync iPod** and review the changes and space needed before confirming. |
+| Sync an iPod with your library | Open **Device → Sync Settings…** to choose what goes on the iPod. Sync copies your chosen playlists in order. Click **Sync iPod** to review changes and space before confirming. You can also ask mamPod to offer to sync when that iPod connects. |
 | Play a song | Double-click it, or select it and press Enter. Space pauses. |
 | Edit song info | Press **F2** on a cell or click it again once selected. Right-click the column header to show more fields. For batch edits and artwork, use **Edit → Song Info…** (Ctrl+I). |
 | Rate a song | Click a star in the **Rating** column. Click the current star again to clear the rating. |

@@ -74,6 +74,7 @@ SyncSettingsDialog::SyncSettingsDialog(const QString& deviceName, const IpodSnap
       m_everything(new QRadioButton(tr("Everything"), this)),
       m_selected(new QRadioButton(tr("Selected playlists, artists, albums and genres"), this)),
       m_removeUnknown(new QCheckBox(tr("Remove songs that aren't in my library"), this)),
+      m_syncOnConnect(new QCheckBox(tr("Offer to sync when this iPod connects"), this)),
       m_playlists(new QListWidget(this)),
       m_artists(new QListWidget(this)),
       m_albums(new QListWidget(this)),
@@ -150,6 +151,9 @@ SyncSettingsDialog::SyncSettingsDialog(const QString& deviceName, const IpodSnap
     connect(m_removeUnknown, &QCheckBox::toggled, this, update);
     update();
 
+    m_syncOnConnect->setObjectName(QStringLiteral("syncOnConnect"));
+    m_syncOnConnect->setChecked(settings.syncOnConnect);
+    layout->addWidget(m_syncOnConnect);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -161,6 +165,7 @@ SyncSettings SyncSettingsDialog::settings() const {
     if (m_everything->isChecked()) settings.mode = SyncMode::Everything;
     if (m_selected->isChecked()) settings.mode = SyncMode::Selected;
     settings.removeUnknown = m_removeUnknown->isChecked();
+    settings.syncOnConnect = m_syncOnConnect->isChecked();
     settings.playlists = checkedChoices<quint64>(m_playlists);
     settings.artists = checkedChoices<QString>(m_artists);
     settings.albums = checkedChoices<QString>(m_albums);
@@ -176,7 +181,7 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
     auto* layout = new QVBoxLayout(this);
     auto* tree = new QTreeWidget(this);
     tree->setHeaderHidden(true);
-    tree->setAccessibleName(tr("Songs in this sync"));
+    tree->setAccessibleName(tr("Changes in this sync"));
     tree->setUniformRowHeights(true);
     layout->addWidget(tree, 1);
 
@@ -205,6 +210,22 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
     group(tr("To remove"), plan.remove, ipodSongs);
     group(tr("Kept (not from your library)"), plan.keptUnknownIds, ipodSongs, plan.keepUnknown);
     group(tr("Missing files (skipped)"), plan.missing, librarySongs);
+
+    if (!plan.playlists.isEmpty()) {
+        auto* playlists = group(tr("Playlists"), {}, {}, plan.playlists.size());
+        using Kind = SyncPlaylistChange::Kind;
+        for (const auto& change : plan.playlists) {
+            QString label;
+            switch (change.kind) {
+                case Kind::Create: label = tr("Create %1"); break;
+                case Kind::Update: label = tr("Update %1"); break;
+                case Kind::Remove: label = tr("Remove %1"); break;
+                case Kind::Adopt: label = tr("Adopt existing iPod playlist %1"); break;
+            }
+            new QTreeWidgetItem(playlists, {label.arg(change.name)});
+        }
+        playlists->setExpanded(true);
+    }
 
     const qint64 needed = std::max<qint64>(0, plan.bytesNeeded());
     const QString space = tr("%1 needed · %2 free")

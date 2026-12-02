@@ -101,7 +101,7 @@ Syncing always starts by building a **plan**, without writing anything:
    - **Playlists** to create, update or remove (only playlists that sync manages)
    - **Space**: space needed versus free space, with a warning if it doesn't fit
 
-The preview dialog shows these counts with expandable lists, the space bar, and a **Sync** button. Nothing is written until the user confirms (or, later, if they opt into automatic sync when an iPod is connected).
+The preview dialog shows these counts with expandable lists, the space bar, and a **Sync** button. Sync always asks before writing, including when an iPod connects with the option enabled. If the plan removes songs that are outside the library, mamPod opens the full preview.
 
 > **Decided:** never by default. A per-iPod option "Remove songs that aren't in my library", off by default; when it's on, the preview lists those songs first.
 
@@ -150,7 +150,7 @@ Each stage is useful on its own and ships separately.
 | Stage | What | Rough size |
 | --- | --- | --- |
 | 1 | Library database, folder scanning, browse/search/play/edit in the library, drag songs to an iPod | 1–2 weeks |
-| 2 | Sync settings per iPod, plan + preview, carrying out the plan, resumable, adopting existing iPod songs | 2 weeks |
+| 2 | Implemented. Per-iPod settings, preview, resumable song sync, playlist sync, and an optional prompt on connect | 2 weeks |
 | 3 | Play counts, skips and ratings back to the library | 3–5 days |
 | 4 | Import from iTunes (songs, playlists, stats) and M3U/PLS | 1 week |
 | 5 | Smart playlists in the library and on the iPod, rule editor, iTunes smart playlist import | 1–2 weeks |

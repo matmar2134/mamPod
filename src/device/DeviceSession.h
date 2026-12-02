@@ -87,6 +87,7 @@ Q_SIGNALS:
     // After each database write during a sync: iPod songs now copied from
     // library files, and iPod songs that are gone. The library stores these
     // right away, so a stopped sync carries on where it left off.
+    void syncFinished(const QString& deviceKey, const QList<mampod::SyncPlaylistLink>& playlistLinks);
     void syncSaved(const QString& deviceKey, const QList<mampod::SyncLink>& linked,
                    const QList<quint64>& forgotten);
 
@@ -109,7 +110,7 @@ private:
     QList<quint64> addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result,
                             AddRun* run = nullptr);
     bool writeDatabase(ChangeResult* result);
-    void changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result);
+    QList<quint64> changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result);
     int removeTracksWithoutFiles();
     int addFilesInPlace(const QStringList& files, ChangeResult* result);
 

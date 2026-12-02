@@ -38,6 +38,7 @@
 #include <QScopeGuard>
 #include <QSettings>
 #include <QSpinBox>
+#include <QStatusBar>
 #include <QTableView>
 #include <QTabWidget>
 #include <QTemporaryDir>
@@ -258,9 +259,10 @@ void UiTest::syncPreviewCountsAndSpace() {
 
     SyncPlan plan;
     plan.add = {1};
-    plan.adopt = {{1, 2}};
+    plan.adopt = {{2, 1}};
     plan.updateFiles = {{2, 1}};
     plan.updateInfo = {TrackEdit{{2}, {}, {}, false}};
+    plan.updateStats = {TrackEdit{{2}, {{TrackField::Rating, 3}}, {}, false}};
     plan.remove = {2};
     plan.removeUnknown = {2};
     plan.keptUnknownIds = {2};
@@ -280,6 +282,7 @@ void UiTest::syncPreviewCountsAndSpace() {
         QStringLiteral("Already on the iPod — won't be copied again (1)"),
         QStringLiteral("Changed files to replace (1)"),
         QStringLiteral("Tag updates (1)"),
+        QStringLiteral("Play counts and ratings to update (1)"),
         QStringLiteral("To remove (1)"),
         QStringLiteral("Kept (not from your library) (1)"),
         QStringLiteral("Missing files (skipped) (1)"),
@@ -292,7 +295,7 @@ void UiTest::syncPreviewCountsAndSpace() {
     }
     QCOMPARE(tree->topLevelItem(0)->child(0)->text(0), QStringLiteral("iPod song"));
     QCOMPARE(tree->topLevelItem(1)->child(0)->text(0), QStringLiteral("Library song"));
-    QCOMPARE(tree->topLevelItem(8)->child(0)->text(0),
+    QCOMPARE(tree->topLevelItem(headings.size() - 1)->child(0)->text(0),
              QStringLiteral("Use the iPod's playlist Favorites"));
     const auto syncButton = [](const SyncPreviewDialog& preview) -> QAbstractButton* {
         auto* buttons = preview.findChild<QDialogButtonBox*>();
@@ -415,6 +418,25 @@ void UiTest::syncsWithFakeIpod() {
     sync->trigger();
     QTRY_COMPARE(step, Idle);
     QCOMPARE(unchanged, QStringLiteral("The iPod is already in sync."));
+
+    DeviceSession device;
+    SnapshotPtr ipod;
+    connect(&device, &DeviceSession::opened, [&ipod](const SnapshotPtr& snapshot) { ipod = snapshot; });
+    device.open(dir);
+    QVERIFY(ipod);
+    quint64 trackId = 0;
+    for (const Track& track : ipod->tracks) {
+        if (track.title == QStringLiteral("Sync test song")) trackId = track.id;
+    }
+    QVERIFY(trackId);
+    ChangeSet stats;
+    stats.edits.append({{trackId}, {{TrackField::PlayCount, 12}, {TrackField::SkipCount, 2}}, {}, false});
+    QSignalSpy applied(&device, &DeviceSession::changesApplied);
+    device.applyChanges(stats, QStringLiteral("Simulate iPod plays"));
+    QCOMPARE(applied.size(), 1);
+    QVERIFY(qvariant_cast<ChangeResult>(applied.first().first()).ok);
+    window.openPath(dir);
+    QTRY_VERIFY(window.statusBar()->currentMessage().endsWith(QStringLiteral("12 plays, 2 skips, 0 ratings")));
 }
 
 void UiTest::sortsNaturallyAndFilters() {

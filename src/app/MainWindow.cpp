@@ -624,6 +624,11 @@ void MainWindow::connectSession() {
         m_unreadableMountPoint.clear();
         showSnapshot(snapshot, m_selectDeviceOnOpen);
         m_selectDeviceOnOpen = false;
+        if (m_librarySnapshot) {
+            QMetaObject::invokeMethod(m_library, [library = m_library, snapshot] {
+                library->importDeviceStats(snapshot);
+            });
+        }
         if (openingDevice && snapshot->device.canWrite) {
             m_syncOnConnectDevice = snapshot;
             planSyncOnConnect();
@@ -716,6 +721,9 @@ void MainWindow::connectSession() {
 void MainWindow::connectLibrary() {
     connect(m_session, &DeviceSession::syncSaved, m_library, &LibrarySession::recordSyncLinks, Qt::QueuedConnection);
     connect(m_session, &DeviceSession::syncFinished, m_library, &LibrarySession::finishSync, Qt::QueuedConnection);
+    connect(m_library, &LibrarySession::deviceStatsMessage, this, [this](const QString& message) {
+        statusBar()->showMessage(message, 10000);
+    });
     connect(m_library, &LibrarySession::syncPlanned, this, &MainWindow::previewSync);
     connect(m_library, &LibrarySession::syncSettingsRead, this,
             [this](const QString& key, const SyncSettings& settings) {
@@ -733,6 +741,11 @@ void MainWindow::connectLibrary() {
         m_libraryFolders = folders;
         showSnapshot(snapshot);
         Q_EMIT libraryStateChanged();
+        if (const auto ipod = m_deviceSnapshot) {
+            QMetaObject::invokeMethod(m_library, [library = m_library, ipod] {
+                library->importDeviceStats(ipod);
+            });
+        }
         // Check the folders for new, changed and missing files in the
         // background, without a progress window.
         if (!folders.isEmpty() && !m_libraryBusy) {
@@ -1731,7 +1744,6 @@ void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan,
     if (!ipod) return;
     finishLibraryJob();
     endBusy();
-    statusBar()->clearMessage();
     const bool onConnect = std::exchange(m_syncPlanningOnConnect, false);
     if (ipod != m_deviceSnapshot || job.deviceKey != ipod->device.backupKey) return;
     if (plan.isEmpty()) {
@@ -1748,6 +1760,8 @@ void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan,
                               .arg(plan.add.size()).arg(plan.remove.size());
         if (!plan.updateFiles.isEmpty() || !plan.updateInfo.isEmpty())
             summary += tr(", %1 to update").arg(plan.updateFiles.size() + plan.updateInfo.size());
+        if (!plan.updateStats.isEmpty())
+            summary += tr(", %1 play count and rating updates").arg(plan.updateStats.size());
         if (!plan.adopt.isEmpty()) summary += tr(", %1 to link").arg(plan.adopt.size());
         if (!plan.playlists.isEmpty()) summary += tr(", %1 playlist changes").arg(plan.playlists.size());
 

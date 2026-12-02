@@ -25,6 +25,8 @@ enum class TrackField {
     DiscCount,
     Rating,       // 0..5
     Compilation,  // bool
+    PlayCount,
+    SkipCount,
 };
 
 inline size_t qHash(TrackField field, size_t seed = 0) noexcept {

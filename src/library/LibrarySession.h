@@ -77,7 +77,8 @@ public Q_SLOTS:
     void requestArtwork(quint64 trackId, int size);
     void applyChanges(const mampod::ChangeSet& changes, const QString& description);
 
-    // Sync (stage 2). planSync() emits syncPlanned(); nothing is changed.
+    bool importDeviceStats(const mampod::SnapshotPtr& ipod);
+    // Imports device stats before emitting syncPlanned().
     void setSyncSettings(const QString& deviceKey, const QString& name, const mampod::SyncSettings& settings);
     void readSyncSettings(const QString& deviceKey);
     void planSync(const mampod::SnapshotPtr& ipod, const mampod::AddOptions& options, bool onConnect = false);
@@ -97,6 +98,7 @@ Q_SIGNALS:
     // During a long scan, every few seconds: the library so far, so songs
     // appear while the rest are still being read. scanFinished() follows.
     void updated(const mampod::SnapshotPtr& snapshot);
+    void deviceStatsMessage(const QString& message);
     void syncPlanned(const mampod::SyncSettings& settings, const mampod::SyncPlan& plan, const mampod::SyncJob& job,
                      const QList<mampod::SyncLink>& adopted);
     void syncLinksFailed(const QString& error);

@@ -10,6 +10,8 @@
 #include "library/SyncPlan.h"
 #include "media/TagReader.h"
 
+#include <itdb.h>
+
 #include <QDir>
 #include <QFile>
 #include <QImage>
@@ -31,6 +33,7 @@ public:
             snapshot = s;
             folders = f;
         });
+        QObject::connect(&session, &LibrarySession::updated, [this](const SnapshotPtr& s) { snapshot = s; });
         QObject::connect(&session, &LibrarySession::openFailed, [this](const QString& e) { error = e; });
         QObject::connect(&session, &LibrarySession::scanFinished,
                          [this](const LibraryScanResult& r, const SnapshotPtr& s, const QStringList& f) {
@@ -116,6 +119,8 @@ private Q_SLOTS:
     void syncSettingsAndLinksAreStored();
     void migratesSyncSettingsFromV2();
     void syncsToAnIpod();
+    void importsAndSyncsDeviceStats();
+    void adoptedSongsBringTheirPlaysToTheLibrary();
     void songsAddedByHandAreKeptUpToDate();
 
 private:
@@ -430,7 +435,7 @@ Track song(quint64 id, const QString& artist, const QString& title, qint64 lengt
     return t;
 }
 
-QList<quint64> ids(const QList<SyncPlan::Adoption>& adoptions) {
+QList<quint64> ids(const QList<SyncLink>& adoptions) {
     QList<quint64> result;
     for (const auto& a : adoptions) result << a.libraryTrackId << a.ipodTrackId;
     return result;
@@ -655,7 +660,10 @@ struct SyncRig {
     QList<SyncLink> adopted;
 
     SyncRig(Library& library, const QString& mountPoint) : lib(library) {
-        QObject::connect(&device, &DeviceSession::opened, [this](const SnapshotPtr& s) { ipod = s; });
+        QObject::connect(&device, &DeviceSession::opened, [this](const SnapshotPtr& s) {
+            ipod = s;
+            lib.session.importDeviceStats(s);
+        });
         QObject::connect(&device, &DeviceSession::changesApplied, [this](const ChangeResult& r, const SnapshotPtr& s) {
             result = r;
             ipod = s;
@@ -964,6 +972,177 @@ void LibraryTest::songsAddedByHandAreKeptUpToDate() {
     QVERIFY2(rig.sync().ok, qPrintable(rig.result.message));
     QVERIFY(rig.onIpod(QStringLiteral("Hand (Live)")));
     QCOMPARE(rig.ipod->tracks.size(), 2);
+}
+
+void LibraryTest::importsAndSyncsDeviceStats() {
+    const QString root = m_tmp.filePath(QStringLiteral("sync-stats"));
+    const QString music = root + QStringLiteral("/Music");
+    QVERIFY(QDir().mkpath(music));
+    const QString title = QStringLiteral("Stats");
+    QString error;
+    QVERIFY2(makeSong(music + QStringLiteral("/Stats.mp3"), QStringLiteral("libmp3lame"), title, &error),
+             qPrintable(error));
+    const QString path = root + QStringLiteral("/library.sqlite");
+    Library lib(path);
+    QVERIFY(lib.addFolder(music).ok);
+    const quint64 libraryId = lib.find(title)->id;
+
+    const QString ipodDir = root + QStringLiteral("/iPod");
+    QVERIFY(QDir().mkpath(ipodDir));
+    QVERIFY2(test::createVideoIpod(ipodDir, 1, &error), qPrintable(error));
+    SyncRig rig(lib, ipodDir);
+    ChangeSet copy;
+    copy.addFiles << lib.find(title)->localPath;
+    copy.addLibraryIds << libraryId;
+    rig.device.applyChanges(copy, QStringLiteral("test"));
+    QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
+    QVERIFY(rig.onIpod(title));
+    const quint64 ipodId = rig.onIpod(title)->id;
+    const QString key = rig.ipod->device.backupKey;
+    LibraryDatabase db;
+    QVERIFY2(db.open(path, &error), qPrintable(error));
+    QCOMPARE(db.syncLinks(key).size(), 1);
+    QCOMPARE(db.syncLinks(key).front().playCount, 0);
+
+    const QDateTime played = QDateTime::fromSecsSinceEpoch(1700000000);
+    auto changeDevice = [&](int plays, int skips, int rating, const QDateTime& date) {
+        std::unique_ptr<Itdb_iTunesDB, decltype(&itdb_free)> device(
+            itdb_parse(ipodDir.toUtf8().constData(), nullptr), &itdb_free);
+        QVERIFY(device);
+        Itdb_Track* track = nullptr;
+        for (GList* entry = device->tracks; entry; entry = entry->next) {
+            auto* candidate = static_cast<Itdb_Track*>(entry->data);
+            if (candidate->dbid == ipodId) track = candidate;
+        }
+        QVERIFY(track);
+        track->playcount = plays;
+        track->skipcount = skips;
+        track->rating = rating * ITDB_RATING_STEP;
+        track->time_played = date.toSecsSinceEpoch();
+        QVERIFY(itdb_write(device.get(), nullptr));
+        rig.device.open(ipodDir);
+    };
+    auto rateLibrary = [&](int rating) {
+        ChangeSet edit;
+        edit.edits.append({{libraryId}, {{TrackField::Rating, rating}}, {}, false});
+        QVERIFY(lib.apply(edit).ok);
+    };
+    QSignalSpy messages(&lib.session, &LibrarySession::deviceStatsMessage);
+
+    // The device alone changed the rating. The first open also imports plays and skips.
+    changeDevice(12, 2, 3, played);
+    QCOMPARE(lib.find(title)->playCount, 12);
+    QCOMPARE(lib.find(title)->skipCount, 2);
+    QCOMPARE(lib.find(title)->lastPlayed, played);
+    QCOMPARE(lib.find(title)->rating, 3);
+    QCOMPARE(messages.size(), 1);
+    QVERIFY(messages.front().front().toString().contains(QStringLiteral("12 plays, 2 skips, 1 ratings")));
+    const auto afterImport = lib.snapshot;
+    rig.device.open(ipodDir);
+    QCOMPARE(lib.snapshot.get(), afterImport.get());
+    QCOMPARE(messages.size(), 1);
+
+    // A decrease moves the baselines without subtracting from the library totals.
+    changeDevice(4, 1, 3, played.addSecs(-100));
+    QCOMPARE(lib.find(title)->playCount, 12);
+    QCOMPARE(lib.find(title)->skipCount, 2);
+    QCOMPARE(lib.find(title)->lastPlayed, played);
+    QCOMPARE(db.syncLinks(key).front().playCount, 4);
+    QCOMPARE(db.syncLinks(key).front().skipCount, 1);
+
+    // Both ratings changed. The iPod wins, and plays after a decrease count normally.
+    rateLibrary(5);
+    changeDevice(6, 2, 2, played.addSecs(100));
+    QCOMPARE(lib.find(title)->rating, 2);
+    QCOMPARE(lib.find(title)->playCount, 14);
+    QCOMPARE(lib.find(title)->skipCount, 3);
+    QCOMPARE(lib.find(title)->lastPlayed, played.addSecs(100));
+
+    // Planning imports plays even without reopening the iPod.
+    ChangeSet play;
+    play.edits.append({{ipodId}, {{TrackField::PlayCount, 7}}, {}, false});
+    rig.device.applyChanges(play, QStringLiteral("Simulate a play"));
+    QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
+    QCOMPARE(lib.find(title)->playCount, 14);
+    rig.planSync();
+    QCOMPARE(lib.find(title)->playCount, 15);
+
+    // The library alone changed the rating. The old baseline remains until the write.
+    rateLibrary(4);
+    rig.device.open(ipodDir);
+    QCOMPARE(lib.find(title)->rating, 4);
+    QCOMPARE(db.syncLinks(key).front().rating, 2);
+    rig.planSync();
+    QVERIFY(rig.plan.updateInfo.isEmpty());
+    QCOMPARE(rig.plan.updateStats.size(), 1);
+    QVERIFY2(rig.sync().ok, qPrintable(rig.result.message));
+    QCOMPARE(db.syncLinks(key).front().playCount, 15);
+    QCOMPARE(db.syncLinks(key).front().skipCount, 3);
+    QCOMPARE(db.syncLinks(key).front().rating, 4);
+    rig.device.open(ipodDir);
+    QCOMPARE(rig.onIpod(title)->playCount, 15);
+    QCOMPARE(rig.onIpod(title)->skipCount, 3);
+    QCOMPARE(rig.onIpod(title)->rating, 4);
+    QCOMPARE(lib.find(title)->playCount, 15);
+    QCOMPARE(lib.find(title)->skipCount, 3);
+    rig.planSync();
+    QVERIFY(rig.plan.isEmpty());
+}
+
+void LibraryTest::adoptedSongsBringTheirPlaysToTheLibrary() {
+    const QString root = m_tmp.filePath(QStringLiteral("sync-adoption-stats"));
+    const QString music = root + QStringLiteral("/Music");
+    QVERIFY(QDir().mkpath(music));
+    const QString title = QStringLiteral("Adopted");
+    QString error;
+    QVERIFY2(makeSong(music + QStringLiteral("/Adopted.mp3"), QStringLiteral("libmp3lame"), title, &error),
+             qPrintable(error));
+    const QString path = root + QStringLiteral("/library.sqlite");
+    Library lib(path);
+    QVERIFY(lib.addFolder(music).ok);
+
+    const QString ipodDir = root + QStringLiteral("/iPod");
+    QVERIFY(QDir().mkpath(ipodDir));
+    QVERIFY2(test::createVideoIpod(ipodDir, 1, &error), qPrintable(error));
+    SyncRig rig(lib, ipodDir);
+    ChangeSet copy;
+    copy.addFiles << lib.find(title)->localPath;
+    rig.device.applyChanges(copy, QStringLiteral("test"));
+    QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
+    QVERIFY(rig.onIpod(title));
+    ChangeSet stats;
+    stats.edits.append({{rig.onIpod(title)->id}, {{TrackField::PlayCount, 7}, {TrackField::SkipCount, 2},
+                                               {TrackField::Rating, 4}}, {}, false});
+    rig.device.applyChanges(stats, QStringLiteral("test"));
+    QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
+    const QString key = rig.ipod->device.backupKey;
+    SyncSettings settings;
+    settings.mode = SyncMode::Everything;
+    lib.session.setSyncSettings(key, rig.ipod->device.name, settings);
+    rig.planSync();
+    QCOMPARE(rig.adopted.size(), 1);
+    QVERIFY(rig.plan.add.isEmpty());
+    // The iPod's plays aren't overwritten by the library's zero.
+    QVERIFY(rig.plan.updateStats.isEmpty());
+
+    // Confirm the link before running the device job, as the window does.
+    lib.session.recordSyncLinks(key, rig.adopted, {});
+    LibraryDatabase db;
+    QVERIFY2(db.open(path, &error), qPrintable(error));
+    QCOMPARE(db.syncLinks(key).size(), 1);
+    QCOMPARE(db.syncLinks(key).front().playCount, 0);
+    QCOMPARE(db.syncLinks(key).front().skipCount, 0);
+    QCOMPARE(db.syncLinks(key).front().rating, 0);
+
+    // The next import brings the iPod's plays, skips and rating over, once.
+    rig.planSync();
+    QCOMPARE(lib.find(title)->playCount, 7);
+    QCOMPARE(lib.find(title)->skipCount, 2);
+    QCOMPARE(lib.find(title)->rating, 4);
+    QVERIFY(rig.plan.updateStats.isEmpty());
+    rig.planSync();
+    QCOMPARE(lib.find(title)->playCount, 7);
+    QVERIFY(rig.plan.isEmpty());
 }
 
 QTEST_MAIN(LibraryTest)

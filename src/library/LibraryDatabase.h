@@ -84,6 +84,16 @@ public:
     bool finishSync(const QString& deviceKey, const QList<SyncPlaylistLink>& playlistLinks);
     SyncSettings syncSettings(const QString& deviceKey) const;  // defaults if never set
     bool setSyncSettings(const QString& deviceKey, const QString& name, const SyncSettings& settings);
+    struct StatsImport {
+        qint64 plays = 0;
+        qint64 skips = 0;
+        int ratings = 0;
+        bool libraryChanged = false;
+        bool baselineChanged = false;
+    };
+    // Imports linked songs and advances their baselines in one transaction.
+    bool importDeviceStats(const IpodSnapshot& ipod, StatsImport& result);
+
     QList<SyncLink> syncLinks(const QString& deviceKey) const;
     // Adds or replaces these links, and forgets the given iPod songs.
     bool setSyncLinks(const QString& deviceKey, const QList<SyncLink>& links,

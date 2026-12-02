@@ -1,6 +1,6 @@
 # Design: a library on the computer, and syncing it to the iPod
 
-Status: **accepted**. The open questions were decided by the maintainer (see [Decisions](#decisions)). Stage 1 is being built.
+Status: **accepted**. The open questions were decided by the maintainer (see [Decisions](#decisions)). Stages 1–3 are implemented.
 
 ## Why
 
@@ -49,7 +49,7 @@ Main tables (simplified):
 | `playlists` | Normal and smart playlists; smart playlist rules stored as JSON, using the same fields and operators as the iPod's smart playlist rules |
 | `playlist_items` | Ordered songs in normal playlists |
 | `devices` | Each iPod seen: serial number, name, model, sync settings, last sync |
-| `device_tracks` | For each iPod, which library song is which song on the iPod: iPod track ID, iPod file path, the source file's size and modification time when it was copied, the conversion settings used, and the play count and rating the iPod had after the last sync |
+| `device_tracks` | For each iPod, which library song is which song on the iPod: iPod track ID, iPod file path, the source file's size and modification time when it was copied, the conversion settings used, and the last recorded play count, skip count, and rating for the iPod |
 
 `device_tracks` is the heart of sync. It's how mamPod knows a song on the iPod came from a library file, whether the file has changed since, and which plays and rating changes happened on the iPod since the last sync.
 
@@ -115,14 +115,11 @@ The preview dialog shows these counts with expandable lists, the space bar, and 
 
 ### Play counts and ratings back to the library
 
-At the start of every sync (and when an iPod is opened with a library present):
+When an iPod opens with the library loaded, and before planning a sync, mamPod imports stats for songs already linked to the library. libgpod reads the iPod's `Play Counts` file. mamPod adds plays and skips above the last recorded counts and keeps the later last-played date. If a count went down, mamPod records the lower count and adds nothing. Each iPod has its own baseline, so opening it again with the same data adds no plays or skips.
 
-- **Plays**: libgpod merges the iPod's `Play Counts` file into each track's play count; the difference from the count stored in `device_tracks` after the last sync is the number of new plays. That number is added to the library's play count, last played is set to the later date, and the scrobbler export (already built) can be offered first.
-- **Skips**: the same way.
-- **Ratings**: if the rating on the iPod differs from the one stored after the last sync, the user changed it on the iPod; it wins unless the library rating also changed since, in which case the most recent change wins (the iPod records when).
-- Then sync writes the library's values back to the iPod, so both agree, and stores the new baseline in `device_tracks`.
+If the iPod rating changed, it wins even if the library rating also changed. If only the library rating changed, sync sends that rating to the iPod. The sync preview lists stats updates separately from tag edits. mamPod records the written values after the iPod database is saved.
 
-With several iPods, each has its own baseline, so plays from every iPod are counted exactly once.
+Links from 0.1.4 start with a zero baseline, so the first import adds all plays and skips already on the iPod. New copies start with zero counts. Songs that were already on the iPod (copied by iTunes, for example) also start at zero when mamPod links them, so their plays and skips come into the library once, instead of the first sync overwriting them. Their rating counts as changed on the iPod, so it comes into the library too.
 
 ### Smart playlists
 
@@ -151,7 +148,7 @@ Each stage is useful on its own and ships separately.
 | --- | --- | --- |
 | 1 | Library database, folder scanning, browse/search/play/edit in the library, drag songs to an iPod | 1–2 weeks |
 | 2 | Implemented. Per-iPod settings, preview, resumable song sync, playlist sync, and an optional prompt on connect | 2 weeks |
-| 3 | Play counts, skips and ratings back to the library | 3–5 days |
+| 3 | Implemented. Import plays, skips, ratings and last-played dates, and sync counts and ratings back | 3–5 days |
 | 4 | Import from iTunes (songs, playlists, stats) and M3U/PLS | 1 week |
 | 5 | Smart playlists in the library and on the iPod, rule editor, iTunes smart playlist import | 1–2 weeks |
 
@@ -162,7 +159,6 @@ Tests for every stage run against fake iPods and generated libraries in temporar
 - **Large libraries**: scanning and plan building must stay fast at 100,000 songs. SQLite indexes and incremental scans handle this; the song table already copes with 20,000+.
 - **Wrong matches when adopting existing iPod songs** could skip copying a song that's actually different. Matching rules require artist and length agreement, the preview lists adopted songs, and the user can choose to re-copy them.
 - **Network and external drives** for library folders: files can disappear temporarily; "missing" status instead of deletion covers this.
-- **Two-way rating conflicts** are rare but possible; the rule above is simple and predictable, and the preview can show them.
 
 ## Decisions
 

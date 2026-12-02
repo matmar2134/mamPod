@@ -40,7 +40,7 @@ The first time you change an iPod, mamPod explains that it backs up the iPod's d
 ## Features
 
 - **Library** on your computer: background folder scans, playlists, album art, and tag edits saved to the files.
-- **Sync** everything, or selected playlists, artists, albums and genres, with a preview first. Playlists are kept in order, and songs not from your library are left alone.
+- **Sync** everything, or selected playlists, artists, albums and genres, with a preview first. Playlists are kept in order, songs not from your library are left alone, and plays and ratings from the iPod come back to the library.
 - **Manage the iPod directly:** add, edit, delete, playlists, artwork, ratings and playback.
 - **Automatic conversion** of FLAC, Ogg, Opus, WMA and more to Apple Lossless or AAC, several songs at a time.
 - **Safety:** a backup before every change, one-click restore, and a database rebuild for iPods that show "No Music".

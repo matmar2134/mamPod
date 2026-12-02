@@ -93,6 +93,7 @@ mamPod aims to be fast, modern, and built for iPods first.
 - Copy library songs to the iPod or one of its playlists from the sidebar or Edit menu
 - Sync songs to an iPod on demand. Manual keeps songs you added yourself up to date. You can also sync the whole library or choose songs by playlist, artist, album, or genre.
 - Preview sync changes and check the space needed before confirming. Sync saves in batches, so you can stop and run it again later.
+- Opening an iPod imports new plays, skips, ratings, and last-played dates for linked songs. Sync can send the library counts and ratings back to the iPod.
 - Keep songs outside your library by default. You can choose to remove them when syncing the whole library or selected songs.
 
 ### Device
@@ -150,7 +151,6 @@ The [library and sync design](docs/library-and-sync.md#building-it-in-stages) de
 - Creating and editing smart playlists
 
 ### Device data written back to your library
-- Play counts, ratings, skips, and last-played dates go from the iPod back to your library
 - Direct Last.fm / ListenBrainz scrobbling (today: `.scrobbler.log` export)
 
 ### Device management

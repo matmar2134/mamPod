@@ -535,6 +535,8 @@ int DeviceSession::editTracks(const QList<TrackEdit>& edits, ChangeResult* resul
                     case TrackField::Rating:
                         t->rating = static_cast<guint32>(std::clamp(v.toInt(), 0, 5)) * ITDB_RATING_STEP;
                         break;
+                    case TrackField::PlayCount: t->playcount = v.toUInt(); break;
+                    case TrackField::SkipCount: t->skipcount = v.toUInt(); break;
                     case TrackField::Compilation: t->compilation = v.toBool() ? 1 : 0; break;
                 }
             }
@@ -717,9 +719,20 @@ void DeviceSession::sync(const SyncJob& job) {
     if (removed > 0 && !writeDatabase(&result)) return failed();
     if (!job.removeTracks.isEmpty()) Q_EMIT syncSaved(job.deviceKey, {}, job.removeTracks);
 
-    // 2. Tag updates, written with the first batch of additions.
+    // 2. Tags and stats, written with the first batch of additions.
     const int edited = m_cancel ? 0 : editTracks(job.edits, &result);
     bool unsaved = edited > 0;
+    QList<SyncLink> savedStats;
+    if (unsaved) {
+        for (SyncLink link : job.statsLinks) {
+            const Itdb_Track* track = trackById(link.ipodTrackId);
+            if (!track) continue;
+            link.playCount = static_cast<int>(track->playcount);
+            link.skipCount = static_cast<int>(track->skipcount);
+            link.rating = static_cast<int>(track->rating / ITDB_RATING_STEP);
+            savedStats.append(link);
+        }
+    }
 
     // 3. Additions, in batches.
     int added = 0;
@@ -746,12 +759,17 @@ void DeviceSession::sync(const SyncJob& job) {
         if (!linked.isEmpty() || unsaved) {
             if (!writeDatabase(&result)) return failed();
             unsaved = false;
+            linked.append(savedStats);
+            savedStats.clear();
             Q_EMIT syncSaved(job.deviceKey, linked, {});
         }
         if (run.processed == 0) break;  // stopped before the first song
         start += run.processed;
     }
-    if (unsaved && !writeDatabase(&result)) return failed();
+    if (unsaved) {
+        if (!writeDatabase(&result)) return failed();
+        if (!savedStats.isEmpty()) Q_EMIT syncSaved(job.deviceKey, savedStats, {});
+    }
 
     // Resolve playlist members after additions have been saved. A stopped
     // sync leaves this phase for the next run.

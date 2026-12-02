@@ -39,6 +39,10 @@ struct SyncLink {
     quint64 libraryTrackId = 0;    // 0: came from the library, but that song was removed
     qint64 sourceSize = 0;         // the library file when it was copied
     qint64 sourceModifiedMs = 0;
+    // Last recorded values on this iPod.
+    int playCount = 0;
+    int skipCount = 0;
+    int rating = 0;
     bool operator==(const SyncLink&) const = default;
 };
 
@@ -63,16 +67,15 @@ struct SyncPlan {
     QList<quint64> add;
     // iPod songs that match a wanted library song (copied by iTunes or before
     // the library existed): linked instead of copied again.
-    struct Adoption {
-        quint64 libraryTrackId = 0;
-        quint64 ipodTrackId = 0;
-    };
-    QList<Adoption> adopt;
+    QList<SyncLink> adopt;
     // Linked songs whose library file changed since it was copied: the iPod
     // copy is replaced.
     QList<SyncLink> updateFiles;
     // Tag changes to bring iPod songs in line with the library (iPod track ids).
     QList<TrackEdit> updateInfo;
+    // Stats edits and the corresponding links to refresh after a successful write.
+    QList<TrackEdit> updateStats;
+    QList<SyncLink> statsLinks;
     // iPod songs copied from the library that are no longer wanted.
     QList<quint64> remove;
     // iPod songs that didn't come from the library: removed only when the
@@ -92,7 +95,7 @@ struct SyncPlan {
     bool fits() const { return bytesNeeded() <= freeBytes; }
     bool isEmpty() const {
         return add.isEmpty() && adopt.isEmpty() && updateFiles.isEmpty() && updateInfo.isEmpty() &&
-               remove.isEmpty() && removeUnknown.isEmpty() && playlists.isEmpty();
+               updateStats.isEmpty() && remove.isEmpty() && removeUnknown.isEmpty() && playlists.isEmpty();
     }
 };
 
@@ -119,6 +122,7 @@ struct SyncJob {
     QString deviceKey;             // DeviceInfo::backupKey of the iPod
     QList<quint64> removeTracks;   // iPod track ids, including old copies of changed files
     QList<TrackEdit> edits;
+    QList<SyncLink> statsLinks;
     QList<SyncAddition> additions;
     QList<SyncPlaylistChange> playlists;
     QList<SyncPlaylistLink> retainedPlaylists;
@@ -134,8 +138,6 @@ struct SyncJob {
 
 SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QString& deviceKey,
                     const AddOptions& options);
-// Links for the plan's adopted songs; stored when the user confirms the sync.
-QList<SyncLink> adoptionLinks(const SyncPlan& plan, const IpodSnapshot& library);
 
 }  // namespace mampod
 

@@ -306,17 +306,36 @@ void LibrarySession::readSyncSettings(const QString& deviceKey) {
     Q_EMIT syncSettingsRead(deviceKey, m_db ? m_db->syncSettings(deviceKey) : SyncSettings{});
 }
 
+bool LibrarySession::importDeviceStats(const SnapshotPtr& ipod) {
+    if (!m_db || !ipod) return false;
+    LibraryDatabase::StatsImport imported;
+    if (!m_db->importDeviceStats(*ipod, imported)) {
+        Q_EMIT deviceStatsMessage(tr("Could not import play counts and ratings from %1. %2")
+                                      .arg(ipod->device.name, m_db->lastError()));
+        return false;
+    }
+    if (imported.libraryChanged) {
+        publish();
+        Q_EMIT updated(m_snapshot);
+    }
+    if (imported.libraryChanged || imported.baselineChanged)
+        Q_EMIT deviceStatsMessage(tr("From %1: %2 plays, %3 skips, %4 ratings")
+                                      .arg(ipod->device.name).arg(imported.plays).arg(imported.skips)
+                                      .arg(imported.ratings));
+    return true;
+}
+
 void LibrarySession::planSync(const SnapshotPtr& ipod, const AddOptions& options, bool onConnect) {
     if (!m_db || !m_snapshot || !ipod) return;
     const QString key = ipod->device.backupKey;
     const SyncSettings settings = m_db->syncSettings(key);
-    if (onConnect && !settings.syncOnConnect) {
+    if (!importDeviceStats(ipod) || (onConnect && !settings.syncOnConnect)) {
         Q_EMIT syncPlanned(settings, {}, {}, {});
         return;
     }
     const SyncPlan plan = buildSyncPlan(*m_snapshot, *ipod, settings, m_db->syncLinks(key), options,
                                         m_db->syncPlaylistLinks(key), !m_db->hasSynced(key));
-    Q_EMIT syncPlanned(settings, plan, makeSyncJob(plan, *m_snapshot, key, options), adoptionLinks(plan, *m_snapshot));
+    Q_EMIT syncPlanned(settings, plan, makeSyncJob(plan, *m_snapshot, key, options), plan.adopt);
 }
 
 void LibrarySession::finishSync(const QString& deviceKey, const QList<SyncPlaylistLink>& playlistLinks) {

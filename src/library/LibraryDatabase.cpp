@@ -78,6 +78,8 @@ QString columnFor(TrackField field) {
     case TrackField::DiscCount: return QStringLiteral("disc_count");
     case TrackField::Rating: return QStringLiteral("rating");
     case TrackField::Compilation: return QStringLiteral("compilation");
+    case TrackField::PlayCount: return QStringLiteral("play_count");
+    case TrackField::SkipCount: return QStringLiteral("skip_count");
     }
     return {};
 }
@@ -813,7 +815,8 @@ QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.setForwardOnly(true);
     q.prepare(QStringLiteral(
-        "SELECT ipod_track_id, library_track_id, source_size, source_modified_ms FROM device_tracks "
+        "SELECT ipod_track_id, library_track_id, source_size, source_modified_ms, play_count, skip_count, rating "
+        "FROM device_tracks "
         "WHERE device_id = (SELECT id FROM devices WHERE device_key = ?) ORDER BY rowid"));
     q.addBindValue(deviceKey);
     if (!q.exec()) {
@@ -826,9 +829,89 @@ QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
         link.libraryTrackId = q.value(1).isNull() ? 0 : q.value(1).toULongLong();
         link.sourceSize = q.value(2).toLongLong();
         link.sourceModifiedMs = q.value(3).toLongLong();
+        link.playCount = q.value(4).toInt();
+        link.skipCount = q.value(5).toInt();
+        link.rating = q.value(6).toInt();
         links.append(link);
     }
     return links;
+}
+
+bool LibraryDatabase::importDeviceStats(const IpodSnapshot& ipod, StatsImport& result) {
+    result = {};
+    if (!transaction()) return false;
+    QSqlDatabase db = QSqlDatabase::database(m_connection);
+    QSqlQuery read(db), update(db), baseline(db);
+    auto fail = [this](const QSqlQuery& query) {
+        m_lastError = query.lastError().text();
+        rollback();
+        return false;
+    };
+    if (!read.prepare(QStringLiteral(
+            "SELECT t.id, t.last_played, t.rating, d.play_count, d.skip_count, d.rating "
+            "FROM device_tracks d JOIN tracks t ON t.id = d.library_track_id "
+            "JOIN devices ON devices.id = d.device_id WHERE devices.device_key = ? AND d.ipod_track_id = ?")))
+        return fail(read);
+    if (!update.prepare(QStringLiteral(
+            "UPDATE tracks SET play_count = play_count + ?, skip_count = skip_count + ?, "
+            "last_played = ?, rating = ? WHERE id = ?"))) return fail(update);
+    if (!baseline.prepare(QStringLiteral(
+            "UPDATE device_tracks SET play_count = ?, skip_count = ?, rating = ? "
+            "WHERE device_id = (SELECT id FROM devices WHERE device_key = ?) AND ipod_track_id = ?")))
+        return fail(baseline);
+
+    StatsImport imported;
+    for (const Track& track : ipod.tracks) {
+        const QVariant ipodId = toSqlId(track.id);
+        read.addBindValue(ipod.device.backupKey);
+        read.addBindValue(ipodId);
+        if (!read.exec()) return fail(read);
+        if (!read.next()) {
+            if (read.lastError().isValid()) return fail(read);
+            continue;
+        }
+        const QVariant libraryId = read.value(0);
+        const qint64 lastPlayed = read.value(1).toLongLong();
+        const int libraryRating = read.value(2).toInt();
+        const int plays = read.value(3).toInt();
+        const int skips = read.value(4).toInt();
+        const int rating = read.value(5).toInt();
+        read.finish();
+
+        const qint64 newPlays = std::max<qint64>(0, static_cast<qint64>(track.playCount) - plays);
+        const qint64 newSkips = std::max<qint64>(0, static_cast<qint64>(track.skipCount) - skips);
+        const qint64 played = track.lastPlayed.isValid()
+            ? std::max(lastPlayed, track.lastPlayed.toMSecsSinceEpoch()) : lastPlayed;
+        const int mergedRating = track.rating != rating ? track.rating : libraryRating;
+        const int newBaselineRating = track.rating == mergedRating ? mergedRating : rating;
+        if (newPlays || newSkips || played != lastPlayed || mergedRating != libraryRating) {
+            update.addBindValue(newPlays);
+            update.addBindValue(newSkips);
+            update.addBindValue(played);
+            update.addBindValue(mergedRating);
+            update.addBindValue(libraryId);
+            if (!update.exec()) return fail(update);
+            imported.plays += newPlays;
+            imported.skips += newSkips;
+            imported.ratings += mergedRating != libraryRating;
+            imported.libraryChanged = true;
+        }
+        if (track.playCount != plays || track.skipCount != skips || newBaselineRating != rating) {
+            baseline.addBindValue(track.playCount);
+            baseline.addBindValue(track.skipCount);
+            baseline.addBindValue(newBaselineRating);
+            baseline.addBindValue(ipod.device.backupKey);
+            baseline.addBindValue(ipodId);
+            if (!baseline.exec()) return fail(baseline);
+            imported.baselineChanged = true;
+        }
+    }
+    if (!commit()) {
+        rollback();
+        return false;
+    }
+    result = imported;
+    return true;
 }
 
 bool LibraryDatabase::setSyncLinks(const QString& deviceKey, const QList<SyncLink>& links,
@@ -848,10 +931,12 @@ bool LibraryDatabase::setSyncLinks(const QString& deviceKey, const QList<SyncLin
     }
     QSqlQuery upsert(db);
     upsert.prepare(QStringLiteral(
-        "INSERT INTO device_tracks (device_id, ipod_track_id, library_track_id, source_size, source_modified_ms) "
-        "VALUES (?, ?, ?, ?, ?) ON CONFLICT(device_id, ipod_track_id) DO UPDATE SET "
+        "INSERT INTO device_tracks (device_id, ipod_track_id, library_track_id, source_size, source_modified_ms, "
+        "play_count, skip_count, rating) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(device_id, ipod_track_id) DO UPDATE SET "
         "library_track_id = excluded.library_track_id, source_size = excluded.source_size, "
-        "source_modified_ms = excluded.source_modified_ms"));
+        "source_modified_ms = excluded.source_modified_ms, play_count = excluded.play_count, "
+        "skip_count = excluded.skip_count, rating = excluded.rating"));
     for (const SyncLink& link : links) {
         upsert.addBindValue(id);
         upsert.addBindValue(toSqlId(link.ipodTrackId));
@@ -859,6 +944,9 @@ bool LibraryDatabase::setSyncLinks(const QString& deviceKey, const QList<SyncLin
                                                 : QVariant(QMetaType::fromType<qulonglong>()));
         upsert.addBindValue(link.sourceSize);
         upsert.addBindValue(link.sourceModifiedMs);
+        upsert.addBindValue(link.playCount);
+        upsert.addBindValue(link.skipCount);
+        upsert.addBindValue(link.rating);
         if (!upsert.exec()) {
             m_lastError = upsert.lastError().text();
             return false;

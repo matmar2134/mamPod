@@ -36,8 +36,7 @@ bool selectedBy(const Track& t, const QSet<QString>& artists, const QSet<QString
     return !genres.isEmpty() && genres.contains(folded(t.genre));
 }
 
-// The library's values for the fields sync keeps in step, where the iPod's
-// differ. Ratings and play counts are stage 3.
+// Tag fields whose library and iPod values differ.
 QHash<TrackField, QVariant> differingFields(const Track& lib, const Track& ipod) {
     QHash<TrackField, QVariant> fields;
     auto text = [&](TrackField field, const QString& a, const QString& b) {
@@ -227,6 +226,16 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
         return found;
     };
 
+    auto planStats = [&](const Track& lib, const Track& onIpod, const SyncLink& link) {
+        QHash<TrackField, QVariant> fields;
+        if (lib.playCount != onIpod.playCount) fields.insert(TrackField::PlayCount, lib.playCount);
+        if (lib.skipCount != onIpod.skipCount) fields.insert(TrackField::SkipCount, lib.skipCount);
+        if (lib.rating != onIpod.rating) fields.insert(TrackField::Rating, lib.rating);
+        if (fields.isEmpty()) return;
+        plan.updateStats.append({{onIpod.id}, fields, {}, false});
+        plan.statsLinks.append(link);
+    };
+
     // 3. Each wanted song: already there, adoptable, or to add.
     QSet<quint64> keptIpod;  // iPod songs that stay
     for (int li : std::as_const(wanted)) {
@@ -239,6 +248,7 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
                 plan.updateFiles.append(link);
             } else {
                 plan.ipodTracksByLibrary.insert(lib.id, ipodId);
+                planStats(lib, onIpod, link);
                 if (auto fields = differingFields(lib, onIpod); !fields.isEmpty())
                     plan.updateInfo.append(TrackEdit{{ipodId}, fields, {}, false});
             }
@@ -248,7 +258,9 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             const Track& onIpod = ipod.tracks[found];
             adopted.insert(onIpod.id);
             keptIpod.insert(onIpod.id);
-            plan.adopt.append({lib.id, onIpod.id});
+            plan.adopt.append({onIpod.id, lib.id, lib.sizeBytes, lib.sourceModifiedMs,
+                               onIpod.playCount, onIpod.skipCount, onIpod.rating});
+            planStats(lib, onIpod, plan.adopt.constLast());
             plan.ipodTracksByLibrary.insert(lib.id, onIpod.id);
             if (auto fields = differingFields(lib, onIpod); !fields.isEmpty())
                 plan.updateInfo.append(TrackEdit{{onIpod.id}, fields, {}, false});
@@ -305,7 +317,8 @@ SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QSt
     // The plan already decided what's a duplicate.
     job.options.skipDuplicates = false;
     job.removeTracks = plan.remove + plan.removeUnknown;
-    job.edits = plan.updateInfo;
+    job.edits = plan.updateInfo + plan.updateStats;
+    job.statsLinks = plan.statsLinks;
     job.playlists = plan.playlists;
     job.retainedPlaylists = plan.retainedPlaylists;
     job.ipodTracksByLibrary = plan.ipodTracksByLibrary;
@@ -320,15 +333,6 @@ SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QSt
     }
     for (quint64 id : plan.add) addition(id);
     return job;
-}
-
-QList<SyncLink> adoptionLinks(const SyncPlan& plan, const IpodSnapshot& library) {
-    QList<SyncLink> links;
-    for (const SyncPlan::Adoption& a : plan.adopt) {
-        if (const Track* t = libraryTrack(library, a.libraryTrackId))
-            links.append({a.ipodTrackId, t->id, t->sizeBytes, t->sourceModifiedMs});
-    }
-    return links;
 }
 
 }  // namespace mampod

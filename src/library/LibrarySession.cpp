@@ -297,6 +297,27 @@ void LibrarySession::requestArtwork(quint64 trackId, int size) {
     Q_EMIT artworkReady(trackId, image);
 }
 
+void LibrarySession::setSyncSettings(const QString& deviceKey, const QString& name, const SyncSettings& settings) {
+    if (!m_db || !m_db->setSyncSettings(deviceKey, name, settings))
+        Q_EMIT syncLinksFailed(m_db ? m_db->lastError() : tr("The library is not open."));
+}
+
+void LibrarySession::planSync(const SnapshotPtr& ipod, const AddOptions& options) {
+    if (!m_db || !m_snapshot || !ipod) return;
+    const QString key = ipod->device.backupKey;
+    const SyncSettings settings = m_db->syncSettings(key);
+    const SyncPlan plan = buildSyncPlan(*m_snapshot, *ipod, settings, m_db->syncLinks(key), options);
+    Q_EMIT syncPlanned(settings, plan, makeSyncJob(plan, *m_snapshot, key, options), adoptionLinks(plan, *m_snapshot));
+}
+
+void LibrarySession::recordSyncLinks(const QString& deviceKey, const QList<SyncLink>& linked,
+                                     const QList<quint64>& forgotten) {
+    if (!m_db) return;
+    if (m_db->transaction() && m_db->setSyncLinks(deviceKey, linked, forgotten) && m_db->commit()) return;
+    m_db->rollback();
+    Q_EMIT syncLinksFailed(m_db->lastError());
+}
+
 void LibrarySession::applyChanges(const ChangeSet& changes, const QString& description) {
     Q_UNUSED(description)
     m_cancel = false;

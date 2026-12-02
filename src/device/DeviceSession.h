@@ -1,8 +1,10 @@
 #pragma once
 
 #include "device/ChangeSet.h"
+#include "library/SyncPlan.h"
 #include "library/Track.h"
 
+#include <QDeadlineTimer>
 #include <QHash>
 #include <QImage>
 #include <QObject>
@@ -67,6 +69,10 @@ public Q_SLOTS:
     // entries whose files are gone, adds the files the database doesn't list
     // (in place, nothing is copied), writes it and emits changesApplied.
     void rebuildDatabase(const mampod::RebuildPlan& plan);
+    // Carries out a confirmed sync (docs/library-and-sync.md): a backup,
+    // removals, tag updates, then additions, writing the database every few
+    // songs. syncSaved() follows each write; changesApplied() ends it.
+    void sync(const mampod::SyncJob& job);
 
 Q_SIGNALS:
     void restoreFinished(bool ok, const QString& message);
@@ -78,6 +84,11 @@ Q_SIGNALS:
     void changesApplied(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void backupFinished(bool ok, const QString& message);
     void rebuildScanned(const mampod::RebuildPlan& plan);
+    // After each database write during a sync: iPod songs now copied from
+    // library files, and iPod songs that are gone. The library stores these
+    // right away, so a stopped sync carries on where it left off.
+    void syncSaved(const QString& deviceKey, const QList<mampod::SyncLink>& linked,
+                   const QList<quint64>& forgotten);
 
 private:
     void publish();
@@ -87,7 +98,17 @@ private:
 
     int deleteTracks(const QList<quint64>& ids, ChangeResult* result);
     int editTracks(const QList<TrackEdit>& edits, ChangeResult* result);
-    QList<quint64> addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result);
+    // For sync: which file became which song (0 = not added), stopping
+    // after the deadline, and how far it got.
+    struct AddRun {
+        QVector<quint64> idsByFile;
+        QDeadlineTimer deadline{QDeadlineTimer::Forever};
+        int processed = 0;
+        bool outOfSpace = false;
+    };
+    QList<quint64> addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result,
+                            AddRun* run = nullptr);
+    bool writeDatabase(ChangeResult* result);
     void changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result);
     int removeTracksWithoutFiles();
     int addFilesInPlace(const QStringList& files, ChangeResult* result);

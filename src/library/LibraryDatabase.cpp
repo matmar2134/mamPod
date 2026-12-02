@@ -659,6 +659,16 @@ IpodSnapshot LibraryDatabase::snapshot() const {
 
 namespace {
 
+// iPod track ids (libgpod dbids) are random unsigned 64-bit numbers; SQLite
+// integers are signed. Store the same bits as a signed number.
+QVariant toSqlId(quint64 id) {
+    return QVariant(static_cast<qint64>(id));
+}
+
+quint64 fromSqlId(const QVariant& value) {
+    return static_cast<quint64>(value.toLongLong());
+}
+
 QByteArray selectionJson(const SyncSettings& settings) {
     QJsonArray playlists;
     for (quint64 id : settings.playlists) playlists.append(QString::number(id));
@@ -741,7 +751,7 @@ QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
     q.setForwardOnly(true);
     q.prepare(QStringLiteral(
         "SELECT ipod_track_id, library_track_id, source_size, source_modified_ms FROM device_tracks "
-        "WHERE device_id = (SELECT id FROM devices WHERE device_key = ?) ORDER BY ipod_track_id"));
+        "WHERE device_id = (SELECT id FROM devices WHERE device_key = ?) ORDER BY rowid"));
     q.addBindValue(deviceKey);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
@@ -749,7 +759,7 @@ QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
     }
     while (q.next()) {
         SyncLink link;
-        link.ipodTrackId = q.value(0).toULongLong();
+        link.ipodTrackId = fromSqlId(q.value(0));
         link.libraryTrackId = q.value(1).isNull() ? 0 : q.value(1).toULongLong();
         link.sourceSize = q.value(2).toLongLong();
         link.sourceModifiedMs = q.value(3).toLongLong();
@@ -767,7 +777,7 @@ bool LibraryDatabase::setSyncLinks(const QString& deviceKey, const QList<SyncLin
     remove.prepare(QStringLiteral("DELETE FROM device_tracks WHERE device_id = ? AND ipod_track_id = ?"));
     for (quint64 ipodId : removeIpodTrackIds) {
         remove.addBindValue(id);
-        remove.addBindValue(ipodId);
+        remove.addBindValue(toSqlId(ipodId));
         if (!remove.exec()) {
             m_lastError = remove.lastError().text();
             return false;
@@ -781,7 +791,7 @@ bool LibraryDatabase::setSyncLinks(const QString& deviceKey, const QList<SyncLin
         "source_modified_ms = excluded.source_modified_ms"));
     for (const SyncLink& link : links) {
         upsert.addBindValue(id);
-        upsert.addBindValue(link.ipodTrackId);
+        upsert.addBindValue(toSqlId(link.ipodTrackId));
         upsert.addBindValue(link.libraryTrackId ? QVariant(link.libraryTrackId)
                                                 : QVariant(QMetaType::fromType<qulonglong>()));
         upsert.addBindValue(link.sourceSize);

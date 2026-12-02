@@ -1,6 +1,7 @@
 #pragma once
 
 #include "device/ChangeSet.h"
+#include "library/SyncPlan.h"
 #include "library/Track.h"
 
 #include <QImage>
@@ -76,6 +77,13 @@ public Q_SLOTS:
     void requestArtwork(quint64 trackId, int size);
     void applyChanges(const mampod::ChangeSet& changes, const QString& description);
 
+    // Sync (stage 2). planSync() emits syncPlanned(); nothing is changed.
+    void setSyncSettings(const QString& deviceKey, const QString& name, const mampod::SyncSettings& settings);
+    void planSync(const mampod::SnapshotPtr& ipod, const mampod::AddOptions& options);
+    // Stores links: adopted songs when a sync starts, then DeviceSession::syncSaved().
+    void recordSyncLinks(const QString& deviceKey, const QList<mampod::SyncLink>& linked,
+                         const QList<quint64>& forgotten);
+
 Q_SIGNALS:
     void opened(const mampod::SnapshotPtr& snapshot, const QStringList& folders);
     void openFailed(const QString& error);
@@ -87,6 +95,9 @@ Q_SIGNALS:
     // During a long scan, every few seconds: the library so far, so songs
     // appear while the rest are still being read. scanFinished() follows.
     void updated(const mampod::SnapshotPtr& snapshot);
+    void syncPlanned(const mampod::SyncSettings& settings, const mampod::SyncPlan& plan, const mampod::SyncJob& job,
+                     const QList<mampod::SyncLink>& adopted);
+    void syncLinksFailed(const QString& error);
 
 private:
     void publish();

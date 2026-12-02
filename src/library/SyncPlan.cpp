@@ -207,4 +207,44 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
     return plan;
 }
 
+namespace {
+
+const Track* libraryTrack(const IpodSnapshot& library, quint64 id) {
+    const int index = library.indexOf(id);
+    return index >= 0 ? &library.tracks[index] : nullptr;
+}
+
+}  // namespace
+
+SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QString& deviceKey,
+                    const AddOptions& options) {
+    SyncJob job;
+    job.deviceKey = deviceKey;
+    job.options = options;
+    // The plan already decided what's a duplicate.
+    job.options.skipDuplicates = false;
+    job.removeTracks = plan.remove + plan.removeUnknown;
+    job.edits = plan.updateInfo;
+    auto addition = [&](quint64 libraryId) {
+        if (const Track* t = libraryTrack(library, libraryId))
+            job.additions.append({t->id, t->localPath, t->sizeBytes, t->sourceModifiedMs});
+    };
+    // Changed files: the old copy goes, the new one comes.
+    for (const SyncLink& link : plan.updateFiles) {
+        job.removeTracks.append(link.ipodTrackId);
+        addition(link.libraryTrackId);
+    }
+    for (quint64 id : plan.add) addition(id);
+    return job;
+}
+
+QList<SyncLink> adoptionLinks(const SyncPlan& plan, const IpodSnapshot& library) {
+    QList<SyncLink> links;
+    for (const SyncPlan::Adoption& a : plan.adopt) {
+        if (const Track* t = libraryTrack(library, a.libraryTrackId))
+            links.append({a.ipodTrackId, t->id, t->sizeBytes, t->sourceModifiedMs});
+    }
+    return links;
+}
+
 }  // namespace mampod

@@ -517,8 +517,14 @@ int DeviceSession::editTracks(const QList<TrackEdit>& edits, ChangeResult* resul
     return static_cast<int>(touched.size());
 }
 
-QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result) {
+QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result,
+                                       AddRun* run) {
     QList<quint64> added;
+    if (run) {
+        run->idsByFile = QVector<quint64>(files.size(), 0);
+        run->processed = 0;
+        run->outOfSpace = false;
+    }
     if (files.isEmpty()) return added;
 
     QTemporaryDir workDir;
@@ -555,6 +561,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
     int next = 0;  // first file whose preparation hasn't been collected
     for (; next < total; ++next) {
         if (m_cancel || next >= submitted) break;
+        if (run && next > 0 && run->deadline.hasExpired()) break;
         const QString& source = files[next];
         const QString name = QFileInfo(source).fileName();
         submitUpTo(next + 1 + lookAhead);
@@ -591,6 +598,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
         if (storage.bytesAvailable() < size + kFreeSpaceMargin) {
             result->warnings << tr("%1: not enough free space on the iPod").arg(name);
             if (p.temporaryCopy) QFile::remove(p.fileToCopy);
+            if (run) run->outOfSpace = true;
             ++next;
             break;
         }
@@ -615,7 +623,9 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
         m_tracks.insert(t->dbid, t);
         existing.insert(p.key);
         added.append(t->dbid);
+        if (run) run->idsByFile[next] = t->dbid;
     }
+    if (run) run->processed = next;
 
     // Stopped early: wait for conversions already started and remove their
     // temporary files (cached ones stay in the cache).
@@ -624,6 +634,93 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
         if (p.temporaryCopy) QFile::remove(p.fileToCopy);
     }
     return added;
+}
+
+bool DeviceSession::writeDatabase(ChangeResult* result) {
+    Q_EMIT progress(tr("Writing the iPod database…"), 0, 0);
+    GError* error = nullptr;
+    if (itdb_write(m_db, &error)) return true;
+    result->ok = false;
+    result->message = tr("Writing the database failed: %1\nA backup from just before this change is in %2.")
+                          .arg(errorText(error, "unknown error"), QDir::toNativeSeparators(result->backupPath));
+    // Reload what is actually on the device.
+    const QString mp = m_mountPoint;
+    open(mp);
+    return false;
+}
+
+void DeviceSession::sync(const SyncJob& job) {
+    ChangeResult result;
+    m_cancel = false;
+    if (!m_db || !m_snapshot) {
+        result.message = tr("No iPod is open.");
+        Q_EMIT changesApplied(result, m_snapshot);
+        return;
+    }
+    if (!m_snapshot->device.canWrite) {
+        result.message = m_snapshot->device.writeBlocker;
+        Q_EMIT changesApplied(result, m_snapshot);
+        return;
+    }
+    Q_EMIT progress(tr("Backing up the iPod database…"), 0, 0);
+    if (!backupBeforeWrite(tr("Before sync"), &result)) {
+        Q_EMIT changesApplied(result, m_snapshot);
+        return;
+    }
+    auto failed = [&] { Q_EMIT changesApplied(result, m_snapshot); };
+
+    // 1. Removals first, to make room; written straight away.
+    const int removed = deleteTracks(job.removeTracks, &result);
+    if (removed > 0 && !writeDatabase(&result)) return failed();
+    if (!job.removeTracks.isEmpty()) Q_EMIT syncSaved(job.deviceKey, {}, job.removeTracks);
+
+    // 2. Tag updates, written with the first batch of additions.
+    const int edited = m_cancel ? 0 : editTracks(job.edits, &result);
+    bool unsaved = edited > 0;
+
+    // 3. Additions, in batches.
+    int added = 0;
+    bool outOfSpace = false;
+    const int total = static_cast<int>(job.additions.size());
+    const int batchSize = std::max(1, job.batchSize);
+    for (int start = 0; start < total && !m_cancel && !outOfSpace;) {
+        const QList<SyncAddition> batch = job.additions.mid(start, batchSize);
+        QStringList files;
+        for (const SyncAddition& a : batch) files << a.path;
+        AddRun run;
+        run.deadline = QDeadlineTimer(std::max<qint64>(1, job.batchMs));
+        addFiles(files, job.options, &result, &run);
+        QList<SyncLink> linked;
+        for (int i = 0; i < run.processed; ++i) {
+            if (run.idsByFile[i] == 0) continue;
+            const SyncAddition& a = batch[i];
+            linked.append({run.idsByFile[i], a.libraryTrackId, a.sourceSize, a.sourceModifiedMs});
+        }
+        added += static_cast<int>(linked.size());
+        outOfSpace = run.outOfSpace;
+        if (!linked.isEmpty() || unsaved) {
+            if (!writeDatabase(&result)) return failed();
+            unsaved = false;
+            Q_EMIT syncSaved(job.deviceKey, linked, {});
+        }
+        if (run.processed == 0) break;  // stopped before the first song
+        start += run.processed;
+    }
+    if (unsaved && !writeDatabase(&result)) return failed();
+
+    QStringList summary;
+    if (added) summary << tr("%1 added").arg(plural(added, "song", "songs"));
+    if (edited) summary << tr("%1 updated").arg(plural(edited, "song", "songs"));
+    if (removed) summary << tr("%1 removed").arg(plural(removed, "song", "songs"));
+    if (outOfSpace) summary << tr("stopped: the iPod is full");
+    else if (m_cancel) summary << tr("stopped before finishing");
+    result.ok = true;
+    result.message = summary.isEmpty() ? tr("The iPod is already in sync") : tr("Synced: %1").arg(summary.join(QStringLiteral(", ")));
+    if (removed || edited || added) {
+        publish();
+        BackupManager::refreshBaseline(m_mountPoint, m_snapshot->device.backupKey);
+    }
+    Q_EMIT changesApplied(result, m_snapshot);
 }
 
 void DeviceSession::changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result) {

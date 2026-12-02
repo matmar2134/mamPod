@@ -4,6 +4,7 @@
 #include "library/Track.h"
 
 #include <QList>
+#include <QMetaType>
 #include <QString>
 #include <QStringList>
 
@@ -86,4 +87,36 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
 // Estimated size of a library song once on the iPod (after conversion).
 qint64 estimatedSizeOnIpod(const Track& libraryTrack, const AddOptions& options);
 
+// What the device thread does for a confirmed plan (DeviceSession::sync).
+struct SyncAddition {
+    quint64 libraryTrackId = 0;
+    QString path;
+    qint64 sourceSize = 0;
+    qint64 sourceModifiedMs = 0;
+};
+
+struct SyncJob {
+    QString deviceKey;             // DeviceInfo::backupKey of the iPod
+    QList<quint64> removeTracks;   // iPod track ids, including old copies of changed files
+    QList<TrackEdit> edits;
+    QList<SyncAddition> additions;
+    AddOptions options;
+    // The iPod database is written after this many added songs, or this long,
+    // whichever comes first, so a stopped sync keeps what it did.
+    int batchSize = 50;
+    qint64 batchMs = 2 * 60 * 1000;
+
+    bool isEmpty() const { return removeTracks.isEmpty() && edits.isEmpty() && additions.isEmpty(); }
+};
+
+SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QString& deviceKey,
+                    const AddOptions& options);
+// Links for the plan's adopted songs; stored when the user confirms the sync.
+QList<SyncLink> adoptionLinks(const SyncPlan& plan, const IpodSnapshot& library);
+
 }  // namespace mampod
+
+Q_DECLARE_METATYPE(mampod::SyncSettings)
+Q_DECLARE_METATYPE(mampod::SyncPlan)
+Q_DECLARE_METATYPE(mampod::SyncJob)
+Q_DECLARE_METATYPE(QList<mampod::SyncLink>)

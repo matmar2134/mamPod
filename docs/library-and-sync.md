@@ -1,6 +1,6 @@
 # Design: a library on the computer, and syncing it to the iPod
 
-Status: **draft for review**. Nothing here is built yet. Decisions marked **Decision needed** are open questions for the maintainer.
+Status: **accepted**. The open questions were decided by the maintainer (see [Decisions](#decisions)). Stage 1 is being built.
 
 ## Why
 
@@ -83,7 +83,7 @@ Each iPod has sync settings, stored in `devices`:
 
 Plus options: convert lossless to ALAC/AAC (today's preference, per iPod), and "only songs that fit" (fill the iPod in a sensible order — playlists first, then highest rated — when everything doesn't fit).
 
-> **Decision needed:** Should a new iPod default to **Manual** (safest, matches today) or **Everything**? Proposal: Manual, with a clear "Sync this iPod with your library…" button that walks through the choice.
+> **Decided:** a new iPod defaults to **Manual**, with a clear "Sync this iPod with your library…" button that walks through the choice of Everything or Selected.
 
 ### Building the plan
 
@@ -103,7 +103,7 @@ Syncing always starts by building a **plan**, without writing anything:
 
 The preview dialog shows these counts with expandable lists, the space bar, and a **Sync** button. Nothing is written until the user confirms (or, later, if they opt into automatic sync when an iPod is connected).
 
-> **Decision needed:** Should iPod songs that aren't in the library ever be removed by sync? Proposal: never by default; an explicit per-iPod option "Remove songs that aren't in my library", off by default, and the preview lists them first.
+> **Decided:** never by default. A per-iPod option "Remove songs that aren't in my library", off by default; when it's on, the preview lists those songs first.
 
 ### Carrying out the plan
 
@@ -164,9 +164,9 @@ Tests for every stage run against fake iPods and generated libraries in temporar
 - **Network and external drives** for library folders: files can disappear temporarily; "missing" status instead of deletion covers this.
 - **Two-way rating conflicts** are rare but possible; the rule above is simple and predictable, and the preview can show them.
 
-## Open questions
+## Decisions
 
-1. Default sync mode for a new iPod: Manual (proposed) or Everything?
-2. Should sync ever remove iPod songs that aren't in the library? (Proposed: only with an explicit option, off by default.)
-3. Write ratings into files' tags too (for other players), or keep them in mamPod's database only? (Proposed: database only for now.)
-4. Automatic sync when an iPod is plugged in: offer it in stage 2, or leave it for later? (Proposed: stage 2, off by default, still showing a short summary.)
+1. **Default sync mode for a new iPod:** Manual, with the option to choose Everything or Selected.
+2. **Removing iPod songs that aren't in the library:** off by default, with a per-iPod option to turn it on.
+3. **Ratings in file tags:** no; ratings stay in mamPod's database for now.
+4. **Automatic sync when an iPod is plugged in:** offered in stage 2 as an option, off by default, still showing a short summary.

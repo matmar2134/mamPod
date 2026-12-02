@@ -179,27 +179,6 @@ Track readTrack(const Itdb_Track* t) {
     return track;
 }
 
-// Songs whose artist and title match and whose lengths are within 3 seconds.
-QVector<int> findDuplicates(const QVector<Track>& tracks) {
-    QHash<QString, QVector<int>> groups;
-    for (int i = 0; i < tracks.size(); ++i) {
-        const Track& t = tracks[i];
-        if (t.title.isEmpty()) continue;
-        groups[t.artist.toCaseFolded() + u'\x1f' + t.title.toCaseFolded()].append(i);
-    }
-    QVector<int> result;
-    for (const QVector<int>& group : std::as_const(groups)) {
-        if (group.size() < 2) continue;
-        for (int a : group) {
-            const bool dup = std::any_of(group.begin(), group.end(), [&](int b) {
-                return a != b && std::abs(tracks[a].lengthMs - tracks[b].lengthMs) <= 3000;
-            });
-            if (dup) result.append(a);
-        }
-    }
-    return result;
-}
-
 // Tries to decode the artwork of a few songs that have some. False only if
 // songs have artwork and none of the samples can be decoded.
 bool artworkReadable(Itdb_iTunesDB* db) {
@@ -341,7 +320,7 @@ IpodSnapshot IpodDatabase::buildSnapshot(Itdb_iTunesDB* db, const QString& mount
                            "If it went missing, restore a backup from Device → Backups.");
     }
 
-    if (QVector<int> duplicates = findDuplicates(snapshot.tracks); !duplicates.isEmpty()) {
+    if (QVector<int> duplicates = findDuplicateTracks(snapshot.tracks); !duplicates.isEmpty()) {
         Playlist dup;
         dup.kind = Playlist::Kind::Duplicates;
         dup.name = QStringLiteral("Possible Duplicates");

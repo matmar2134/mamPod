@@ -111,7 +111,7 @@ target_compile_definitions(mampod_core PUBLIC
   MAMPOD_VERSION="${PROJECT_VERSION}"
   QT_NO_KEYWORDS  # GLib headers use "signals" as an identifier
 )
-target_link_libraries(mampod_core PUBLIC Qt6::Core Qt6::Gui Qt6::Sql mampod_gpod PkgConfig::GDK_PIXBUF PkgConfig::TAGLIB)
+target_link_libraries(mampod_core PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Concurrent mampod_gpod PkgConfig::GDK_PIXBUF PkgConfig::TAGLIB)
 target_link_libraries(mampod_core PRIVATE Qt6::Concurrent)
 if(WIN32)
   target_link_libraries(mampod_core PUBLIC setupapi cfgmgr32)

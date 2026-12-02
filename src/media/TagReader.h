@@ -26,6 +26,10 @@ struct AudioTags {
     QByteArray artwork;   // embedded front cover (JPEG/PNG), if any
 };
 
+// The path to hand to TagLib: on Windows, paths longer than the old 260
+// character limit get the \?\ prefix so they can still be opened.
+QString longPathSafe(const QString& path);
+
 // Reads tags and audio properties with TagLib.
 class TagReader {
 public:

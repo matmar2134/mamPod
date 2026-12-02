@@ -1,12 +1,93 @@
 #pragma once
 
+#include "device/ChangeSet.h"
+#include "library/Track.h"
+#include "media/TagReader.h"
+
+#include <QHash>
+#include <QList>
+#include <QString>
+#include <QStringList>
+#include <QVariant>
+
 namespace mampod {
 
-// SQLite storage for the library. Used only by LibrarySession, on its thread.
+// SQLite storage for the library (docs/library-and-sync.md). Not thread-safe:
+// each instance has its own connection and is used on one thread only
+// (LibrarySession's worker thread).
+//
+// Paths are stored absolute, with forward slashes. Lookups use a key that is
+// case-folded on Windows, where file names are not case-sensitive.
 class LibraryDatabase {
 public:
     LibraryDatabase();
     ~LibraryDatabase();
+    LibraryDatabase(const LibraryDatabase&) = delete;
+    LibraryDatabase& operator=(const LibraryDatabase&) = delete;
+
+    // Opens or creates the database and brings its tables up to date. Before
+    // a migration, and once a day, a copy is kept in "library-backups" next to
+    // it (the last 5).
+    bool open(const QString& path, QString* error);
+    QString path() const { return m_path; }
+
+    static QString normalizePath(const QString& path);
+    static QString pathKey(const QString& path);
+
+    // Library folders.
+    QStringList folders() const;
+    bool addFolder(const QString& folder, QString* error);
+    // Removes the folder and its songs (unless they are also inside another
+    // library folder). Returns the number of songs removed, or -1.
+    int removeFolder(const QString& folder, QString* error);
+
+    // What the library knows about each file, for scanning.
+    struct FileState {
+        quint64 id = 0;
+        QString path;
+        qint64 size = 0;
+        qint64 modifiedMs = 0;
+        bool missing = false;
+    };
+    QHash<QString, FileState> fileStates() const;  // by pathKey
+
+    // Song rows. Return false (or 0) on a database error, see lastError().
+    quint64 insertTrack(const QString& path, qint64 size, qint64 modifiedMs, const AudioTags& tags);
+    bool updateFromFile(quint64 id, qint64 size, qint64 modifiedMs, const AudioTags& tags);
+    bool updateFileState(quint64 id, qint64 size, qint64 modifiedMs);
+    bool setMissing(quint64 id, bool missing);
+    bool removeTracks(const QList<quint64>& ids);
+    bool editTrack(quint64 id, const QHash<TrackField, QVariant>& fields);
+    bool setHasArtwork(quint64 id, bool hasArtwork);
+    QString trackPath(quint64 id) const;
+
+    // Playlists (normal playlists only in stage 1).
+    quint64 createPlaylist(const QString& name);
+    bool renamePlaylist(quint64 id, const QString& name);
+    bool deletePlaylist(quint64 id);
+    bool addToPlaylist(quint64 id, const QList<quint64>& trackIds);
+    bool removeFromPlaylist(quint64 id, const QList<quint64>& trackIds);
+    bool playlistExists(quint64 id) const;
+
+    bool transaction();
+    bool commit();
+    void rollback();
+
+    // Builds the snapshot described in LibrarySession.h.
+    IpodSnapshot snapshot() const;
+
+    QString lastError() const { return m_lastError; }
+
+    static QString fileTypeFor(const QString& path, const AudioTags& tags);
+
+private:
+    bool exec(const QString& sql);
+    bool migrate(int fromVersion);
+    void backupIfDue(bool force);
+
+    QString m_connection;
+    QString m_path;
+    mutable QString m_lastError;
 };
 
 }  // namespace mampod

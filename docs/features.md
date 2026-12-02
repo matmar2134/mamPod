@@ -1,0 +1,76 @@
+# Features
+
+[Back to the README](../README.md) · What's coming next is in [Planned](#planned).
+
+## Music library
+
+- Browse, search, play and edit the music on your computer, with playlists and album art.
+- Add library folders and scan them in the background. Songs appear as the scan runs. Rescans read new and changed files, and keep missing songs visible in grey.
+- Edits to song tags are saved in the music files. Library ratings stay in mamPod's database. Removing songs from the library leaves their files on disk.
+- Copy library songs to the iPod or to one of its playlists, from the sidebar or the Edit menu. A song that's already on the iPod goes into the playlist without being copied again.
+
+## Sync
+
+- **Manual** (the default) keeps songs you copied yourself up to date.
+- **Everything** syncs the whole library.
+- **Selected** chooses songs by playlist, artist, album or genre.
+- Library playlists are copied to the iPod in the same order and kept up to date. Sync only changes playlists it made, and never playlists you made on the iPod.
+- A preview shows what will be added, updated and removed, and the space needed, before anything changes.
+- Sync saves in batches, so you can stop it and carry on later.
+- Songs that aren't in your library are kept, unless you choose to remove them.
+- Optionally, mamPod offers to sync when an iPod connects. It always asks first.
+
+## Device
+
+- Detects iPods automatically when they're plugged in, and supports several at once.
+- Shows the iPod's name, model, generation, model number, firmware, serial number, capacity and free space. This includes the real capacity of iPods with upgraded storage.
+- Renames the iPod from the Device menu.
+- Identifies iPods whose `SysInfo` file is empty by reading the device information directly over USB (Windows, read-only, no administrator rights needed). It remembers them, so the iPod is still recognized over Remote Desktop.
+- Signs the database with the device-specific checksum that the iPod classic and nano 3G/4G require (hash58). Verified on a real iPod classic 6G.
+- Detects iPods that appear to be formatted for Mac, and explains how to restore them for Windows.
+- Safe eject (Windows).
+- Opens a copied `iPod_Control` folder, such as a backup, as if it were an iPod.
+- **Rebuild the database** from the music files on the iPod. This recovers from "No Music", a damaged database, or songs that take up space but don't show. It previews what it will change first, keeps playlists and play counts when the old database can still be read, and backs up the old database.
+
+## Browsing and playback
+
+- A fast, sortable, searchable song table that handles libraries of 20,000+ songs. Sorting by artist keeps albums together in track order, with natural number ordering.
+- Playlists, smart playlists and the podcasts list in a sidebar. On-The-Go playlists are shown, and saved as regular playlists on the next database write.
+- Album art for the selected or playing song.
+- Plays songs directly from the iPod, with play/pause, previous/next, seeking and volume.
+- Lists possible duplicates (same artist and title, similar length).
+
+## Managing music on the iPod
+
+- **Add songs** from a menu or by dragging files and folders onto the window. Tags and embedded cover art are read automatically, and songs already on the iPod are skipped.
+- **Automatic conversion** of formats the iPod can't play (FLAC, Ogg Vorbis, Opus, WMA, APE, WavPack and more) to Apple Lossless or AAC. Hi-res files (above 48 kHz) become iPod-compatible files too.
+- **Several songs are converted at once**, one per physical core by default. Converted files are kept (up to 5 GB by default), so adding a song again doesn't convert it again.
+- **Edit song info** for one song or many at once: title, artist, album artist, album, genre, composer, comment, year, track and disc numbers, rating, compilation and artwork. With several songs selected, only the fields you change are applied. Most fields can also be edited in the table with F2.
+- **Delete songs** from the iPod, including their files and playlist entries.
+- **Playlists**: create (empty or from a selection), rename, delete, add songs (by menu or drag and drop) and remove songs.
+- **Automatic database backup before every change.** Backups are incremental (unchanged files are hard-linked), and any backup can be restored from **Device → Backups**.
+- Stopping a long add partway keeps everything added so far.
+
+## Getting music and data off the iPod
+
+- Copy selected songs, or the whole iPod, to a folder on the computer, organized as `Artist/Album/01 Title.ext`.
+- Export playlists as `.m3u8` files, together with their songs.
+- Export plays recorded on the iPod as a `.scrobbler.log` file for Last.fm or ListenBrainz. mamPod offers to do this before a change would merge those plays into the total play counts.
+
+## Interface
+
+- Clickable stars in the Rating column. The song list keeps its selection and scroll position after edits.
+- Light, dark or system theme, with a choice of accent color.
+- Windows installer (MSI) of about 35 MB, with an FFmpeg built just for mamPod's formats.
+
+## Planned
+
+The [library and sync design](library-and-sync.md#building-it-in-stages) describes the remaining library stages.
+
+- **Library:** play counts, ratings, skips and last-played dates going from the iPod back to your library (in progress). Then importing an iTunes library (`iTunes Library.xml`) and M3U/M3U8/PLS playlists, and creating and editing smart playlists.
+- **Scrobbling:** direct Last.fm and ListenBrainz scrobbling (today there's a `.scrobbler.log` export).
+- **Devices:** writing to the iPod nano 5G/6G/7G and iPod shuffle (read-only for now).
+- **Metadata and artwork:** look up missing metadata and artwork (MusicBrainz, AcoustID fingerprinting, Cover Art Archive, Discogs).
+- **Formats:** convert ReplayGain to Sound Check, keep gapless playback data, and convert video for iPods that play video.
+- **Media types:** audiobooks, podcasts and video, with bookmarks and chapters for audiobooks, and podcast subscriptions via RSS.
+- **Platforms:** macOS and Linux. Correct paths on every OS, including case-sensitive file systems and libraries on network drives (SMB/NFS).

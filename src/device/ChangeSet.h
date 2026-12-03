@@ -7,6 +7,10 @@
 #include <QStringList>
 #include <QVariant>
 
+#include "library/SmartRules.h"
+
+#include <optional>
+
 namespace mampod {
 
 // Track fields that can be edited.
@@ -41,11 +45,15 @@ struct TrackEdit {
 };
 
 struct PlaylistChange {
-    enum class Kind { Create, Rename, Delete, AddTracks, RemoveTracks };
+    // SetRules replaces a smart playlist's rules (and renames it if `name`
+    // differs). Create with `rules` makes a smart playlist; trackIds are
+    // ignored then, since the rules choose the songs.
+    enum class Kind { Create, Rename, Delete, AddTracks, RemoveTracks, SetRules };
     Kind kind = Kind::Create;
     quint64 playlistId = 0;       // ignored for Create
-    QString name;                 // Create / Rename
+    QString name;                 // Create / Rename / SetRules
     QList<quint64> trackIds;      // Create / AddTracks / RemoveTracks
+    std::optional<SmartRules> rules;  // Create (smart) / SetRules
 };
 
 enum class LosslessTarget { Alac, Aac };

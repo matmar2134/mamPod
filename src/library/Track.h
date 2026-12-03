@@ -6,6 +6,9 @@
 #include <QVector>
 
 #include <memory>
+#include <optional>
+
+#include "library/SmartRules.h"
 
 namespace mampod {
 
@@ -43,6 +46,7 @@ struct Track {
     quint32 mediaType = 0;    // ITDB_MEDIATYPE_* flags
     QDateTime added;
     QDateTime lastPlayed;
+    QDateTime lastSkipped;
 
     // Path of the audio file: localPath for library songs, otherwise the file
     // on the mounted iPod.
@@ -56,8 +60,13 @@ struct Playlist {
     QString name;
     Kind kind = Kind::Normal;
     QVector<int> trackIndexes;  // indexes into IpodSnapshot::tracks
+    // Smart playlists: their rules, when mamPod can read them (library smart
+    // playlists, and iPod ones it understands). trackIndexes holds the songs
+    // that match now.
+    std::optional<SmartRules> rules;
 
     bool isEditable() const { return kind == Kind::Normal; }
+    bool isSmartEditable() const { return kind == Kind::Smart && rules.has_value(); }
     bool isVirtual() const { return kind == Kind::Duplicates; }
 };
 

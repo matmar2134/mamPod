@@ -8,6 +8,7 @@
 
 #include "app/MainWindow.h"
 #include "app/PlaylistSidebar.h"
+#include "app/SmartPlaylistDialog.h"
 #include "app/Preferences.h"
 #include "app/SyncDialogs.h"
 #include "app/TrackTableView.h"
@@ -66,6 +67,8 @@ private Q_SLOTS:
     void blocksTableEditsForReadOnlySnapshot();
     void dragShowsASmallLabel();
     void themeKeepsCheckboxesReadable();
+    void smartPlaylistEditorRoundTrip();
+    void smartPlaylistEditorChecksName();
 
 private:
     QTemporaryDir m_tmp;
@@ -604,6 +607,95 @@ void UiTest::blocksTableEditsForReadOnlySnapshot() {
     QVERIFY(!model.flags(title).testFlag(Qt::ItemIsEditable));
     QVERIFY(!model.setData(title, QStringLiteral("New title"), Qt::EditRole));
     QCOMPARE(title.data().toString(), track.title);
+}
+
+void UiTest::smartPlaylistEditorRoundTrip() {
+    // Every kind of rule comes back out of the editor exactly as it went in.
+    const auto day = [](int y, int m, int d) { return QDate(y, m, d).startOfDay().toMSecsSinceEpoch(); };
+    const auto dayEnd = [&](int y, int m, int d) { return day(y, m, d) + 24 * 3600 * 1000 - 1; };
+    SmartRules rules;
+    rules.matchAll = false;
+    rules.rules = {
+        {SmartField::Artist, SmartOp::Contains, QStringLiteral("Clipse")},
+        {SmartField::Genre, SmartOp::IsNot, QStringLiteral("Podcast")},
+        {SmartField::Rating, SmartOp::InRange, {}, 3, 5},
+        {SmartField::PlayCount, SmartOp::GreaterThan, {}, 10},
+        {SmartField::Year, SmartOp::InRange, {}, 1990, 1999},
+        {SmartField::Time, SmartOp::LessThan, {}, 4 * 60 + 30},
+        {SmartField::LastPlayed, SmartOp::InTheLast, {}, 2, 0, SmartUnit::Weeks},
+        {SmartField::DateAdded, SmartOp::NotInTheLast, {}, 6, 0, SmartUnit::Months},
+        {SmartField::DateAdded, SmartOp::LessThan, {}, day(2024, 1, 31)},
+        {SmartField::LastSkipped, SmartOp::GreaterThan, {}, dayEnd(2025, 6, 1)},
+        {SmartField::DateAdded, SmartOp::InRange, {}, day(2024, 1, 1), dayEnd(2024, 3, 31)},
+        {SmartField::Compilation, SmartOp::Is, {}, 1},
+        {SmartField::Compilation, SmartOp::Is, {}, 0},
+        {SmartField::Playlist, SmartOp::IsNot, {}, 42},
+        {SmartField::Kind, SmartOp::StartsWith, QStringLiteral("Apple Lossless")},
+    };
+    rules.limit = true;
+    rules.limitType = SmartLimitType::Hours;
+    rules.limitValue = 3;
+    rules.limitSort = SmartLimitSort::LeastRecentlyPlayed;
+    rules.liveUpdate = false;
+
+    SmartPlaylistDialog dialog(QStringLiteral("Edit"), QStringLiteral("Mix"), rules,
+                               {{7, QStringLiteral("bangers")}, {42, QStringLiteral("test1")}}, {}, nullptr);
+    QCOMPARE(dialog.ruleCount(), static_cast<int>(rules.rules.size()));
+    const SmartRules back = dialog.rules();
+    QCOMPARE(back.rules.size(), rules.rules.size());
+    for (qsizetype i = 0; i < rules.rules.size(); ++i) {
+        const SmartRule& want = rules.rules[i];
+        const SmartRule& got = back.rules[i];
+        QVERIFY2(got == want, qPrintable(QStringLiteral("rule %1: field %2 op %3 value %4/%5 to %6/%7")
+                                             .arg(i).arg(int(got.field)).arg(int(got.op)).arg(got.value)
+                                             .arg(want.value).arg(got.to).arg(want.to)));
+    }
+    QVERIFY(back == rules);
+    QCOMPARE(dialog.name(), QStringLiteral("Mix"));
+
+    // An iPod stores "compilation is not Yes"; the editor shows it as "is No".
+    SmartRules compilation;
+    compilation.rules = {{SmartField::Compilation, SmartOp::IsNot, {}, 1}};
+    SmartPlaylistDialog ipodRule(QStringLiteral("Edit"), QStringLiteral("C"), compilation, {}, {}, nullptr);
+    QCOMPARE(ipodRule.rules().rules.front(), (SmartRule{SmartField::Compilation, SmartOp::Is, {}, 0}));
+
+    // With a library to preview, the dialog counts the matching songs.
+    QCOMPARE(dialog.matchingSongs(), -1);
+    auto library = std::make_shared<IpodSnapshot>();
+    for (int i = 0; i < 4; ++i) {
+        Track t;
+        t.id = i + 1;
+        t.artist = i < 3 ? QStringLiteral("Clipse") : QStringLiteral("Other");
+        t.title = QStringLiteral("Song %1").arg(i);
+        library->tracks << t;
+    }
+    SmartRules clipse;
+    clipse.rules = {{SmartField::Artist, SmartOp::Is, QStringLiteral("clipse")}};
+    SmartPlaylistDialog preview(QStringLiteral("New"), QStringLiteral("P"), clipse, {}, {}, nullptr);
+    preview.setPreviewLibrary(library);
+    QCOMPARE(preview.matchingSongs(), 3);
+
+    // Removing a rule removes exactly that one.
+    auto* second = dialog.rowAt(1);
+    QVERIFY(second);
+    dialog.removeRule(second);
+    QCOMPARE(dialog.rules().rules.size(), rules.rules.size() - 1);
+    QCOMPARE(dialog.rules().rules[1], rules.rules[2]);
+}
+
+void UiTest::smartPlaylistEditorChecksName() {
+    // A new smart playlist can't take another playlist's name.
+    SmartPlaylistDialog dialog(QStringLiteral("New"), QStringLiteral("BANGERS"), SmartRules{}, {},
+                               {QStringLiteral("bangers")}, nullptr);
+    QCOMPARE(dialog.ruleCount(), 1);  // an empty playlist starts with one rule to fill in
+    QTimer::singleShot(0, [] {
+        for (QWidget* w : QApplication::topLevelWidgets()) {
+            if (auto* box = qobject_cast<QMessageBox*>(w)) box->accept();
+        }
+    });
+    dialog.accept();
+    QCOMPARE(dialog.result(), int(QDialog::Rejected));
+    QCOMPARE(dialog.name(), QStringLiteral("BANGERS (2)"));
 }
 
 void UiTest::themeKeepsCheckboxesReadable() {

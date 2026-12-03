@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/SmartPlaylistDialog.h"
 #include "device/ChangeSet.h"
 #include "library/Track.h"
 
@@ -106,6 +107,10 @@ private:
                             quint64 renaming = 0);
     void newPlaylist(bool fromSelection);
     void renamePlaylist();
+    void newSmartPlaylist();
+    void editSmartPlaylist();
+    QList<SmartPlaylistDialog::PlaylistChoice> smartRuleChoices(const IpodSnapshot& target,
+                                                                quint64 editing = 0) const;
     void deletePlaylist();
     void addSelectionToPlaylist(quint64 playlistId);
     void removeSelectionFromPlaylist();
@@ -182,6 +187,8 @@ private:
     QAction* m_deleteAction = nullptr;
     QAction* m_newPlaylistAction = nullptr;
     QAction* m_newPlaylistFromSelectionAction = nullptr;
+    QAction* m_newSmartPlaylistAction = nullptr;
+    QAction* m_editSmartPlaylistAction = nullptr;
     QAction* m_renamePlaylistAction = nullptr;
     QAction* m_deletePlaylistAction = nullptr;
     QAction* m_removeExtraCopiesAction = nullptr;

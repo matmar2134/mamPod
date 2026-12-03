@@ -74,7 +74,9 @@ public:
     QString trackPath(quint64 id) const;
 
     // Playlists (normal playlists only in stage 1).
-    quint64 createPlaylist(const QString& name);
+    quint64 createPlaylist(const QString& name, const std::optional<SmartRules>& rules = {});
+    bool setPlaylistRules(quint64 id, const SmartRules& rules, const QString& name = {});
+    bool isSmartPlaylist(quint64 id) const;
     bool renamePlaylist(quint64 id, const QString& name);
     bool deletePlaylist(quint64 id);
     bool addToPlaylist(quint64 id, const QList<quint64>& trackIds, const std::atomic<bool>* cancel = nullptr);
@@ -82,9 +84,10 @@ public:
     bool playlistExists(quint64 id) const;
     // Called in the import transaction. The key identifies the source playlist.
     bool replaceImportedPlaylist(const QString& key, const QString& name, const QList<quint64>& trackIds,
-                                 bool& created, const std::atomic<bool>* cancel = nullptr);
+                                 bool& created, const std::atomic<bool>* cancel = nullptr,
+                                 const std::optional<SmartRules>& rules = {}, quint64* playlistId = nullptr);
     bool mergeImportedStats(quint64 id, int rating, int plays, int skips, qint64 playedMs,
-                            qint64 addedMs, bool& changed);
+                            qint64 addedMs, bool& changed, qint64 skippedMs = 0);
 
     bool transaction();
     bool commit();

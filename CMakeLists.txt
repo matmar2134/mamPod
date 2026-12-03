@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(mamPod
-  VERSION 0.1.6
+  VERSION 0.1.7
   DESCRIPTION "Free and open-source iPod manager"
   LANGUAGES C CXX
 )
@@ -101,6 +101,9 @@ add_library(mampod_core STATIC
   src/library/LibrarySession.h
   src/library/LibraryImport.cpp
   src/library/LibraryImport.h
+  src/library/SmartRules.cpp
+  src/library/SmartEval.cpp
+  src/device/SmartGpod.cpp
   src/library/Track.cpp
   src/library/Track.h
   src/media/ConversionCache.cpp
@@ -134,6 +137,8 @@ add_library(mampod_ui STATIC
   src/app/DeviceInfoPanel.h
   src/app/MainWindow.cpp
   src/app/MainWindow.h
+  src/app/SmartPlaylistDialog.cpp
+  src/app/SmartPlaylistDialog.h
   src/app/SyncDialogs.cpp
   src/app/SyncDialogs.h
   src/app/NowPlayingBar.cpp

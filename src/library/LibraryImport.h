@@ -1,5 +1,7 @@
 #pragma once
 
+#include "library/SmartRules.h"
+
 #include <QList>
 #include <QString>
 
@@ -17,6 +19,7 @@ struct ITunesTrack {
     int plays = 0;
     int skips = 0;
     qint64 playedMs = 0;
+    qint64 skippedMs = 0;
     qint64 addedMs = 0;
 };
 
@@ -24,7 +27,7 @@ struct ITunesPlaylist {
     QString name;
     QString persistentId;
     QString skipReason;
-    bool smart = false;
+    std::optional<SmartRules> rules;
     QList<qint64> tracks;
 };
 

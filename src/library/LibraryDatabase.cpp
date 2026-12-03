@@ -19,7 +19,7 @@
 namespace mampod {
 namespace {
 
-constexpr int kSchemaVersion = 5;
+constexpr int kSchemaVersion = 6;
 constexpr int kBackupsKept = 5;
 
 QAtomicInt g_connectionCounter;
@@ -28,7 +28,7 @@ QAtomicInt g_connectionCounter;
 const char* const kTrackColumns =
     "id, path, title, artist, album_artist, album, genre, composer, comment, year, track_number, "
     "track_count, disc_number, disc_count, compilation, length_ms, bitrate, sample_rate, file_type, "
-    "size, has_artwork, rating, play_count, skip_count, last_played, date_added, missing, modified_ms";
+    "size, has_artwork, rating, play_count, skip_count, last_played, date_added, missing, modified_ms, last_skipped";
 
 Track readTrack(const QSqlQuery& q) {
     Track t;
@@ -60,6 +60,7 @@ Track readTrack(const QSqlQuery& q) {
     if (const qint64 ms = q.value(25).toLongLong(); ms > 0) t.added = QDateTime::fromMSecsSinceEpoch(ms);
     t.missing = q.value(26).toBool();
     t.sourceModifiedMs = q.value(27).toLongLong();
+    if (const qint64 ms = q.value(28).toLongLong(); ms > 0) t.lastSkipped = QDateTime::fromMSecsSinceEpoch(ms);
     t.mediaType = 0x01;  // audio
     return t;
 }
@@ -288,6 +289,8 @@ bool LibraryDatabase::migrate(int fromVersion) {
     }
     if (ok && fromVersion < 5)
         ok = exec(QStringLiteral("CREATE TABLE excluded_paths (path_key TEXT PRIMARY KEY NOT NULL)"));
+    if (ok && fromVersion < 6)
+        ok = exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules TO rules_json"));
     if (ok) ok = exec(QStringLiteral("PRAGMA user_version=%1").arg(kSchemaVersion));
     if (!ok) {
         rollback();
@@ -677,16 +680,39 @@ QString LibraryDatabase::trackPath(quint64 id) const {
     return q.value(0).toString();
 }
 
-quint64 LibraryDatabase::createPlaylist(const QString& name) {
+quint64 LibraryDatabase::createPlaylist(const QString& name, const std::optional<SmartRules>& rules) {
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral(
-        "INSERT INTO playlists (name, position) VALUES (?, (SELECT COALESCE(MAX(position), 0) + 1 FROM playlists))"));
+        "INSERT INTO playlists (name, kind, rules_json, position) "
+        "VALUES (?, ?, ?, (SELECT COALESCE(MAX(position), 0) + 1 FROM playlists))"));
     q.addBindValue(name.trimmed());
+    q.addBindValue(rules ? 1 : 0);
+    q.addBindValue(rules ? QString::fromUtf8(QJsonDocument(smartRulesToJson(*rules)).toJson(QJsonDocument::Compact))
+                         : QString{});
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return 0;
     }
     return q.lastInsertId().toULongLong();
+}
+
+bool LibraryDatabase::isSmartPlaylist(quint64 id) const {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("SELECT kind FROM playlists WHERE id = ?"));
+    q.addBindValue(id);
+    return q.exec() && q.next() && q.value(0).toInt() == 1;
+}
+
+bool LibraryDatabase::setPlaylistRules(quint64 id, const SmartRules& rules, const QString& name) {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("UPDATE playlists SET rules_json = ?, name = COALESCE(NULLIF(?, ''), name) "
+                             "WHERE id = ? AND kind = 1"));
+    q.addBindValue(QString::fromUtf8(QJsonDocument(smartRulesToJson(rules)).toJson(QJsonDocument::Compact)));
+    q.addBindValue(name.trimmed());
+    q.addBindValue(id);
+    if (q.exec()) return q.numRowsAffected() > 0;
+    m_lastError = q.lastError().text();
+    return false;
 }
 
 bool LibraryDatabase::renamePlaylist(quint64 id, const QString& name) {
@@ -741,7 +767,8 @@ bool LibraryDatabase::addToPlaylist(quint64 id, const QList<quint64>& trackIds, 
 
 bool LibraryDatabase::replaceImportedPlaylist(const QString& key, const QString& name,
                                               const QList<quint64>& trackIds, bool& created,
-                                              const std::atomic<bool>* cancel) {
+                                              const std::atomic<bool>* cancel, const std::optional<SmartRules>& rules,
+                                              quint64* playlistId) {
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral("SELECT id FROM playlists WHERE import_key = ?"));
     q.addBindValue(key);
@@ -767,32 +794,40 @@ bool LibraryDatabase::replaceImportedPlaylist(const QString& key, const QString&
     }
     if (!id) return false;
 
-    q.prepare(created ? QStringLiteral("UPDATE playlists SET import_key = ? WHERE id = ?")
-                      : QStringLiteral("DELETE FROM playlist_items WHERE playlist_id = ?"));
-    if (created) q.addBindValue(key);
+    q.prepare(QStringLiteral("UPDATE playlists SET import_key = ?, kind = ?, rules_json = ? WHERE id = ?"));
+    q.addBindValue(key);
+    q.addBindValue(rules ? 1 : 0);
+    q.addBindValue(rules ? QString::fromUtf8(QJsonDocument(smartRulesToJson(*rules)).toJson(QJsonDocument::Compact))
+                         : QString{});
     q.addBindValue(id);
-    if (!q.exec()) {
-        m_lastError = q.lastError().text();
-        return false;
+    if (q.exec()) {
+        q.prepare(QStringLiteral("DELETE FROM playlist_items WHERE playlist_id = ?"));
+        q.addBindValue(id);
+        if (q.exec()) {
+            if (playlistId) *playlistId = id;
+            return rules || addToPlaylist(id, trackIds, cancel);
+        }
     }
-    return addToPlaylist(id, trackIds, cancel);
+    m_lastError = q.lastError().text();
+    return false;
 }
 
 bool LibraryDatabase::mergeImportedStats(quint64 id, int rating, int plays, int skips, qint64 playedMs,
-                                         qint64 addedMs, bool& changed) {
+                                         qint64 addedMs, bool& changed, qint64 skippedMs) {
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral(
         "UPDATE tracks SET rating = CASE WHEN rating = 0 THEN :rating ELSE rating END,"
         " play_count = MAX(play_count, :plays), skip_count = MAX(skip_count, :skips),"
-        " last_played = MAX(last_played, :played),"
+        " last_played = MAX(last_played, :played), last_skipped = MAX(last_skipped, :skipped),"
         " date_added = CASE WHEN :added > 0 AND (date_added = 0 OR date_added > :added)"
         "                   THEN :added ELSE date_added END"
         " WHERE id = :id AND ((rating = 0 AND :rating > 0) OR play_count < :plays OR skip_count < :skips"
-        " OR last_played < :played OR (:added > 0 AND (date_added = 0 OR date_added > :added)))"));
+        " OR last_played < :played OR last_skipped < :skipped OR (:added > 0 AND (date_added = 0 OR date_added > :added)))"));
     q.bindValue(QStringLiteral(":rating"), rating);
     q.bindValue(QStringLiteral(":plays"), plays);
     q.bindValue(QStringLiteral(":skips"), skips);
     q.bindValue(QStringLiteral(":played"), playedMs);
+    q.bindValue(QStringLiteral(":skipped"), skippedMs);
     q.bindValue(QStringLiteral(":added"), addedMs);
     q.bindValue(QStringLiteral(":id"), id);
     if (!q.exec()) {
@@ -859,12 +894,14 @@ IpodSnapshot LibraryDatabase::snapshot() const {
     QHash<quint64, int> playlistIndex;
     {
         QSqlQuery q(db);
-        if (q.exec(QStringLiteral("SELECT id, name FROM playlists ORDER BY position, id"))) {
+        if (q.exec(QStringLiteral("SELECT id, name, kind, rules_json FROM playlists ORDER BY position, id"))) {
             while (q.next()) {
                 Playlist p;
                 p.id = q.value(0).toULongLong();
                 p.name = q.value(1).toString();
-                p.kind = Playlist::Kind::Normal;
+                p.kind = q.value(2).toInt() == 1 ? Playlist::Kind::Smart : Playlist::Kind::Normal;
+                if (p.kind == Playlist::Kind::Smart)
+                    p.rules = smartRulesFromJson(QJsonDocument::fromJson(q.value(3).toByteArray()).object());
                 playlistIndex.insert(p.id, static_cast<int>(s.playlists.size()));
                 s.playlists.append(std::move(p));
             }
@@ -877,10 +914,11 @@ IpodSnapshot LibraryDatabase::snapshot() const {
             while (q.next()) {
                 const int p = playlistIndex.value(q.value(0).toULongLong(), -1);
                 const int t = indexById.value(q.value(1).toULongLong(), -1);
-                if (p >= 0 && t >= 0) s.playlists[p].trackIndexes.append(t);
+                if (p >= 0 && t >= 0 && s.playlists[p].isEditable()) s.playlists[p].trackIndexes.append(t);
             }
         }
     }
+    evaluateSmartPlaylists(s, QDateTime::currentDateTime());
     return s;
 }
 
@@ -1065,13 +1103,13 @@ bool LibraryDatabase::importDeviceStats(const IpodSnapshot& ipod, StatsImport& r
         return false;
     };
     if (!read.prepare(QStringLiteral(
-            "SELECT t.id, t.last_played, t.rating, d.play_count, d.skip_count, d.rating "
+            "SELECT t.id, t.last_played, t.rating, d.play_count, d.skip_count, d.rating, t.last_skipped "
             "FROM device_tracks d JOIN tracks t ON t.id = d.library_track_id "
             "JOIN devices ON devices.id = d.device_id WHERE devices.device_key = ? AND d.ipod_track_id = ?")))
         return fail(read);
     if (!update.prepare(QStringLiteral(
             "UPDATE tracks SET play_count = play_count + ?, skip_count = skip_count + ?, "
-            "last_played = ?, rating = ? WHERE id = ?"))) return fail(update);
+            "last_played = ?, last_skipped = ?, rating = ? WHERE id = ?"))) return fail(update);
     if (!baseline.prepare(QStringLiteral(
             "UPDATE device_tracks SET play_count = ?, skip_count = ?, rating = ? "
             "WHERE device_id = (SELECT id FROM devices WHERE device_key = ?) AND ipod_track_id = ?")))
@@ -1093,18 +1131,22 @@ bool LibraryDatabase::importDeviceStats(const IpodSnapshot& ipod, StatsImport& r
         const int plays = read.value(3).toInt();
         const int skips = read.value(4).toInt();
         const int rating = read.value(5).toInt();
+        const qint64 lastSkipped = read.value(6).toLongLong();
         read.finish();
 
         const qint64 newPlays = std::max<qint64>(0, static_cast<qint64>(track.playCount) - plays);
         const qint64 newSkips = std::max<qint64>(0, static_cast<qint64>(track.skipCount) - skips);
         const qint64 played = track.lastPlayed.isValid()
             ? std::max(lastPlayed, track.lastPlayed.toMSecsSinceEpoch()) : lastPlayed;
+        const qint64 skipped = track.lastSkipped.isValid()
+            ? std::max(lastSkipped, track.lastSkipped.toMSecsSinceEpoch()) : lastSkipped;
         const int mergedRating = track.rating != rating ? track.rating : libraryRating;
         const int newBaselineRating = track.rating == mergedRating ? mergedRating : rating;
-        if (newPlays || newSkips || played != lastPlayed || mergedRating != libraryRating) {
+        if (newPlays || newSkips || played != lastPlayed || skipped != lastSkipped || mergedRating != libraryRating) {
             update.addBindValue(newPlays);
             update.addBindValue(newSkips);
             update.addBindValue(played);
+            update.addBindValue(skipped);
             update.addBindValue(mergedRating);
             update.addBindValue(libraryId);
             if (!update.exec()) return fail(update);

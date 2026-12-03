@@ -1,4 +1,5 @@
 #include "device/IpodDatabase.h"
+#include "device/SmartGpod.h"
 
 #include "device/DeviceInfoCache.h"
 #include "device/SysInfoReader.h"
@@ -187,6 +188,7 @@ Track readTrack(const Itdb_Track* t) {
     track.mediaType = t->mediatype;
     track.added = fromTime(t->time_added);
     track.lastPlayed = fromTime(t->time_played);
+    track.lastSkipped = fromTime(t->last_skipped);
     return track;
 }
 
@@ -338,6 +340,7 @@ IpodSnapshot IpodDatabase::buildSnapshot(Itdb_iTunesDB* db, const QString& mount
                             : pl->is_spl                  ? Playlist::Kind::Smart
                                                           : Playlist::Kind::Normal;
             playlist.name = fromUtf8(pl->name);
+            if (playlist.kind == Playlist::Kind::Smart) playlist.rules = readSmartPlaylist(*pl);
         }
         for (GList* m = pl->members; m; m = m->next) {
             const auto found = indexOf.constFind(static_cast<const Itdb_Track*>(m->data));

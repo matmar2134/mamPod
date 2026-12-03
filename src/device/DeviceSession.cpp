@@ -1,4 +1,5 @@
 #include "device/DeviceSession.h"
+#include "device/SmartGpod.h"
 
 #include "device/BackupManager.h"
 #include "device/Ejector.h"
@@ -751,7 +752,16 @@ void DeviceSession::sync(const SyncJob& job) {
         for (int i = 0; i < run.processed; ++i) {
             if (run.idsByFile[i] == 0) continue;
             const SyncAddition& a = batch[i];
-            linked.append({run.idsByFile[i], a.libraryTrackId, a.sourceSize, a.sourceModifiedMs});
+            if (auto* track = trackById(run.idsByFile[i])) {
+                track->playcount = track->playcount2 = a.playCount;
+                track->skipcount = a.skipCount;
+                track->rating = a.rating * ITDB_RATING_STEP;
+                if (a.added.isValid()) track->time_added = a.added.toSecsSinceEpoch();
+                if (a.lastPlayed.isValid()) track->time_played = a.lastPlayed.toSecsSinceEpoch();
+                if (a.lastSkipped.isValid()) track->last_skipped = a.lastSkipped.toSecsSinceEpoch();
+            }
+            linked.append({run.idsByFile[i], a.libraryTrackId, a.sourceSize, a.sourceModifiedMs,
+                           a.playCount, a.skipCount, a.rating});
             tracksByLibrary.insert(a.libraryTrackId, run.idsByFile[i]);
         }
         added += static_cast<int>(linked.size());
@@ -776,39 +786,100 @@ void DeviceSession::sync(const SyncJob& job) {
     int playlistsChanged = 0;
     if (!m_cancel && !outOfSpace) {
         auto playlistLinks = job.retainedPlaylists;
+        QHash<quint64, quint64> playlistsByLibrary;
+        for (const auto& link : playlistLinks) playlistsByLibrary.insert(link.libraryPlaylistId, link.ipodPlaylistId);
         using Kind = SyncPlaylistChange::Kind;
+        QList<QPair<const SyncPlaylistChange*, Itdb_Playlist*>> pending;
         for (const auto& change : job.playlists) {
             auto link = change.link;
-            Itdb_Playlist* current = link.ipodPlaylistId ? itdb_playlist_by_id(m_db, link.ipodPlaylistId) : nullptr;
+            auto* current = link.ipodPlaylistId ? itdb_playlist_by_id(m_db, link.ipodPlaylistId) : nullptr;
             if (change.kind != Kind::Create &&
-                (!current || current->is_spl || itdb_playlist_is_mpl(current) || itdb_playlist_is_podcasts(current)))
+                (!current || itdb_playlist_is_mpl(current) || itdb_playlist_is_podcasts(current)))
                 continue;
-
             if (change.kind == Kind::Remove) {
-                changePlaylists({{PlaylistChange::Kind::Delete, link.ipodPlaylistId, {}, {}}}, &result);
+                itdb_playlist_remove(current);
             } else {
-                QList<quint64> trackIds;
-                for (quint64 libraryId : change.libraryTrackIds) {
-                    if (const quint64 ipodId = tracksByLibrary.value(libraryId)) trackIds.append(ipodId);
-                }
                 if (change.kind == Kind::Create) {
-                    const auto created = changePlaylists({{PlaylistChange::Kind::Create, 0, change.name, trackIds}},
-                                                         &result);
-                    link.ipodPlaylistId = created.front();
-                } else {
-                    // Replacing the list also handles duplicates and order.
-                    g_list_free(current->members);
-                    current->members = nullptr;
-                    current->num = 0;
-                    current->sortorder = ITDB_PSO_MANUAL;
-                    changePlaylists({{PlaylistChange::Kind::Rename, link.ipodPlaylistId, change.name, {}},
-                                     {PlaylistChange::Kind::AddTracks, link.ipodPlaylistId, {}, trackIds}}, &result);
+                    current = itdb_playlist_new(change.name.toUtf8().constData(), change.rules.has_value());
+                    itdb_playlist_add(m_db, current, -1);
+                    link.ipodPlaylistId = current->id;
                 }
                 playlistLinks.append(link);
+                playlistsByLibrary.insert(link.libraryPlaylistId, link.ipodPlaylistId);
+                pending.append({&change, current});
             }
             ++playlistsChanged;
         }
-        if (playlistsChanged && !writeDatabase(&result)) return failed();
+
+        // Create every target before replacing library IDs with iPod IDs.
+        bool refreshSmart = false;
+        for (const auto& [change, current] : std::as_const(pending)) {
+            setString(&current->name, change->name);
+            auto rules = change->rules;
+            if (rules) {
+                bool resolved = true;
+                for (auto& rule : rules->rules) {
+                    if (rule.field != SmartField::Playlist) continue;
+                    const auto id = playlistsByLibrary.value(quint64(rule.value));
+                    if (!id) resolved = false;
+                    rule.value = static_cast<qint64>(id);
+                }
+                if (resolved && writeSmartPlaylist(*current, *rules)) {
+                    refreshSmart = true;
+                    continue;
+                }
+                result.warnings << tr("%1 was saved as a regular playlist because its rules could not be written")
+                                       .arg(change->name);
+            }
+            while (current->splrules.rules)
+                itdb_splr_remove(current, static_cast<Itdb_SPLRule*>(current->splrules.rules->data));
+            current->is_spl = FALSE;
+            g_list_free(current->members);
+            current->members = nullptr;
+            current->num = 0;
+            current->sortorder = ITDB_PSO_MANUAL;
+            for (quint64 libraryId : change->libraryTrackIds)
+                if (auto* track = trackById(tracksByLibrary.value(libraryId))) itdb_playlist_add_track(current, track, -1);
+        }
+
+        const bool tracksChanged = added || edited || removed;
+        if (tracksChanged || playlistsChanged) {
+            QHash<quint64, Itdb_Playlist*> managedSmart;
+            for (const auto& link : std::as_const(playlistLinks)) {
+                auto* playlist = itdb_playlist_by_id(m_db, link.ipodPlaylistId);
+                if (playlist && playlist->is_spl) managedSmart.insert(link.ipodPlaylistId, playlist);
+            }
+            if (refreshSmart || !managedSmart.isEmpty()) {
+                // Keep the saved membership of smart playlists whose rules
+                // libgpod cannot safely evaluate through our supported model.
+                QList<Itdb_Playlist*> unsupported;
+                for (GList* item = m_db->playlists; item; item = item->next) {
+                    auto* playlist = static_cast<Itdb_Playlist*>(item->data);
+                    if (playlist->is_spl && !readSmartPlaylist(*playlist)) {
+                        unsupported.append(playlist);
+                        playlist->is_spl = FALSE;
+                    }
+                }
+                itdb_spl_update_all(m_db);
+                for (auto* playlist : unsupported) playlist->is_spl = TRUE;
+                // The libgpod bulk update visits playlists in sidebar order.
+                // Finish in dependency order so each rule sees current membership.
+                QSet<quint64> visited;
+                const auto update = [&](auto&& self, quint64 id) -> void {
+                    auto* playlist = managedSmart.value(id);
+                    if (!playlist || visited.contains(id)) return;
+                    visited.insert(id);
+                    for (const GList* item = playlist->splrules.rules; item; item = item->next) {
+                        const auto* rule = static_cast<const Itdb_SPLRule*>(item->data);
+                        if (rule->field == ITDB_SPLFIELD_PLAYLIST) self(self, rule->fromvalue);
+                    }
+                    itdb_spl_update(playlist);
+                };
+                for (auto id : managedSmart.keys()) update(update, id);
+                refreshSmart = true;
+            }
+        }
+        if ((playlistsChanged || refreshSmart) && !writeDatabase(&result)) return failed();
         Q_EMIT syncFinished(job.deviceKey, playlistLinks);
     }
 
@@ -839,14 +910,33 @@ QList<quint64> DeviceSession::changePlaylists(const QList<PlaylistChange>& chang
     for (const PlaylistChange& change : changes) {
         switch (change.kind) {
             case PlaylistChange::Kind::Create: {
-                Itdb_Playlist* pl = itdb_playlist_new(change.name.toUtf8().constData(), FALSE);
+                Itdb_Playlist* pl = itdb_playlist_new(change.name.toUtf8().constData(), change.rules.has_value());
+                if (change.rules && !writeSmartPlaylist(*pl, *change.rules)) {
+                    itdb_playlist_free(pl);
+                    result->warnings << tr("Smart playlist rules could not be written");
+                    created.append(0);
+                    break;
+                }
                 itdb_playlist_add(m_db, pl, -1);
                 created.append(pl->id);
+                if (change.rules) {
+                    itdb_spl_update(pl);
+                    break;
+                }
                 for (quint64 id : change.trackIds) {
                     if (Itdb_Track* t = trackById(id)) itdb_playlist_add_track(pl, t, -1);
                 }
                 break;
             }
+            case PlaylistChange::Kind::SetRules:
+                if (Itdb_Playlist* pl = find(change.playlistId);
+                    pl && pl->is_spl && readSmartPlaylist(*pl) && change.rules && writeSmartPlaylist(*pl, *change.rules)) {
+                    if (!change.name.trimmed().isEmpty()) setString(&pl->name, change.name);
+                    itdb_spl_update(pl);
+                } else {
+                    result->warnings << tr("Smart playlist rules could not be written");
+                }
+                break;
             case PlaylistChange::Kind::Rename:
                 if (Itdb_Playlist* pl = find(change.playlistId)) setString(&pl->name, change.name);
                 break;
@@ -866,6 +956,10 @@ QList<quint64> DeviceSession::changePlaylists(const QList<PlaylistChange>& chang
                 break;
             case PlaylistChange::Kind::RemoveTracks:
                 if (Itdb_Playlist* pl = find(change.playlistId)) {
+                    if (pl->is_spl) {
+                        result->warnings << tr("Songs cannot be removed from a smart playlist.");
+                        break;
+                    }
                     for (quint64 id : change.trackIds) {
                         if (Itdb_Track* t = trackById(id)) itdb_playlist_remove_track(pl, t);
                     }

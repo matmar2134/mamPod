@@ -4,6 +4,7 @@
 #include "app/DeviceInfoPanel.h"
 #include "app/NowPlayingBar.h"
 #include "app/PlaylistSidebar.h"
+#include "app/SmartPlaylistDialog.h"
 #include "app/Preferences.h"
 #include "app/SyncDialogs.h"
 #include "app/TrackEditDialog.h"
@@ -338,6 +339,9 @@ void MainWindow::buildActions() {
     m_newPlaylistAction = make(tr("&New Playlist…"), [this] { newPlaylist(false); }, QKeySequence::New);
     m_newPlaylistFromSelectionAction =
         make(tr("New Playlist from &Selection…"), [this] { newPlaylist(true); }, QKeySequence(tr("Ctrl+Shift+N")));
+    m_newSmartPlaylistAction =
+        make(tr("New S&mart Playlist…"), [this] { newSmartPlaylist(); }, QKeySequence(tr("Ctrl+Alt+N")));
+    m_editSmartPlaylistAction = make(tr("&Edit Smart Playlist…"), [this] { editSmartPlaylist(); });
     m_renamePlaylistAction = make(tr("Re&name Playlist…"), &MainWindow::renamePlaylist);
     m_deletePlaylistAction = make(tr("De&lete Playlist…"), &MainWindow::deletePlaylist);
 
@@ -386,6 +390,8 @@ void MainWindow::buildMenus() {
     QMenu* playlist = menuBar()->addMenu(tr("&Playlist"));
     playlist->addAction(m_newPlaylistAction);
     playlist->addAction(m_newPlaylistFromSelectionAction);
+    playlist->addAction(m_newSmartPlaylistAction);
+    playlist->addAction(m_editSmartPlaylistAction);
     playlist->addAction(m_renamePlaylistAction);
     playlist->addAction(m_deletePlaylistAction);
 
@@ -812,8 +818,8 @@ void MainWindow::connectLibrary() {
                        .arg(result.playlistsCreated).arg(result.playlistsUpdated);
         summary += tr("\nMissing files: %1\nUnmatched entries: %2\nSkipped items: %3")
                        .arg(result.missing.size()).arg(result.unmatched.size()).arg(result.skipped.size());
-        if (result.smartPlaylists)
-            summary += tr("\nSmart playlists not imported yet: %1").arg(result.smartPlaylists);
+        if (result.smartPlaylistsImported)
+            summary += tr("\nSmart playlists imported: %1").arg(result.smartPlaylistsImported);
         QStringList details;
         const auto section = [&details](const QString& heading, const QStringList& items) {
             if (items.isEmpty()) return;
@@ -1171,6 +1177,9 @@ void MainWindow::updateActions() {
     const Playlist* pl = open ? currentPlaylist() : nullptr;
     m_removeExtraCopiesAction->setEnabled(writable && library && pl && pl->kind == Playlist::Kind::Duplicates);
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
+    // Smart playlists can be renamed and deleted like normal ones, but their
+    // songs come from the rules.
+    const bool inOwnPlaylist = inEditablePlaylist || (writable && pl && pl->kind == Playlist::Kind::Smart);
 
     m_reloadAction->setEnabled(deviceOpen || (!m_busy && m_deviceCombo && m_deviceCombo->count() > 0));
     m_renameDeviceAction->setEnabled(deviceWritable);
@@ -1187,8 +1196,10 @@ void MainWindow::updateActions() {
     m_removeFromPlaylistAction->setEnabled(inEditablePlaylist && hasSelection);
     m_newPlaylistAction->setEnabled(writable);
     m_newPlaylistFromSelectionAction->setEnabled(writable && hasSelection);
-    m_renamePlaylistAction->setEnabled(inEditablePlaylist);
-    m_deletePlaylistAction->setEnabled(inEditablePlaylist);
+    m_newSmartPlaylistAction->setEnabled(writable);
+    m_editSmartPlaylistAction->setEnabled(writable && pl && pl->isSmartEditable());
+    m_renamePlaylistAction->setEnabled(inOwnPlaylist);
+    m_deletePlaylistAction->setEnabled(inOwnPlaylist);
     m_backupAction->setEnabled(deviceOpen);
     m_backupsAction->setEnabled(deviceOpen);
     m_rebuildAction->setEnabled(deviceWritable || (!m_busy && !m_deviceSnapshot && !m_unreadableMountPoint.isEmpty()));
@@ -1580,6 +1591,68 @@ void MainWindow::newPlaylist(bool fromSelection) {
     ChangeSet set;
     set.playlists << change;
     applyTo(target, set, tr("Create playlist “%1”").arg(name));
+}
+
+QList<SmartPlaylistDialog::PlaylistChoice> MainWindow::smartRuleChoices(const IpodSnapshot& target,
+                                                                        quint64 editing) const {
+    QList<SmartPlaylistDialog::PlaylistChoice> choices;
+    for (const Playlist& pl : target.playlists) {
+        if (pl.id == editing) continue;
+        if (pl.kind == Playlist::Kind::Normal || pl.kind == Playlist::Kind::Smart) choices.append({pl.id, pl.name});
+    }
+    return choices;
+}
+
+void MainWindow::newSmartPlaylist() {
+    if (!m_newSmartPlaylistAction->isEnabled()) return;
+    const SnapshotPtr target = m_snapshot;
+    QStringList taken;
+    for (const Playlist& pl : target->playlists) {
+        if (pl.kind != Playlist::Kind::Master && pl.kind != Playlist::Kind::Duplicates) taken << pl.name;
+    }
+    SmartRules rules;
+    // Start from something useful: the selected songs' artist.
+    const QVector<Track> selected = selectedTracks();
+    SmartRule first;
+    first.field = SmartField::Artist;
+    first.op = SmartOp::Is;
+    if (!selected.isEmpty()) first.text = selected.front().artist;
+    rules.rules << first;
+    SmartPlaylistDialog dialog(tr("New Smart Playlist"), uniquePlaylistName(tr("Smart Playlist"), taken), rules,
+                               smartRuleChoices(*target), taken, this);
+    dialog.setPreviewLibrary(target);
+    if (dialog.exec() != QDialog::Accepted || m_snapshot != target) return;
+    PlaylistChange change;
+    change.kind = PlaylistChange::Kind::Create;
+    change.name = dialog.name();
+    change.rules = dialog.rules();
+    ChangeSet set;
+    set.playlists << change;
+    applyTo(target, set, tr("Create smart playlist “%1”").arg(change.name));
+}
+
+void MainWindow::editSmartPlaylist() {
+    const Playlist* pl = currentPlaylist();
+    if (!pl || !pl->isSmartEditable() || !m_editSmartPlaylistAction->isEnabled()) return;
+    const SnapshotPtr target = m_snapshot;
+    const quint64 id = pl->id;
+    QStringList taken;
+    for (const Playlist& other : target->playlists) {
+        if (other.id != id && other.kind != Playlist::Kind::Master && other.kind != Playlist::Kind::Duplicates)
+            taken << other.name;
+    }
+    SmartPlaylistDialog dialog(tr("Edit Smart Playlist"), pl->name, *pl->rules, smartRuleChoices(*target, id), taken,
+                               this);
+    dialog.setPreviewLibrary(target);
+    if (dialog.exec() != QDialog::Accepted || m_snapshot != target) return;
+    PlaylistChange change;
+    change.kind = PlaylistChange::Kind::SetRules;
+    change.playlistId = id;
+    change.name = dialog.name();
+    change.rules = dialog.rules();
+    ChangeSet set;
+    set.playlists << change;
+    applyTo(target, set, tr("Edit smart playlist “%1”").arg(change.name));
 }
 
 void MainWindow::renamePlaylist() {
@@ -2155,6 +2228,8 @@ void MainWindow::showPlaylistMenu(const QPoint& pos) {
     if (QListWidgetItem* item = m_playlists->itemAt(pos)) m_playlists->setCurrentItem(item);
     QMenu menu(this);
     menu.addAction(m_newPlaylistAction);
+    menu.addAction(m_newSmartPlaylistAction);
+    if (m_editSmartPlaylistAction->isEnabled()) menu.addAction(m_editSmartPlaylistAction);
     menu.addAction(m_renamePlaylistAction);
     menu.addAction(m_deletePlaylistAction);
     menu.addSeparator();

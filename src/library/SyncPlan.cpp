@@ -2,6 +2,7 @@
 
 #include "media/Transcoder.h"
 
+#include <QCoreApplication>
 #include <QHash>
 #include <QSet>
 
@@ -64,16 +65,17 @@ QHash<TrackField, QVariant> differingFields(const Track& lib, const Track& ipod)
 void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapshot& ipod,
                    const SyncSettings& settings, const QList<SyncPlaylistLink>& links, bool firstSync) {
     using Kind = SyncPlaylistChange::Kind;
-    QHash<quint64, const Playlist*> normalOnIpod;
+    QHash<quint64, const Playlist*> syncableOnIpod;
     QHash<QString, QList<quint64>> candidatesByName;
     for (const Playlist& playlist : ipod.playlists) {
-        if (playlist.kind == Playlist::Kind::Normal) normalOnIpod.insert(playlist.id, &playlist);
+        if (playlist.kind == Playlist::Kind::Normal || playlist.kind == Playlist::Kind::Smart)
+            syncableOnIpod.insert(playlist.id, &playlist);
     }
     // Manual: nothing automatic. Playlists an earlier sync made stay as they
     // are (and stay managed, for when the mode changes back).
     if (settings.mode == SyncMode::Manual) {
         for (const auto& link : links) {
-            if (normalOnIpod.contains(link.ipodPlaylistId)) plan.retainedPlaylists.append(link);
+            if (syncableOnIpod.contains(link.ipodPlaylistId)) plan.retainedPlaylists.append(link);
         }
         return;
     }
@@ -81,8 +83,8 @@ void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapsh
     QSet<quint64> managed;
     for (const auto& link : links) {
         managed.insert(link.ipodPlaylistId);
-        if (link.libraryPlaylistId && normalOnIpod.contains(link.ipodPlaylistId))
-            managedByLibrary.insert(link.libraryPlaylistId, normalOnIpod.value(link.ipodPlaylistId));
+        if (link.libraryPlaylistId && syncableOnIpod.contains(link.ipodPlaylistId))
+            managedByLibrary.insert(link.libraryPlaylistId, syncableOnIpod.value(link.ipodPlaylistId));
     }
     if (firstSync) {
         for (const Playlist& playlist : ipod.playlists) {
@@ -93,21 +95,64 @@ void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapsh
 
     QSet<quint64> kept;
     const QSet<quint64> chosen(settings.playlists.begin(), settings.playlists.end());
+    QHash<quint64, const Playlist*> selected;
+    for (const auto& playlist : library.playlists) {
+        if ((playlist.kind == Playlist::Kind::Normal || playlist.kind == Playlist::Kind::Smart) &&
+            (settings.mode != SyncMode::Selected || chosen.contains(playlist.id)))
+            selected.insert(playlist.id, &playlist);
+    }
+    const auto linkedRules = [&](SmartRules rules) -> std::optional<SmartRules> {
+        for (auto& rule : rules.rules) {
+            if (rule.field != SmartField::Playlist) continue;
+            const auto* playlist = managedByLibrary.value(quint64(rule.value));
+            if (!playlist) return {};
+            rule.value = static_cast<qint64>(playlist->id);
+        }
+        return rules;
+    };
+    const auto reaches = [&](auto&& self, quint64 from, quint64 target, QSet<quint64>& seen) -> bool {
+        if (from == target) return true;
+        const auto* playlist = selected.value(from);
+        if (!playlist || !playlist->rules || seen.contains(from)) return false;
+        seen.insert(from);
+        for (const auto& rule : playlist->rules->rules)
+            if (rule.field == SmartField::Playlist && self(self, quint64(rule.value), target, seen)) return true;
+        return false;
+    };
     QSet<quint64> pending(plan.add.begin(), plan.add.end());
     for (const SyncLink& link : std::as_const(plan.updateFiles)) pending.insert(link.libraryTrackId);
 
     for (const Playlist& playlist : library.playlists) {
-        if (playlist.kind != Playlist::Kind::Normal ||
-            (settings.mode == SyncMode::Selected && !chosen.contains(playlist.id))) continue;
+        if (!selected.contains(playlist.id)) continue;
 
         const Playlist* current = managedByLibrary.value(playlist.id);
         Kind kind = current ? Kind::Update : Kind::Create;
         if (!current && candidatesByName.value(playlist.name).size() == 1) {
-            current = normalOnIpod.value(candidatesByName.take(playlist.name).front());
+            current = syncableOnIpod.value(candidatesByName.take(playlist.name).front());
             kind = Kind::Adopt;
         }
 
         SyncPlaylistChange change{kind, {current ? current->id : 0, playlist.id}, playlist.name, {}};
+        if (playlist.rules) {
+            change.rules = playlist.rules;
+            change.rules->liveUpdate = true;
+            for (const auto& rule : change.rules->rules) {
+                if (rule.field != SmartField::Playlist) continue;
+                const quint64 target = quint64(rule.value);
+                QSet<quint64> seen;
+                if (!selected.contains(target)) {
+                    change.smartFallbackReason = QCoreApplication::translate("SyncPlan",
+                        "A referenced playlist is unavailable on the iPod");
+                } else if (reaches(reaches, target, playlist.id, seen)) {
+                    change.smartFallbackReason = QCoreApplication::translate("SyncPlan",
+                        "Playlist rules refer to each other in a cycle");
+                }
+                if (!change.smartFallbackReason.isEmpty()) {
+                    change.rules.reset();
+                    break;
+                }
+            }
+        }
         QList<quint64> wantedIds;
         for (int index : playlist.trackIndexes) {
             const quint64 libraryId = library.tracks[index].id;
@@ -120,7 +165,10 @@ void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapsh
             if (kind == Kind::Update && current->name == playlist.name) {
                 QList<quint64> currentIds;
                 for (int index : current->trackIndexes) currentIds.append(ipod.tracks[index].id);
-                if (currentIds == wantedIds) {
+                const bool sameRules = change.rules
+                    ? current->rules && linkedRules(*change.rules) == current->rules
+                    : current->kind == Playlist::Kind::Normal;
+                if (sameRules && (change.rules || currentIds == wantedIds)) {
                     plan.retainedPlaylists.append(change.link);
                     continue;
                 }
@@ -130,7 +178,7 @@ void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapsh
     }
 
     for (const auto& link : links) {
-        const Playlist* current = normalOnIpod.value(link.ipodPlaylistId);
+        const Playlist* current = syncableOnIpod.value(link.ipodPlaylistId);
         if (current && !kept.contains(current->id))
             plan.playlists.append({Kind::Remove, link, current->name, {}});
     }
@@ -189,7 +237,7 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
         QSet<quint64> fromPlaylists;
         const QSet<quint64> chosen(settings.playlists.begin(), settings.playlists.end());
         for (const Playlist& p : library.playlists) {
-            if (p.kind != Playlist::Kind::Normal || !chosen.contains(p.id)) continue;
+            if ((p.kind != Playlist::Kind::Normal && p.kind != Playlist::Kind::Smart) || !chosen.contains(p.id)) continue;
             for (int index : p.trackIndexes) fromPlaylists.insert(library.tracks.value(index).id);
         }
         QSet<QString> artists, albums, genres;
@@ -326,7 +374,8 @@ SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QSt
     job.ipodTracksByLibrary = plan.ipodTracksByLibrary;
     auto addition = [&](quint64 libraryId) {
         if (const Track* t = libraryTrack(library, libraryId))
-            job.additions.append({t->id, t->localPath, t->sizeBytes, t->sourceModifiedMs});
+            job.additions.append({t->id, t->localPath, t->sizeBytes, t->sourceModifiedMs,
+                                  t->playCount, t->skipCount, t->rating, t->added, t->lastPlayed, t->lastSkipped});
     };
     // Changed files: the old copy goes, the new one comes.
     for (const SyncLink& link : plan.updateFiles) {

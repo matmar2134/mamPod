@@ -57,6 +57,8 @@ struct SyncPlaylistChange {
     SyncPlaylistLink link;
     QString name;
     QList<quint64> libraryTrackIds;
+    std::optional<SmartRules> rules = {};  // Playlist operands still use library IDs.
+    QString smartFallbackReason = {};
 };
 
 struct SyncPlan {
@@ -116,6 +118,12 @@ struct SyncAddition {
     QString path;
     qint64 sourceSize = 0;
     qint64 sourceModifiedMs = 0;
+    int playCount = 0;
+    int skipCount = 0;
+    int rating = 0;
+    QDateTime added;
+    QDateTime lastPlayed;
+    QDateTime lastSkipped;
 };
 
 struct SyncJob {

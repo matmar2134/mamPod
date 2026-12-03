@@ -112,8 +112,8 @@ SyncSettingsDialog::SyncSettingsDialog(const QString& deviceName, const IpodSnap
 
     QList<quint64> missingPlaylists = settings.playlists;
     for (const Playlist& playlist : library.playlists) {
-        if (playlist.kind != Playlist::Kind::Normal) continue;
-        addChoice(m_playlists, playlist.name, QVariant::fromValue(playlist.id), missingPlaylists.removeAll(playlist.id));
+        if (playlist.kind != Playlist::Kind::Normal && playlist.kind != Playlist::Kind::Smart) continue;
+        addChoice(m_playlists, playlist.kind == Playlist::Kind::Smart ? tr("%1 (smart)").arg(playlist.name) : playlist.name, QVariant::fromValue(playlist.id), missingPlaylists.removeAll(playlist.id));
     }
     for (quint64 id : missingPlaylists)
         addChoice(m_playlists, tr("Unavailable playlist (%1)").arg(id), QVariant::fromValue(id), true);
@@ -225,7 +225,14 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
                 case Kind::Remove: label = tr("Remove %1"); break;
                 case Kind::Adopt: label = tr("Use the iPod's playlist %1"); break;
             }
-            new QTreeWidgetItem(playlists, {label.arg(change.name)});
+            QString name = change.name;
+            if (change.rules) name = tr("%1 (smart, live)").arg(name);
+            auto* item = new QTreeWidgetItem(playlists, {label.arg(name)});
+            if (!change.smartFallbackReason.isEmpty()) {
+                // The iPod gets the songs that match today, as a normal playlist.
+                item->setText(0, tr("%1, as a normal playlist: %2").arg(label.arg(change.name), change.smartFallbackReason));
+                item->setToolTip(0, item->text(0));
+            }
         }
         playlists->setExpanded(true);
     }

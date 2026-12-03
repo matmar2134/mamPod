@@ -33,6 +33,7 @@ The first time you change an iPod, mamPod explains that it backs up the iPod's d
 | Edit song info | **F2** on a cell, or **Edit → Song Info…** (Ctrl+I) for several songs and artwork |
 | Rate a song | Click a star in the **Rating** column |
 | Make a playlist | **Playlist → New Playlist from Selection…** (Ctrl+Shift+N), or drag songs onto a playlist |
+| Make a smart playlist | **Playlist → New Smart Playlist…** (Ctrl+Alt+N): songs that match rules, such as rating, plays or date added. Edit it later with **Edit Smart Playlist…** |
 | Remove songs | **Shift+Delete**. Removing from the library keeps the files. Deleting from the iPod deletes them there. |
 | Copy songs to the computer | **File → Copy Selected Songs to Computer…** or **Copy All Songs…** |
 | Undo a change on the iPod | **Device → Backups…**, pick the backup from before the change, then **Restore…** |

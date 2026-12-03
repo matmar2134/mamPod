@@ -1620,6 +1620,7 @@ void MainWindow::newSmartPlaylist() {
     rules.rules << first;
     SmartPlaylistDialog dialog(tr("New Smart Playlist"), uniquePlaylistName(tr("Smart Playlist"), taken), rules,
                                smartRuleChoices(*target), taken, this);
+    dialog.setPreviewLibrary(target);
     if (dialog.exec() != QDialog::Accepted || m_snapshot != target) return;
     PlaylistChange change;
     change.kind = PlaylistChange::Kind::Create;
@@ -1642,6 +1643,7 @@ void MainWindow::editSmartPlaylist() {
     }
     SmartPlaylistDialog dialog(tr("Edit Smart Playlist"), pl->name, *pl->rules, smartRuleChoices(*target, id), taken,
                                this);
+    dialog.setPreviewLibrary(target);
     if (dialog.exec() != QDialog::Accepted || m_snapshot != target) return;
     PlaylistChange change;
     change.kind = PlaylistChange::Kind::SetRules;

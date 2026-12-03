@@ -653,6 +653,28 @@ void UiTest::smartPlaylistEditorRoundTrip() {
     QVERIFY(back == rules);
     QCOMPARE(dialog.name(), QStringLiteral("Mix"));
 
+    // An iPod stores "compilation is not Yes"; the editor shows it as "is No".
+    SmartRules compilation;
+    compilation.rules = {{SmartField::Compilation, SmartOp::IsNot, {}, 1}};
+    SmartPlaylistDialog ipodRule(QStringLiteral("Edit"), QStringLiteral("C"), compilation, {}, {}, nullptr);
+    QCOMPARE(ipodRule.rules().rules.front(), (SmartRule{SmartField::Compilation, SmartOp::Is, {}, 0}));
+
+    // With a library to preview, the dialog counts the matching songs.
+    QCOMPARE(dialog.matchingSongs(), -1);
+    auto library = std::make_shared<IpodSnapshot>();
+    for (int i = 0; i < 4; ++i) {
+        Track t;
+        t.id = i + 1;
+        t.artist = i < 3 ? QStringLiteral("Clipse") : QStringLiteral("Other");
+        t.title = QStringLiteral("Song %1").arg(i);
+        library->tracks << t;
+    }
+    SmartRules clipse;
+    clipse.rules = {{SmartField::Artist, SmartOp::Is, QStringLiteral("clipse")}};
+    SmartPlaylistDialog preview(QStringLiteral("New"), QStringLiteral("P"), clipse, {}, {}, nullptr);
+    preview.setPreviewLibrary(library);
+    QCOMPARE(preview.matchingSongs(), 3);
+
     // Removing a rule removes exactly that one.
     auto* second = dialog.rowAt(1);
     QVERIFY(second);

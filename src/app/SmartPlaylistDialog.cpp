@@ -17,9 +17,11 @@
 #include <QScrollArea>
 #include <QSpinBox>
 #include <QTimeEdit>
+#include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 
+#include <functional>
 #include <limits>
 
 namespace mampod {
@@ -126,6 +128,15 @@ public:
 
         connect(m_field, &QComboBox::currentIndexChanged, this, [this] { fieldChanged(); });
         connect(m_op, &QComboBox::currentIndexChanged, this, [this] { showValueEditors(); });
+        // Any edit refreshes the dialog's count of matching songs.
+        const auto changed = [this] { if (onChange) onChange(); };
+        for (QComboBox* c : {m_field, m_op, m_rating, m_ratingTo, m_unit, m_yesNo, m_playlist})
+            connect(c, &QComboBox::currentIndexChanged, this, changed);
+        for (QSpinBox* spin : {m_number, m_numberTo, m_count})
+            connect(spin, &QSpinBox::valueChanged, this, changed);
+        for (QDateTimeEdit* edit : std::initializer_list<QDateTimeEdit*>{m_time, m_timeTo, m_date, m_dateTo})
+            connect(edit, &QDateTimeEdit::dateTimeChanged, this, changed);
+        connect(m_text, &QLineEdit::textChanged, this, changed);
         fieldChanged();
     }
 
@@ -159,7 +170,9 @@ public:
                 m_dateTo->setDate(dateOf(rule.to));
             }
         } else if (f == SmartField::Compilation) {
-            m_yesNo->setCurrentIndex(rule.value ? 0 : 1);
+            // The editor only offers "is Yes/No"; "is not Yes" (as an iPod stores it) is "is No".
+            const bool yes = (rule.value != 0) == (rule.op != SmartOp::IsNot);
+            m_yesNo->setCurrentIndex(yes ? 0 : 1);
         } else if (f == SmartField::Playlist) {
             const int i = m_playlist->findData(static_cast<quint64>(rule.value));
             if (i >= 0) m_playlist->setCurrentIndex(i);
@@ -212,6 +225,7 @@ public:
 
     QToolButton* remove;
     QToolButton* add;
+    std::function<void()> onChange;
 
 private:
     void fieldChanged() {
@@ -398,16 +412,33 @@ SmartPlaylistDialog::SmartPlaylistDialog(const QString& title, const QString& na
     limitRow->addWidget(m_limitSort);
     limitRow->addStretch();
     layout->addLayout(limitRow);
-    connect(m_limit, &QCheckBox::toggled, this, [this] { updateState(); });
+    connect(m_limit, &QCheckBox::toggled, this, [this] { updateState(); updateCount(); });
+    connect(m_match, &QComboBox::currentIndexChanged, this, [this] { updateCount(); });
+    connect(m_limitValue, &QSpinBox::valueChanged, this, [this] { updateCount(); });
+    connect(m_limitType, &QComboBox::currentIndexChanged, this, [this] { updateCount(); });
+    connect(m_limitSort, &QComboBox::currentIndexChanged, this, [this] { updateCount(); });
 
     m_liveUpdate = new QCheckBox(tr("Live updating (an iPod updates the list as you listen)"), this);
     m_liveUpdate->setChecked(rules.liveUpdate);
     layout->addWidget(m_liveUpdate);
 
+    m_count = new QLabel(this);
+    m_count->hide();
+    m_countTimer = new QTimer(this);
+    m_countTimer->setSingleShot(true);
+    m_countTimer->setInterval(150);
+    connect(m_countTimer, &QTimer::timeout, this, [this] {
+        const int count = matchingSongs();
+        m_count->setText(tr("%n song(s) match right now.", nullptr, count));
+        m_count->setVisible(count >= 0);
+    });
+    auto* bottom = new QHBoxLayout;
+    bottom->addWidget(m_count, 1);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    bottom->addWidget(buttons);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
-    layout->addWidget(buttons);
+    layout->addLayout(bottom);
 
     for (const SmartRule& rule : rules.rules) addRule(rule);
     if (rules.rules.isEmpty() && !rules.limit) addRule(SmartRule{});
@@ -417,9 +448,29 @@ SmartPlaylistDialog::SmartPlaylistDialog(const QString& title, const QString& na
     m_name->selectAll();
 }
 
+void SmartPlaylistDialog::setPreviewLibrary(SnapshotPtr snapshot) {
+    m_preview = std::move(snapshot);
+    updateCount();
+}
+
+void SmartPlaylistDialog::updateCount() {
+    if (!m_preview) {
+        m_count->hide();
+        return;
+    }
+    // Debounced: typing in a text rule doesn't re-evaluate on every key.
+    m_countTimer->start();
+}
+
+int SmartPlaylistDialog::matchingSongs() const {
+    return m_preview ? static_cast<int>(evaluateSmartRules(rules(), *m_preview, QDateTime::currentDateTime()).size())
+                     : -1;
+}
+
 SmartRuleRow* SmartPlaylistDialog::addRule(const SmartRule& rule) {
     auto* row = new SmartRuleRow(m_playlists, this);
     row->setRule(rule);
+    row->onChange = [this] { updateCount(); };
     m_rulesLayout->insertWidget(m_rulesLayout->count() - 1, row);
     m_rows.append(row);
     connect(row->remove, &QToolButton::clicked, this, [this, row] { removeRule(row); });
@@ -443,6 +494,7 @@ void SmartPlaylistDialog::removeRule(SmartRuleRow* row) {
     row->deleteLater();
     row->hide();
     updateState();
+    updateCount();
 }
 
 void SmartPlaylistDialog::updateState() {

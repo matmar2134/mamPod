@@ -1,6 +1,7 @@
 #pragma once
 
 #include "library/SmartRules.h"
+#include "library/Track.h"
 
 #include <QDialog>
 #include <QList>
@@ -12,6 +13,7 @@ class QComboBox;
 class QLabel;
 class QLineEdit;
 class QSpinBox;
+class QTimer;
 class QVBoxLayout;
 
 namespace mampod {
@@ -40,6 +42,10 @@ public:
     static QString fieldName(SmartField field);
     static QString opName(SmartField field, SmartOp op);
 
+    // Shows how many of these songs the rules match, updated as they change.
+    void setPreviewLibrary(SnapshotPtr snapshot);
+    int matchingSongs() const;  // -1 without a preview library
+
     // For tests.
     int ruleCount() const { return static_cast<int>(m_rows.size()); }
     SmartRuleRow* rowAt(int index) const { return m_rows.value(index); }
@@ -50,6 +56,7 @@ public:
 
 private:
     void updateState();
+    void updateCount();
 
     QList<PlaylistChoice> m_playlists;
     QStringList m_takenNames;
@@ -63,6 +70,9 @@ private:
     QComboBox* m_limitSort;
     QCheckBox* m_liveUpdate;
     QLabel* m_hint;
+    QLabel* m_count;
+    QTimer* m_countTimer;
+    SnapshotPtr m_preview;
 };
 
 }  // namespace mampod

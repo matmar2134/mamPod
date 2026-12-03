@@ -24,7 +24,7 @@ This document describes how mamPod gets there without losing what already works:
 
 ### Not goals (for now)
 
-- Moving, renaming or "organizing" the user's music files. The library reads files where they are; mamPod never moves them.
+- Renaming or reorganizing music files. The library reads files where they are.
 - Streaming, the iTunes Store, podcasts subscriptions (separate item), video sync (later).
 - Several separate libraries. One library per Windows user.
 
@@ -45,6 +45,7 @@ Main tables (simplified):
 | Table | Holds |
 | --- | --- |
 | `folders` | Folders the library watches |
+| `excluded_paths` | File paths skipped during library scans after removal |
 | `tracks` | One row per music file: path, size, modification time, all tags, length, format, bitrate, sample rate, artwork hash, **rating, play count, skip count, last played, date added**, ReplayGain values |
 | `playlists` | Normal and smart playlists; smart playlist rules stored as JSON, using the same fields and operators as the iPod's smart playlist rules |
 | `playlist_items` | Ordered songs in normal playlists |
@@ -59,7 +60,13 @@ Main tables (simplified):
 - Re-scans compare size and modification time and only read changed files, so a re-scan of an unchanged 20,000-song library takes seconds.
 - Re-scan happens at startup and on demand. Live watching of folders (`QFileSystemWatcher` and its Windows limits) can come later.
 - Missing files are marked "missing" (shown greyed out), not deleted, so a disconnected external drive doesn't empty the library.
-- Duplicates are detected with the same artist/title/album/length rules the rebuild uses.
+- **Remove from Library** leaves the files on disk and records their paths so future scans skip them. Explicit additions, including file and folder drops and playlist or iTunes imports, can bring those songs back.
+
+### Possible Duplicates
+
+Songs with the same artist and title and lengths within three seconds can appear in **Possible Duplicates**. Two songs on the same album with known track numbers and different disc or track positions do not match each other.
+
+In the library's **Possible Duplicates** list, use **Edit → Remove Extra Copies…** to review each group. You can skip a group or choose a different copy to keep. The extra files go to the Recycle Bin. Listening stats are combined, and playlist entries and iPod links follow the kept copy. Any file that cannot be moved stays in the library.
 
 ### Editing
 

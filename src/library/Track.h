@@ -97,6 +97,14 @@ using SnapshotPtr = std::shared_ptr<const IpodSnapshot>;
 
 // Indexes of songs whose artist and title match and whose lengths are within
 // 3 seconds of another such song.
+QVector<QVector<int>> findDuplicateGroups(const QVector<Track>& tracks);
+int preferredDuplicate(const QVector<Track>& tracks, const QVector<int>& group);
+
+struct DuplicateRemoval {
+    quint64 keeper = 0;
+    QList<quint64> extras;
+};
+
 QVector<int> findDuplicateTracks(const QVector<Track>& tracks);
 
 }  // namespace mampod

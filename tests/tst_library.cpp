@@ -137,6 +137,12 @@ private Q_SLOTS:
     void syncSettingsAndLinksAreStored();
     void migratesSyncSettingsFromV2();
     void migratesPlaylistProvenanceFromV3();
+    void detectsDuplicateGroups();
+    void picksDuplicateKeeper();
+    void recognizesLowBitrateAlac();
+    void removesExtraCopies();
+    void excludesRemovedSongsFromScans();
+    void migratesExcludedPathsFromV4();
     void uniquePlaylistNames();
     void importsITunesLibrary();
     void importsPlaylistFiles();
@@ -397,8 +403,9 @@ void LibraryTest::playlistsAndRemoval() {
     QCOMPARE(lib.titles(*lib.playlist(QStringLiteral("Long Trip"))),
              (QStringList{QStringLiteral("Two"), QStringLiteral("Six")}));
 
-    // A scan adds it again: it's still in a library folder.
-    QCOMPARE(lib.rescan().added, 1);
+    // The file remains in a watched folder, but scans respect the removal.
+    QCOMPARE(lib.rescan().added, 0);
+    QVERIFY(!lib.find(QStringLiteral("Three")));
 
     // The loose song is checked too when it goes missing.
     QVERIFY(QFile::remove(loose));
@@ -646,6 +653,7 @@ void LibraryTest::migratesSyncSettingsFromV2() {
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists DROP COLUMN import_key")));
         QVERIFY(q.exec(QStringLiteral("DROP TABLE device_playlists")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN sync_on_connect")));
+        QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=2")));
     }
 
@@ -693,6 +701,7 @@ void LibraryTest::migratesPlaylistProvenanceFromV3() {
         QSqlQuery q(db);
         QVERIFY(q.exec(QStringLiteral("DROP INDEX playlists_by_import_key")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists DROP COLUMN import_key")));
+        QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=3")));
     }
 
@@ -725,7 +734,263 @@ void LibraryTest::migratesPlaylistProvenanceFromV3() {
     db.setDatabaseName(path);
     QVERIFY(db.open());
     QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
+    QCOMPARE(q.value(0).toInt(), 5);
+}
+
+void LibraryTest::detectsDuplicateGroups() {
+    Track a;
+    a.artist = QStringLiteral("Band");
+    a.title = QStringLiteral("Song");
+    a.album = QStringLiteral("Deluxe");
+    a.discNumber = 1;
+    a.trackNumber = 1;
+    a.lengthMs = 10000;
+    Track b = a;
+    b.artist = QStringLiteral("band");
+    b.title = QStringLiteral("SONG");
+    b.album = QStringLiteral("DELUXE");
+    b.trackNumber = 2;
+    QVERIFY(findDuplicateTracks({a, b}).isEmpty());
+    b.trackNumber = 1;
+    b.discNumber = 2;
+    QVERIFY(findDuplicateTracks({a, b}).isEmpty());
+    b.trackNumber = 0;
+    QCOMPARE(findDuplicateTracks({a, b}), QVector<int>({0, 1}));
+    b.trackNumber = 1;
+    b.discNumber = 1;
+    QCOMPARE(findDuplicateTracks({a, b}), QVector<int>({0, 1}));
+
+    b.trackNumber = 2;
+    b.lengthMs = 16000;
+    Track bridge = a;
+    bridge.album = QStringLiteral("Compilation");
+    bridge.lengthMs = 13000;
+    Track distant = bridge;
+    distant.lengthMs = 20000;
+    QCOMPARE(findDuplicateGroups({a, b, bridge, distant}), QVector<QVector<int>>({{0, 1, 2}}));
+}
+
+void LibraryTest::picksDuplicateKeeper() {
+    Track a;
+    a.id = 2;
+    a.fileType = QStringLiteral("Apple Lossless audio file");
+    a.bitrateKbps = 200;
+    a.playCount = 2;
+    a.added = QDateTime::fromMSecsSinceEpoch(20);
+    Track b = a;
+    b.id = 1;
+    QCOMPARE(preferredDuplicate({a, b}, {0, 1}), 1);
+    b.added = QDateTime::fromMSecsSinceEpoch(30);
+    QCOMPARE(preferredDuplicate({a, b}, {0, 1}), 0);
+    b.playCount = 3;
+    QCOMPARE(preferredDuplicate({a, b}, {0, 1}), 1);
+    a.bitrateKbps = 220;
+    QCOMPARE(preferredDuplicate({a, b}, {0, 1}), 0);
+    a.fileType = QStringLiteral("MPEG audio file");
+    QCOMPARE(preferredDuplicate({a, b}, {0, 1}), 1);
+    b.missing = true;
+    QCOMPARE(preferredDuplicate({a, b}, {0, 1}), 0);
+}
+
+void LibraryTest::recognizesLowBitrateAlac() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("lossless.m4a"));
+    QString error;
+    QVERIFY2(test::makeAudio(path, {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                   QStringLiteral("sine=sample_rate=8000:duration=1"),
+                                   QStringLiteral("-c:a"), QStringLiteral("alac")}, &error),
+             qPrintable(error));
+    AudioTags tags;
+    QVERIFY2(TagReader::read(path, &tags, &error), qPrintable(error));
+    QVERIFY(tags.bitrateKbps < 400);
+    const QString type = QStringLiteral("Apple Lossless audio file");
+    QCOMPARE(LibraryDatabase::fileTypeFor(path, tags), type);
+    QCOMPARE(TagReader::mp4AudioType(path), type);
+}
+
+void LibraryTest::removesExtraCopies() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("library.sqlite"));
+    QString error;
+    LibraryDatabase library;
+    QVERIFY2(library.open(path, &error), qPrintable(error));
+    const auto insert = [&](const char* name) {
+        return library.insertTrack(dir.filePath(QString::fromLatin1(name)), 5, 20, AudioTags{});
+    };
+    const quint64 keep = insert("keep.mp3");
+    const quint64 first = insert("first.mp3");
+    const quint64 second = insert("second.mp3");
+    const quint64 failed = insert("failed.mp3");
+    const quint64 rated = insert("rated.mp3");
+    const quint64 ratedExtra = insert("rated-extra.mp3");
+    QVERIFY(keep && first && second && failed && rated && ratedExtra);
+
+    const QString connection = QStringLiteral("duplicate-verification");
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("UPDATE tracks SET play_count=?, skip_count=?, last_played=?, "
+                             "last_skipped=?, date_added=?, rating=? WHERE id=?"));
+    const auto setStats = [&](const QVariantList& values) {
+        for (int i = 0; i < values.size(); ++i) q.bindValue(i, values[i]);
+        return q.exec();
+    };
+    QVERIFY(setStats({2, 10, 50, 100, 40, 0, keep}));
+    QVERIFY(setStats({9, 5, 100, 60, 30, 3, first}));
+    QVERIFY(setStats({5, 2, 80, 160, 50, 4, second}));
+    QVERIFY(setStats({90, 60, 1000, 1000, 10, 5, failed}));
+    QVERIFY(setStats({0, 0, 0, 0, 50, 2, rated}));
+    QVERIFY(setStats({0, 0, 0, 0, 50, 5, ratedExtra}));
+
+    const quint64 move = library.createPlaylist(QStringLiteral("Move"));
+    const quint64 dedup = library.createPlaylist(QStringLiteral("Dedup"));
+    QVERIFY(move && dedup);
+    QVERIFY(library.addToPlaylist(move, {failed, first, second}));
+    QVERIFY(library.addToPlaylist(dedup, {first, failed, keep}));
+    const QString deviceA = QStringLiteral("Device A");
+    const QString deviceB = QStringLiteral("Device B");
+    QVERIFY(library.setSyncLinks(deviceA, {{1, keep, 10, 20}, {2, first, 11, 21},
+                                          {3, failed, 12, 22}}));
+    QVERIFY(library.setSyncLinks(deviceB, {{4, first, 13, 23, 8, 9, 4},
+                                          {5, second, 14, 24}}));
+
+    int removed = 0;
+    QStringList failures;
+    QStringList trashed;
+    const auto trash = [](const QString& path) { return !path.endsWith(u"failed.mp3"); };
+    QVERIFY2(library.removeExtraCopies({{keep, {first, second, failed}}, {rated, {ratedExtra}}},
+                                      trash, [] { return true; }, removed, failures, trashed),
+             qPrintable(library.lastError()));
+    QCOMPARE(removed, 3);
+    QCOMPARE(trashed.size(), 3);
+    QCOMPARE(failures, QStringList{QDir::toNativeSeparators(dir.filePath(QStringLiteral("failed.mp3")))});
+    QVERIFY(library.trackPath(first).isEmpty());
+    QVERIFY(!library.trackPath(failed).isEmpty());
+    QVERIFY(q.exec(QStringLiteral("SELECT play_count, skip_count, last_played, last_skipped, date_added, rating "
+                                  "FROM tracks ORDER BY id")));
+    QVERIFY(q.next());
+    QList<int> stats;
+    for (int i = 0; i < 6; ++i) stats << q.value(i).toInt();
+    QCOMPARE(stats, QList<int>({9, 10, 100, 160, 30, 4}));
+    QVERIFY(q.next());
+    QCOMPARE(q.value(0).toInt(), 90);
+    QVERIFY(q.next());
+    QCOMPARE(q.value(5).toInt(), 2);
+    QVERIFY(!q.next());
+
+    QVERIFY(q.exec(QStringLiteral("SELECT playlist_id, position, track_id FROM playlist_items "
+                                  "ORDER BY playlist_id, position")));
+    const QList<QList<quint64>> expected{{move, 0, failed}, {move, 1, keep},
+                                         {dedup, 1, failed}, {dedup, 2, keep}};
+    QList<QList<quint64>> items;
+    while (q.next()) items << QList<quint64>{q.value(0).toULongLong(), q.value(1).toULongLong(),
+                                            q.value(2).toULongLong()};
+    QCOMPARE(items, expected);
+
+    QVERIFY(q.exec(QStringLiteral("SELECT ipod_track_id, library_track_id, source_size, source_modified_ms, "
+                                  "play_count, skip_count, rating FROM device_tracks ORDER BY ipod_track_id")));
+    QVERIFY(q.next());
+    QCOMPARE(q.value(1).toULongLong(), keep);
+    QVERIFY(q.next());
+    QVERIFY(q.value(1).isNull());
+    QVERIFY(q.next());
+    QCOMPARE(q.value(1).toULongLong(), failed);
+    QVERIFY(q.next());
+    QCOMPARE(q.value(1).toULongLong(), keep);
+    QCOMPARE(q.value(2).toInt(), 13);
+    QCOMPARE(q.value(3).toInt(), 23);
+    QCOMPARE(q.value(4).toInt(), 8);
+    QCOMPARE(q.value(5).toInt(), 9);
+    QCOMPARE(q.value(6).toInt(), 4);
+    QVERIFY(q.next());
+    QVERIFY(q.value(1).isNull());
+}
+
+void LibraryTest::excludesRemovedSongsFromScans() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString music = dir.filePath(QStringLiteral("music"));
+    QVERIFY(QDir().mkpath(music));
+    const QString song = music + QStringLiteral("/one.mp3");
+    const QString playlist = dir.filePath(QStringLiteral("mix.m3u8"));
+    QString error;
+    QVERIFY2(makeSong(song, QStringLiteral("libmp3lame"), QStringLiteral("One"), &error), qPrintable(error));
+    QVERIFY(writeFixture(playlist, QByteArray("music/one.mp3\n")));
+    Library library(dir.filePath(QStringLiteral("library.sqlite")));
+    QVERIFY2(library.snapshot, qPrintable(library.error));
+    QVERIFY(library.addFolder(music).ok);
+    const auto remove = [&] {
+        ChangeSet change;
+        change.deleteTracks = {library.snapshot->tracks.front().id};
+        return library.apply(change).ok;
+    };
+    QCOMPARE(library.snapshot->tracks.size(), 1);
+    QVERIFY(remove());
+    QVERIFY(QFile::exists(song));
+    QVERIFY(library.rescan().ok);
+    QVERIFY(library.snapshot->tracks.isEmpty());
+    ChangeSet add;
+    add.addFiles = {song};
+    QVERIFY(library.apply(add).ok);
+    QCOMPARE(library.snapshot->tracks.size(), 1);
+    QVERIFY(remove());
+    QVERIFY(library.addFolder(music).ok);
+    QCOMPARE(library.snapshot->tracks.size(), 1);
+    QVERIFY(remove());
+    library.session.importPlaylists({playlist});
+    QVERIFY2(library.imported.ok, qPrintable(library.imported.message));
+    QCOMPARE(library.snapshot->tracks.size(), 1);
+}
+
+void LibraryTest::migratesExcludedPathsFromV4() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("library.sqlite"));
+    const QString song = dir.filePath(QStringLiteral("one.mp3"));
+    QString error;
+    quint64 id = 0;
+    {
+        LibraryDatabase library;
+        QVERIFY2(library.open(path, &error), qPrintable(error));
+        id = library.insertTrack(song, 10, 20, AudioTags{});
+        QVERIFY(id);
+    }
+    const QString connection = QStringLiteral("v4-exclusions-migration");
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    {
+        QSqlQuery q(db);
+        QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=4")));
+    }
+    db.close();
+    LibraryDatabase library;
+    QVERIFY2(library.open(path, &error), qPrintable(error));
+    QCOMPARE(library.trackPath(id), LibraryDatabase::normalizePath(song));
+    QVERIFY(library.transaction());
+    QVERIFY(library.removeTracks({id}, true));
+    QVERIFY(library.commit());
+    QSet<QString> excluded;
+    QVERIFY(library.excludedPaths(excluded));
+    QCOMPARE(excluded, QSet<QString>{LibraryDatabase::pathKey(song)});
+
+    const QDir backups(dir.filePath(QStringLiteral("library-backups")));
+    const auto files = backups.entryList({QStringLiteral("*.sqlite")}, QDir::Files);
+    QCOMPARE(files.size(), 1);
+    db.setDatabaseName(backups.filePath(files.front()));
+    db.setConnectOptions(QStringLiteral("QSQLITE_OPEN_READONLY"));
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
     QCOMPARE(q.value(0).toInt(), 4);
+    QVERIFY(q.exec(QStringLiteral("SELECT id FROM tracks")) && q.next());
+    QCOMPARE(q.value(0).toULongLong(), id);
 }
 
 void LibraryTest::uniquePlaylistNames() {

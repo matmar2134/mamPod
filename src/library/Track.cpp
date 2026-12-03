@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <tuple>
 
 namespace mampod {
 
@@ -24,25 +25,60 @@ int IpodSnapshot::indexOf(quint64 trackId) const {
     return -1;
 }
 
-// Songs whose artist and title match and whose lengths are within 3 seconds.
-QVector<int> findDuplicateTracks(const QVector<Track>& tracks) {
-    QHash<QString, QVector<int>> groups;
+QVector<QVector<int>> findDuplicateGroups(const QVector<Track>& tracks) {
+    QHash<QString, QVector<int>> buckets;
     for (int i = 0; i < tracks.size(); ++i) {
         const Track& t = tracks[i];
-        if (t.title.isEmpty()) continue;
-        groups[t.artist.toCaseFolded() + u'\x1f' + t.title.toCaseFolded()].append(i);
+        if (!t.title.isEmpty())
+            buckets[t.artist.toCaseFolded() + u'\x1f' + t.title.toCaseFolded()].append(i);
     }
-    QVector<int> result;
-    for (const QVector<int>& group : std::as_const(groups)) {
-        if (group.size() < 2) continue;
-        for (int a : group) {
-            const bool dup = std::any_of(group.begin(), group.end(), [&](int b) {
-                return a != b && std::abs(tracks[a].lengthMs - tracks[b].lengthMs) <= 3000;
-            });
-            if (dup) result.append(a);
+    QVector<QVector<int>> result;
+    for (auto& bucket : buckets) {
+        while (!bucket.isEmpty()) {
+            QVector<int> group{bucket.takeLast()};
+            for (qsizetype i = 0; i < group.size(); ++i) {
+                const Track& a = tracks[group[i]];
+                const QString album = a.album.toCaseFolded();
+                for (qsizetype j = bucket.size(); j > 0; --j) {
+                    const Track& b = tracks[bucket[j - 1]];
+                    if (std::abs(a.lengthMs - b.lengthMs) > 3000) continue;
+                    if (a.trackNumber > 0 && b.trackNumber > 0 && album == b.album.toCaseFolded() &&
+                        (a.trackNumber != b.trackNumber || a.discNumber != b.discNumber))
+                        continue;
+                    group.append(bucket[j - 1]);
+                    bucket[j - 1] = bucket.last();
+                    bucket.removeLast();
+                }
+            }
+            if (group.size() > 1) {
+                std::sort(group.begin(), group.end());
+                result.append(std::move(group));
+            }
         }
     }
+    std::sort(result.begin(), result.end());
     return result;
+}
+
+QVector<int> findDuplicateTracks(const QVector<Track>& tracks) {
+    QVector<int> result;
+    for (const auto& group : findDuplicateGroups(tracks)) result += group;
+    std::sort(result.begin(), result.end());
+    return result;
+}
+
+int preferredDuplicate(const QVector<Track>& tracks, const QVector<int>& group) {
+    const auto rank = [](const Track& track) {
+        const QString type = track.fileType.toCaseFolded();
+        const bool lossless = type.startsWith(u"apple lossless") || type.startsWith(u"alac") ||
+                              type.startsWith(u"flac") || type.startsWith(u"wav ") || type == u"wav" ||
+                              type.startsWith(u"aiff");
+        return std::tuple(track.missing, !lossless, -track.bitrateKbps, -track.playCount,
+                          !track.added.isValid(), track.added, track.id);
+    };
+    return *std::min_element(group.begin(), group.end(), [&](int a, int b) {
+        return rank(tracks[a]) < rank(tracks[b]);
+    });
 }
 
 }  // namespace mampod

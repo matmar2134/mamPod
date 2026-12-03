@@ -19,7 +19,7 @@
 namespace mampod {
 namespace {
 
-constexpr int kSchemaVersion = 4;
+constexpr int kSchemaVersion = 5;
 constexpr int kBackupsKept = 5;
 
 QAtomicInt g_connectionCounter;
@@ -128,9 +128,8 @@ QString LibraryDatabase::fileTypeFor(const QString& path, const AudioTags& tags)
     const QString suffix = QFileInfo(path).suffix().toLower();
     if (suffix == u"mp3") return QStringLiteral("MPEG audio file");
     if (suffix == u"m4a" || suffix == u"mp4" || suffix == u"m4b" || suffix == u"aac") {
-        // M4A holds either AAC or Apple Lossless; lossless has a high bitrate.
-        return tags.bitrateKbps > 400 ? QStringLiteral("Apple Lossless audio file")
-                                      : QStringLiteral("AAC audio file");
+        if (!tags.mp4AudioType.isEmpty()) return tags.mp4AudioType;
+        return suffix == u"aac" ? QStringLiteral("AAC audio file") : QStringLiteral("MP4 audio file");
     }
     if (suffix == u"flac") return QStringLiteral("FLAC audio file");
     if (suffix == u"ogg" || suffix == u"oga") return QStringLiteral("Ogg Vorbis audio file");
@@ -179,7 +178,7 @@ bool LibraryDatabase::open(const QString& path, QString* error) {
         return false;
     }
     if (version < kSchemaVersion) {
-        if (existed && version > 0) backupIfDue(true);
+        if (existed && version > 0 && !backupIfDue(true)) return fail();
         if (!migrate(version)) return fail();
     }
     backupIfDue(false);
@@ -287,6 +286,8 @@ bool LibraryDatabase::migrate(int fromVersion) {
         ok = exec(QStringLiteral("ALTER TABLE playlists ADD COLUMN import_key TEXT")) &&
              exec(QStringLiteral("CREATE UNIQUE INDEX playlists_by_import_key ON playlists(import_key)"));
     }
+    if (ok && fromVersion < 5)
+        ok = exec(QStringLiteral("CREATE TABLE excluded_paths (path_key TEXT PRIMARY KEY NOT NULL)"));
     if (ok) ok = exec(QStringLiteral("PRAGMA user_version=%1").arg(kSchemaVersion));
     if (!ok) {
         rollback();
@@ -295,29 +296,34 @@ bool LibraryDatabase::migrate(int fromVersion) {
     return commit();
 }
 
-void LibraryDatabase::backupIfDue(bool force) {
+bool LibraryDatabase::backupIfDue(bool force) {
     const QDir dir(QFileInfo(m_path).absolutePath() + QStringLiteral("/library-backups"));
     const QString name = QStringLiteral("library-%1.sqlite").arg(QDate::currentDate().toString(u"yyyyMMdd"));
-    if (!force && dir.exists(name)) return;
+    if (!force && dir.exists(name)) return true;
     // Nothing to back up in a library that has never had a song.
     {
         QSqlQuery q(QSqlDatabase::database(m_connection));
         if (!force && (!q.exec(QStringLiteral("SELECT EXISTS(SELECT 1 FROM tracks)")) || !q.next() ||
                        !q.value(0).toBool()))
-            return;
+            return true;
     }
-    if (!QDir().mkpath(dir.path())) return;
+    if (!QDir().mkpath(dir.path())) {
+        m_lastError = QStringLiteral("Could not create the library backup folder: %1").arg(dir.path());
+        return false;
+    }
     const QString target = dir.filePath(name);
     QFile::remove(target);
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral("VACUUM INTO ?"));
     q.addBindValue(QDir::toNativeSeparators(target));
     if (!q.exec()) {
-        qWarning("Library backup failed: %s", qPrintable(q.lastError().text()));
-        return;
+        m_lastError = QStringLiteral("Library backup failed: %1").arg(q.lastError().text());
+        qWarning("%s", qPrintable(m_lastError));
+        return false;
     }
     QStringList backups = dir.entryList({QStringLiteral("library-*.sqlite")}, QDir::Files, QDir::Name);
     while (backups.size() > kBackupsKept) QFile::remove(dir.filePath(backups.takeFirst()));
+    return true;
 }
 
 bool LibraryDatabase::transaction() {
@@ -347,11 +353,25 @@ QStringList LibraryDatabase::folders() const {
 bool LibraryDatabase::addFolder(const QString& folder, QString* error) {
     const QString path = normalizePath(folder);
     QSqlQuery q(QSqlDatabase::database(m_connection));
+    if (!transaction()) {
+        if (error) *error = m_lastError;
+        return false;
+    }
     q.prepare(QStringLiteral("INSERT OR IGNORE INTO folders (path, path_key) VALUES (?, ?)"));
     q.addBindValue(path);
-    q.addBindValue(pathKey(path));
-    if (q.exec()) return true;
-    if (error) *error = q.lastError().text();
+    QString prefix = pathKey(path);
+    q.addBindValue(prefix);
+    bool ok = q.exec();
+    if (ok) {
+        if (!prefix.endsWith(u'/')) prefix += u'/';
+        q.prepare(QStringLiteral("DELETE FROM excluded_paths WHERE substr(path_key, 1, length(?)) = ?"));
+        q.addBindValue(prefix);
+        q.addBindValue(prefix);
+        ok = q.exec();
+    }
+    if (ok && commit()) return true;
+    if (error) *error = ok ? m_lastError : q.lastError().text();
+    rollback();
     return false;
 }
 
@@ -386,7 +406,7 @@ int LibraryDatabase::removeFolder(const QString& folder, QString* error) {
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral("DELETE FROM folders WHERE path_key = ?"));
     q.addBindValue(key);
-    if (!q.exec() || !removeTracks(remove) || !commit()) {
+    if (!q.exec() || !removeTracks(remove, true) || !commit()) {
         if (error) *error = q.lastError().isValid() ? q.lastError().text() : m_lastError;
         rollback();
         return -1;
@@ -481,7 +501,37 @@ bool LibraryDatabase::setMissing(quint64 id, bool missing) {
     return false;
 }
 
-bool LibraryDatabase::removeTracks(const QList<quint64>& ids) {
+bool LibraryDatabase::excludedPaths(QSet<QString>& paths) const {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    if (!q.exec(QStringLiteral("SELECT path_key FROM excluded_paths"))) {
+        m_lastError = q.lastError().text();
+        return false;
+    }
+    while (q.next()) paths.insert(q.value(0).toString());
+    return true;
+}
+
+bool LibraryDatabase::unexcludePath(const QString& path) {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("DELETE FROM excluded_paths WHERE path_key = ?"));
+    q.addBindValue(pathKey(path));
+    if (q.exec()) return true;
+    m_lastError = q.lastError().text();
+    return false;
+}
+
+bool LibraryDatabase::removeTracks(const QList<quint64>& ids, bool exclude) {
+    if (exclude) {
+        QSqlQuery excluded(QSqlDatabase::database(m_connection));
+        excluded.prepare(QStringLiteral(
+            "INSERT OR IGNORE INTO excluded_paths SELECT path_key FROM tracks WHERE id = ?"));
+        for (quint64 id : ids) {
+            excluded.bindValue(0, id);
+            if (excluded.exec()) continue;
+            m_lastError = excluded.lastError().text();
+            return false;
+        }
+    }
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral("DELETE FROM tracks WHERE id = ?"));
     for (quint64 id : ids) {
@@ -491,6 +541,101 @@ bool LibraryDatabase::removeTracks(const QList<quint64>& ids) {
             return false;
         }
     }
+    return true;
+}
+
+bool LibraryDatabase::removeExtraCopies(const QList<DuplicateRemoval>& groups,
+                                        const std::function<bool(const QString&)>& trash,
+                                        const std::function<bool()>& next, int& removed,
+                                        QStringList& failures, QStringList& trashed) {
+    if (!transaction()) return false;
+    const auto db = QSqlDatabase::database(m_connection);
+    const auto run = [&](const QString& sql, quint64 keeper, quint64 extra) {
+        QSqlQuery q(db);
+        q.prepare(sql);
+        q.bindValue(QStringLiteral(":keeper"), keeper);
+        q.bindValue(QStringLiteral(":extra"), extra);
+        if (q.exec()) return true;
+        m_lastError = q.lastError().text();
+        return false;
+    };
+
+    int count = 0;
+    for (const auto& group : groups) {
+        QSqlQuery keeper(db);
+        keeper.prepare(QStringLiteral("SELECT rating FROM tracks WHERE id = ?"));
+        keeper.addBindValue(group.keeper);
+        if (!keeper.exec()) {
+            m_lastError = keeper.lastError().text();
+            rollback();
+            return false;
+        }
+        if (!keeper.next()) continue;
+        const bool unrated = keeper.value(0).toInt() == 0;
+        keeper.finish();
+        bool stopped = false;
+        // Accumulate ratings separately so an unrated keeper receives the
+        // highest rating across all successfully removed copies.
+        for (quint64 extra : group.extras) {
+            if (!next()) {
+                stopped = true;
+                break;
+            }
+            if (extra == group.keeper) continue;
+            const QString path = trackPath(extra);
+            if (path.isEmpty()) continue;
+            // Stage the merge before trashing the file. A trash failure rolls
+            // back this copy's stats and links while preserving earlier work.
+            // Deleting the row then drops duplicate playlist entries and clears
+            // colliding device links via the existing cascade and trigger.
+            const bool staged = exec(QStringLiteral("SAVEPOINT extra_copy")) &&
+                run(QStringLiteral(
+                    "UPDATE tracks AS k SET (play_count, skip_count, last_played, last_skipped, date_added) = ("
+                    " SELECT MAX(k.play_count, e.play_count), MAX(k.skip_count, e.skip_count),"
+                    " MAX(k.last_played, e.last_played), MAX(k.last_skipped, e.last_skipped),"
+                    " CASE WHEN k.date_added = 0 THEN e.date_added WHEN e.date_added = 0 THEN k.date_added"
+                    " ELSE MIN(k.date_added, e.date_added) END FROM tracks e WHERE e.id = :extra)"
+                    " WHERE k.id = :keeper"), group.keeper, extra) &&
+                run(QStringLiteral(
+                    "UPDATE playlist_items AS p SET track_id = :keeper WHERE track_id = :extra"
+                    " AND NOT EXISTS (SELECT 1 FROM playlist_items k"
+                    " WHERE k.playlist_id = p.playlist_id AND k.track_id = :keeper)"
+                    " AND p.rowid = (SELECT e.rowid FROM playlist_items e WHERE e.playlist_id = p.playlist_id"
+                    " AND e.track_id = :extra ORDER BY e.position, e.rowid LIMIT 1)"), group.keeper, extra) &&
+                run(QStringLiteral(
+                    "UPDATE device_tracks AS d SET library_track_id = :keeper WHERE library_track_id = :extra"
+                    " AND NOT EXISTS (SELECT 1 FROM device_tracks k"
+                    " WHERE k.device_id = d.device_id AND k.library_track_id = :keeper)"
+                    " AND d.ipod_track_id = (SELECT MIN(e.ipod_track_id) FROM device_tracks e"
+                    " WHERE e.device_id = d.device_id AND e.library_track_id = :extra)"), group.keeper, extra) &&
+                (!unrated || run(QStringLiteral(
+                    "UPDATE tracks SET rating = MAX(rating, (SELECT rating FROM tracks WHERE id = :extra))"
+                    " WHERE id = :keeper"), group.keeper, extra));
+            if (!staged) {
+                rollback();
+                return false;
+            }
+            if (!trash(path)) {
+                failures << QDir::toNativeSeparators(path);
+                if (exec(QStringLiteral("ROLLBACK TO extra_copy")) && exec(QStringLiteral("RELEASE extra_copy")))
+                    continue;
+                rollback();
+                return false;
+            }
+            trashed << QDir::toNativeSeparators(path);
+            if (!removeTracks({extra}) || !exec(QStringLiteral("RELEASE extra_copy"))) {
+                rollback();
+                return false;
+            }
+            ++count;
+        }
+        if (stopped) break;
+    }
+    if (!commit()) {
+        rollback();
+        return false;
+    }
+    removed = count;
     return true;
 }
 

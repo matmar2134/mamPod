@@ -23,6 +23,7 @@ struct AudioTags {
     int bitrateKbps = 0;
     int sampleRate = 0;
     int bitsPerSample = 0;
+    QString mp4AudioType; // codec of an MP4-family file, when available
     QByteArray artwork;   // embedded front cover (JPEG/PNG), if any
 };
 
@@ -33,6 +34,7 @@ QString longPathSafe(const QString& path);
 // Reads tags and audio properties with TagLib.
 class TagReader {
 public:
+    static QString mp4AudioType(const QString& path);
     static bool read(const QString& path, AudioTags* tags, QString* error = nullptr);
 };
 

@@ -767,7 +767,12 @@ void LibraryTest::detectsDuplicateGroups() {
     bridge.lengthMs = 13000;
     Track distant = bridge;
     distant.lengthMs = 20000;
-    QCOMPARE(findDuplicateGroups({a, b, bridge, distant}), QVector<QVector<int>>({{0, 1, 2}}));
+    // The compilation copy matches both album versions, but the two versions
+    // never end up in one group: only one of them is paired with it.
+    const auto groups = findDuplicateGroups({a, b, bridge, distant});
+    QCOMPARE(groups.size(), 1);
+    QCOMPARE(groups.front().size(), 2);
+    QVERIFY(groups.front().contains(2));
 }
 
 void LibraryTest::picksDuplicateKeeper() {

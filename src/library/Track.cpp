@@ -25,6 +25,17 @@ int IpodSnapshot::indexOf(quint64 trackId) const {
     return -1;
 }
 
+namespace {
+
+// Different numbered tracks of the same album: versions, not copies.
+bool differentVersions(const Track& a, const Track& b) {
+    return a.trackNumber > 0 && b.trackNumber > 0 &&
+           (a.trackNumber != b.trackNumber || a.discNumber != b.discNumber) &&
+           a.album.toCaseFolded() == b.album.toCaseFolded();
+}
+
+}  // namespace
+
 QVector<QVector<int>> findDuplicateGroups(const QVector<Track>& tracks) {
     QHash<QString, QVector<int>> buckets;
     for (int i = 0; i < tracks.size(); ++i) {
@@ -38,12 +49,14 @@ QVector<QVector<int>> findDuplicateGroups(const QVector<Track>& tracks) {
             QVector<int> group{bucket.takeLast()};
             for (qsizetype i = 0; i < group.size(); ++i) {
                 const Track& a = tracks[group[i]];
-                const QString album = a.album.toCaseFolded();
                 for (qsizetype j = bucket.size(); j > 0; --j) {
                     const Track& b = tracks[bucket[j - 1]];
                     if (std::abs(a.lengthMs - b.lengthMs) > 3000) continue;
-                    if (a.trackNumber > 0 && b.trackNumber > 0 && album == b.album.toCaseFolded() &&
-                        (a.trackNumber != b.trackNumber || a.discNumber != b.discNumber))
+                    // Never put two versions from one album in a group, not even
+                    // through a third copy that matches both, or removing extra
+                    // copies would delete one of them.
+                    if (std::any_of(group.begin(), group.end(),
+                                    [&](int member) { return differentVersions(tracks[member], b); }))
                         continue;
                     group.append(bucket[j - 1]);
                     bucket[j - 1] = bucket.last();

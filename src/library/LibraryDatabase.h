@@ -7,11 +7,13 @@
 
 #include <QHash>
 #include <QList>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
 
 #include <atomic>
+#include <functional>
 
 namespace mampod {
 
@@ -60,7 +62,13 @@ public:
     bool updateFromFile(quint64 id, qint64 size, qint64 modifiedMs, const AudioTags& tags);
     bool updateFileState(quint64 id, qint64 size, qint64 modifiedMs);
     bool setMissing(quint64 id, bool missing);
-    bool removeTracks(const QList<quint64>& ids);
+    bool removeTracks(const QList<quint64>& ids, bool exclude = false);
+    bool excludedPaths(QSet<QString>& paths) const;
+    bool unexcludePath(const QString& path);
+    bool removeExtraCopies(const QList<DuplicateRemoval>& groups,
+                           const std::function<bool(const QString&)>& trash,
+                           const std::function<bool()>& next,
+                           int& removed, QStringList& failures, QStringList& trashed);
     bool editTrack(quint64 id, const QHash<TrackField, QVariant>& fields);
     bool setHasArtwork(quint64 id, bool hasArtwork);
     QString trackPath(quint64 id) const;
@@ -115,7 +123,7 @@ private:
     bool exec(const QString& sql);
     bool migrate(int fromVersion);
     qint64 deviceId(const QString& deviceKey, bool create);
-    void backupIfDue(bool force);
+    bool backupIfDue(bool force);
 
     QString m_connection;
     QString m_path;

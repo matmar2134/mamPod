@@ -23,6 +23,8 @@
 - **The iPod shows "No Music", mamPod says it can't read the database, or songs are missing but the iPod is still full.** The music files are usually still on the iPod. Only its database is damaged or out of date. Choose **Device → Rebuild Database…**. mamPod first shows what it found and what it will do. Then it backs up the old database and rebuilds it from the files:
   - If the database can still be read, it adds songs that are on the iPod but missing from the list, and removes entries whose file is gone. Playlists, play counts and ratings are kept.
   - If it can't be read, mamPod builds a new one. Song details and artwork come from the files' own tags. Playlists, play counts and ratings can't be recovered.
+- **A song I removed is still on disk.** **Remove from Library** leaves the file in place and skips it on later scans. To bring it back, explicitly add the file or its folder again.
+- **I want to free space used by duplicate songs.** Select the library's **Possible Duplicates** list and choose **Edit → Remove Extra Copies…**. Review the copy to keep in each group before you proceed. If Windows cannot move an extra to the Recycle Bin, the song stays in the library and appears in the summary.
 - **Library songs are greyed out.** mamPod could not find their files. Reconnect the drive or put the files back, then rescan under **Edit → Preferences… → Library Folders**.
 
 ## Data and uninstalling

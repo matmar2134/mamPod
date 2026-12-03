@@ -40,7 +40,9 @@
 - Playlists, smart playlists and the podcasts list in a sidebar. On-The-Go playlists are shown, and saved as regular playlists on the next database write.
 - Album art for the selected or playing song.
 - Plays songs directly from the iPod, with play/pause, previous/next, seeking and volume.
-- Lists possible duplicates (same artist and title, similar length).
+- **Possible Duplicates** lists songs with matching artist and title and lengths within three seconds. Different numbered positions on the same album are treated as different versions.
+- In the library's **Possible Duplicates** list, choose **Edit → Remove Extra Copies…** to review groups, choose which copy to keep, and move the extras to the Recycle Bin. mamPod combines listening stats and transfers playlist entries and iPod links to the copy you keep.
+- **Remove from Library** keeps files on disk and skips them on future scans. Explicitly adding the files or their folder restores them to the library.
 
 ## Managing music on the iPod
 

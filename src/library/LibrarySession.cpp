@@ -9,6 +9,7 @@
 #include <QDir>
 #include <QDirIterator>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QSet>
 #include <QStandardPaths>
@@ -140,6 +141,7 @@ public:
                 .arg(QDir::toNativeSeparators(info.filePath()));
             return true;
         }
+        if (!m_db.unexcludePath(info.filePath())) return false;
         const auto file = toRead(0, info);
         const auto read = readFile(file);
         if (!read.ok) {
@@ -431,6 +433,12 @@ void LibrarySession::rescan() {
 
     // 1. Every supported file in the library folders.
     Q_EMIT progress(tr("Looking for music…"), 0, 0);
+    QSet<QString> excluded;
+    if (!m_db->excludedPaths(excluded)) {
+        result.message = tr("Could not read excluded paths: %1").arg(m_db->lastError());
+        Q_EMIT scanFinished(result, m_snapshot, m_db->folders());
+        return;
+    }
     QHash<QString, QFileInfo> onDisk;
     for (const QString& folder : m_db->folders()) {
         QDirIterator it(folder, QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
@@ -438,7 +446,9 @@ void LibrarySession::rescan() {
             it.next();
             const QFileInfo info = it.fileInfo();
             if (!isLibraryFile(info)) continue;
-            onDisk.insert(LibraryDatabase::pathKey(info.filePath()), info);
+            const QString key = LibraryDatabase::pathKey(info.filePath());
+            if (excluded.contains(key)) continue;
+            onDisk.insert(key, info);
             if (onDisk.size() % 500 == 0)
                 Q_EMIT progress(tr("Looking for music… %1 found").arg(onDisk.size()), 0, 0);
         }
@@ -586,6 +596,48 @@ void LibrarySession::recordSyncLinks(const QString& deviceKey, const QList<SyncL
     Q_EMIT syncLinksFailed(m_db->lastError());
 }
 
+void LibrarySession::removeExtraCopies(const QList<DuplicateRemoval>& groups) {
+    m_cancel = false;
+    ChangeResult result;
+    if (!m_db) {
+        result.message = tr("The library is not open.");
+        Q_EMIT duplicatesRemoved(result, m_snapshot);
+        return;
+    }
+
+    int total = 0;
+    for (const auto& group : groups) total += static_cast<int>(group.extras.size());
+    int done = 0;
+    int removed = 0;
+    QStringList failures;
+    QStringList trashed;
+    const QString message = tr("Moving extra copies to the Recycle Bin");
+    result.ok = m_db->removeExtraCopies(groups, [](const QString& path) { return QFile::moveToTrash(path); },
+        [&] {
+            if (m_cancel) return false;
+            Q_EMIT progress(message, done++, total);
+            return true;
+        }, removed, failures, trashed);
+    Q_EMIT progress(message, std::min(done, total), total);
+    if (result.ok) {
+        result.message = tr("%n extra file(s) moved to the Recycle Bin.", nullptr, removed);
+        if (m_cancel) result.message += u' ' + tr("Removal stopped.");
+    } else {
+        result.message = tr("The library changes could not be saved. %1").arg(m_db->lastError());
+        if (!trashed.isEmpty()) {
+            result.message += u' ' + tr("Restore the files listed below from the Recycle Bin to recover their paths.");
+            result.warnings += trashed;
+        }
+    }
+    if (!failures.isEmpty()) {
+        result.message += u' ' + tr("%n file(s) could not be moved and stayed in the library.", nullptr,
+                                    static_cast<int>(failures.size()));
+        result.warnings += failures;
+    }
+    publish();
+    Q_EMIT duplicatesRemoved(result, m_snapshot);
+}
+
 void LibrarySession::applyChanges(const ChangeSet& changes, const QString& description) {
     Q_UNUSED(description)
     m_cancel = false;
@@ -605,11 +657,14 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
     // 1. Remove songs from the library (never the files).
     if (!changes.deleteTracks.isEmpty()) {
         if (!m_db->transaction()) return fail();
-        if (!m_db->removeTracks(changes.deleteTracks)) {
+        if (!m_db->removeTracks(changes.deleteTracks, true)) {
             m_db->rollback();
             return fail();
         }
-        if (!m_db->commit()) return fail();
+        if (!m_db->commit()) {
+            m_db->rollback();
+            return fail();
+        }
     }
 
     // 2. Edits: into the files first, then the library.
@@ -687,6 +742,7 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
                 result.warnings << tr("%1: not a supported audio file").arg(QDir::toNativeSeparators(path));
                 continue;
             }
+            if (!m_db->unexcludePath(path)) return fail();
             files << toRead(0, QFileInfo(path));
         }
         const int total = static_cast<int>(files.size());

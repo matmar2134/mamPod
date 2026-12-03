@@ -18,6 +18,7 @@
 #include "library/Plural.h"
 #include "library/TrackFilterProxy.h"
 #include "library/TrackTableModel.h"
+#include "media/TagReader.h"
 #include "media/Transcoder.h"
 
 #include <QAction>
@@ -49,6 +50,7 @@
 #include <QPointer>
 #include <QProgressDialog>
 #include <QPushButton>
+#include <QTreeWidget>
 #include <QSettings>
 #include <QSplitter>
 #include <QSpinBox>
@@ -329,6 +331,7 @@ void MainWindow::buildActions() {
 
     m_playAction = make(tr("&Play"), &MainWindow::playSelected);
     m_editAction = make(tr("Song &Info…"), &MainWindow::editSelected, QKeySequence(tr("Ctrl+I")));
+    m_removeExtraCopiesAction = make(tr("Remove E&xtra Copies\u2026"), &MainWindow::removeExtraCopies);
     m_deleteAction = make(tr("&Delete from iPod…"), &MainWindow::deleteSelected);
     m_removeFromPlaylistAction = make(tr("&Remove from Playlist"), &MainWindow::removeSelectionFromPlaylist);
 
@@ -376,6 +379,7 @@ void MainWindow::buildMenus() {
     connect(edit, &QMenu::aboutToShow, this, [this, ipodPlaylists] { populateIpodPlaylists(ipodPlaylists); });
     edit->addAction(m_removeFromPlaylistAction);
     edit->addAction(m_deleteAction);
+    edit->addAction(m_removeExtraCopiesAction);
     edit->addSeparator();
     edit->addAction(m_preferencesAction);
 
@@ -843,6 +847,14 @@ void MainWindow::connectLibrary() {
         box.exec();
         planSyncOnConnect();
     });
+    connect(m_library, &LibrarySession::duplicatesRemoved, this, [this](const ChangeResult& result,
+                                                                         const SnapshotPtr& snapshot) {
+        if (snapshot) showSnapshot(snapshot);
+        finishLibraryJob();
+        showResultDetails(this, tr("Remove Extra Copies"), result.message, result.warnings,
+                          result.ok && result.warnings.isEmpty() ? QMessageBox::Information : QMessageBox::Warning);
+        planSyncOnConnect();
+    });
     connect(m_library, &LibrarySession::changesApplied, this, [this](const ChangeResult& result,
                                                                     const SnapshotPtr& snapshot) {
         if (snapshot) showSnapshot(snapshot);
@@ -1157,6 +1169,7 @@ void MainWindow::updateActions() {
     m_exportAllAction->setText(library ? tr("Copy All Songs to Folder…") : tr("Copy All Songs to Computer…"));
     const bool hasSelection = open && m_table->selectionModel()->hasSelection();
     const Playlist* pl = open ? currentPlaylist() : nullptr;
+    m_removeExtraCopiesAction->setEnabled(writable && library && pl && pl->kind == Playlist::Kind::Duplicates);
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
 
     m_reloadAction->setEnabled(deviceOpen || (!m_busy && m_deviceCombo && m_deviceCombo->count() > 0));
@@ -1405,6 +1418,102 @@ void MainWindow::chooseFolderToAdd() {
     addSongs({dir}, target, playlistId);
 }
 
+void MainWindow::removeExtraCopies() {
+    if (!m_removeExtraCopiesAction->isEnabled()) return;
+    const SnapshotPtr target = m_librarySnapshot;
+    auto tracks = target->tracks;
+    const auto groups = findDuplicateGroups(tracks);
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(tr("Remove Extra Copies"));
+    dialog.setSizeGripEnabled(true);
+    dialog.resize(850, 520);
+    auto* layout = new QVBoxLayout(&dialog);
+    auto* instructions = new QLabel(tr("The extra files are moved to the Recycle Bin. "
+                                       "Uncheck a group to skip it, or double-click a copy to keep it."), &dialog);
+    instructions->setWordWrap(true);
+    layout->addWidget(instructions);
+    auto* tree = new QTreeWidget(&dialog);
+    tree->setHeaderLabels({tr("Group / Action"), tr("Path"), tr("Format"), tr("Bitrate")});
+    tree->header()->setStretchLastSection(false);
+    tree->header()->setSectionResizeMode(1, QHeaderView::Stretch);
+    tree->setColumnWidth(0, 220);
+    tree->setColumnWidth(2, 150);
+    layout->addWidget(tree, 1);
+
+    const auto selectKeeper = [this](QTreeWidgetItem* copy) {
+        auto* group = copy ? copy->parent() : nullptr;
+        if (!group) return;
+        group->setData(0, Qt::UserRole, group->indexOfChild(copy));
+        for (int i = 0; i < group->childCount(); ++i) {
+            auto* row = group->child(i);
+            row->setText(0, row == copy ? tr("Keep") : tr("Remove"));
+        }
+    };
+    for (const auto& indexes : groups) {
+        // Older library rows may have guessed the MP4 codec from the bitrate.
+        for (int index : indexes) {
+            Track& track = tracks[index];
+            if (track.missing) continue;
+            if (const QString type = TagReader::mp4AudioType(track.localPath); !type.isEmpty())
+                track.fileType = type;
+        }
+        const int keeper = preferredDuplicate(tracks, indexes);
+        const Track& song = tracks[keeper];
+        auto* group = new QTreeWidgetItem(tree, {tr("%1 \u2014 %2").arg(song.artist, song.title)});
+        group->setCheckState(0, Qt::Checked);
+        group->setExpanded(true);
+        for (int index : indexes) {
+            const Track& track = tracks[index];
+            const QString path = QDir::toNativeSeparators(track.localPath);
+            auto* copy = new QTreeWidgetItem(group, {QString(), path, track.fileType,
+                track.bitrateKbps > 0 ? tr("%1 kbps").arg(track.bitrateKbps) : QString()});
+            copy->setToolTip(1, track.missing ? tr("Missing file: %1").arg(path) : path);
+            copy->setData(0, Qt::UserRole, track.id);
+        }
+        selectKeeper(group->child(static_cast<int>(indexes.indexOf(keeper))));
+    }
+
+    auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+    auto* remove = buttons->addButton(tr("Remove Extra Copies"), QDialogButtonBox::AcceptRole);
+    auto* keep = buttons->addButton(tr("Keep Selected Copy"), QDialogButtonBox::ActionRole);
+    keep->setEnabled(false);
+    layout->addWidget(buttons);
+    connect(tree, &QTreeWidget::itemDoubleClicked, &dialog, selectKeeper);
+    connect(tree, &QTreeWidget::currentItemChanged, &dialog, [keep](QTreeWidgetItem* item) {
+        keep->setEnabled(item && item->parent());
+    });
+    connect(keep, &QPushButton::clicked, &dialog, [tree, selectKeeper] { selectKeeper(tree->currentItem()); });
+    connect(tree, &QTreeWidget::itemChanged, &dialog, [tree, remove] {
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            if (tree->topLevelItem(i)->checkState(0) != Qt::Checked) continue;
+            remove->setEnabled(true);
+            return;
+        }
+        remove->setEnabled(false);
+    });
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted || m_libraryBusy || m_librarySnapshot != target) return;
+
+    QList<DuplicateRemoval> removals;
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+        const auto* group = tree->topLevelItem(i);
+        if (group->checkState(0) != Qt::Checked) continue;
+        const int keeper = group->data(0, Qt::UserRole).toInt();
+        DuplicateRemoval removal;
+        for (int j = 0; j < group->childCount(); ++j) {
+            const quint64 id = group->child(j)->data(0, Qt::UserRole).toULongLong();
+            if (j == keeper) removal.keeper = id;
+            else removal.extras << id;
+        }
+        removals << removal;
+    }
+    if (removals.isEmpty()) return;
+    startLibraryJob(tr("Removing extra copies\u2026"));
+    QMetaObject::invokeMethod(m_library, [session = m_library, removals] { session->removeExtraCopies(removals); });
+}
+
 void MainWindow::deleteSelected() {
     const QVector<Track> tracks = selectedTracks();
     if (tracks.isEmpty()) return;
@@ -1414,7 +1523,7 @@ void MainWindow::deleteSelected() {
     const bool library = target->device.isLibrary;
     const auto answer = QMessageBox::warning(
         this, library ? tr("Remove from Library") : tr("Delete from iPod"),
-        library ? tr("Remove %1 from the library? The files will stay on disk.").arg(what) :
+        library ? tr("Remove %1 from the library? The files will stay on disk and will be skipped during library scans.").arg(what) :
         tr("Delete %1 from the iPod?\n\nThe music files are removed from the iPod. Make sure you have a copy "
            "elsewhere if you want to keep them.")
             .arg(what),
@@ -2050,6 +2159,7 @@ void MainWindow::showPlaylistMenu(const QPoint& pos) {
     menu.addAction(m_deletePlaylistAction);
     menu.addSeparator();
     menu.addAction(m_exportPlaylistAction);
+    if (m_removeExtraCopiesAction->isEnabled()) menu.addAction(m_removeExtraCopiesAction);
     menu.exec(m_playlists->viewport()->mapToGlobal(pos));
 }
 

@@ -90,6 +90,7 @@ public Q_SLOTS:
     void importITunesLibrary(const QString& path);
     void importPlaylists(const QStringList& paths);
 
+    void removeExtraCopies(const QList<mampod::DuplicateRemoval>& groups);
     void requestArtwork(quint64 trackId, int size);
     void applyChanges(const mampod::ChangeSet& changes, const QString& description);
 
@@ -110,6 +111,7 @@ Q_SIGNALS:
     void scanFinished(const mampod::LibraryScanResult& result, const mampod::SnapshotPtr& snapshot,
                       const QStringList& folders);
     void importFinished(const mampod::LibraryImportResult& result, const mampod::SnapshotPtr& snapshot);
+    void duplicatesRemoved(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void changesApplied(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void artworkReady(quint64 trackId, const QImage& image);
     // During a long scan, every few seconds: the library so far, so songs

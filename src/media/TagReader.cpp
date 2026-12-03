@@ -1,10 +1,13 @@
 #include "media/TagReader.h"
 
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 
 #include <taglib/audioproperties.h>
 #include <taglib/fileref.h>
+#include <taglib/mp4file.h>
+#include <taglib/mp4properties.h>
 #include <taglib/tag.h>
 #include <taglib/tpropertymap.h>
 #include <taglib/tvariant.h>
@@ -28,6 +31,16 @@ void parsePair(const QString& value, int* number, int* total) {
     if (parts.size() > 1 && total) *total = parts[1].trimmed().toInt();
 }
 
+QString readMp4AudioType(const TagLib::AudioProperties* audio) {
+    const auto* mp4 = dynamic_cast<const TagLib::MP4::Properties*>(audio);
+    if (!mp4) return {};
+    switch (mp4->codec()) {
+        case TagLib::MP4::Properties::ALAC: return QStringLiteral("Apple Lossless audio file");
+        case TagLib::MP4::Properties::AAC: return QStringLiteral("AAC audio file");
+        default: return QStringLiteral("MP4 audio file");
+    }
+}
+
 }  // namespace
 
 QString longPathSafe(const QString& path) {
@@ -39,6 +52,18 @@ QString longPathSafe(const QString& path) {
 #else
     return path;
 #endif
+}
+
+QString TagReader::mp4AudioType(const QString& path) {
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    if (suffix != u"m4a" && suffix != u"mp4" && suffix != u"m4b") return {};
+#ifdef _WIN32
+    const QString safePath = longPathSafe(path);
+    TagLib::MP4::File file(reinterpret_cast<const wchar_t*>(safePath.utf16()));
+#else
+    TagLib::MP4::File file(QFile::encodeName(path).constData());
+#endif
+    return readMp4AudioType(file.audioProperties());
 }
 
 bool TagReader::read(const QString& path, AudioTags* tags, QString* error) {
@@ -78,6 +103,7 @@ bool TagReader::read(const QString& path, AudioTags* tags, QString* error) {
         tags->lengthMs = audio->lengthInMilliseconds();
         tags->bitrateKbps = audio->bitrate();
         tags->sampleRate = audio->sampleRate();
+        tags->mp4AudioType = readMp4AudioType(audio);
     }
 
     // Embedded artwork, format-independent (TagLib 2 "complex properties").

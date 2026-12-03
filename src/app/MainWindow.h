@@ -109,6 +109,7 @@ private:
     void deletePlaylist();
     void addSelectionToPlaylist(quint64 playlistId);
     void removeSelectionFromPlaylist();
+    void removeExtraCopies();
     void exportSongs(bool selectionOnly);
     void exportPlaylist();
     void exportPlays(const SnapshotPtr& snapshot);
@@ -183,6 +184,7 @@ private:
     QAction* m_newPlaylistFromSelectionAction = nullptr;
     QAction* m_renamePlaylistAction = nullptr;
     QAction* m_deletePlaylistAction = nullptr;
+    QAction* m_removeExtraCopiesAction = nullptr;
     QAction* m_removeFromPlaylistAction = nullptr;
     QAction* m_backupAction = nullptr;
     QAction* m_backupsAction = nullptr;

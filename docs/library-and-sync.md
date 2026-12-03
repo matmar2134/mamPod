@@ -136,7 +136,8 @@ Choose **File → Import iTunes Library…** and select `iTunes Library.xml` or 
 - mamPod reads tags from the music files referenced in the export and adds those files individually. Streams, podcasts, videos and missing files are listed in the import summary.
 - For songs already in the library, mamPod matches by path (case-insensitively on Windows). It keeps the higher play and skip counts, the latest last-played date and the earliest date added. It uses the imported track rating when the library song has no rating. iTunes ratings on the 0–100 scale are rounded to the nearest star on mamPod's 0–5 scale.
 - Normal playlists retain their song order. Playlists inside folders appear directly in the library. Built-in playlists, folders and smart playlists appear in the skipped list.
-- Re-importing updates the playlists associated with that export. Playlists you created yourself keep their contents, even if they have the same name.
+- Re-importing updates the playlists associated with that export, and keeps their current names, so renaming one in mamPod sticks. Playlists you created yourself are never changed.
+- Playlist names are unique. An imported playlist whose name is taken gets a number, such as `Mix (2)`, and **New Playlist** and **Rename Playlist** ask for another name.
 
 Choose **File → Import Playlist…** to select one or more M3U, M3U8 or PLS files. mamPod resolves relative paths from each playlist's folder. It tries the library path first, then adds an existing file on disk, then looks for a unique filename match and finally a unique artist and title match from the entry's metadata. The summary lists unmatched entries. Importing the same playlist file again replaces the contents of the playlist created for that file.
 

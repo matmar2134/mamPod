@@ -8,6 +8,7 @@
 #include "library/LibraryDatabase.h"
 #include "library/LibraryImport.h"
 #include "library/LibrarySession.h"
+#include "library/PlaylistNames.h"
 #include "library/SyncPlan.h"
 #include "media/TagReader.h"
 
@@ -136,6 +137,7 @@ private Q_SLOTS:
     void syncSettingsAndLinksAreStored();
     void migratesSyncSettingsFromV2();
     void migratesPlaylistProvenanceFromV3();
+    void uniquePlaylistNames();
     void importsITunesLibrary();
     void importsPlaylistFiles();
     void cancelsImport();
@@ -726,6 +728,13 @@ void LibraryTest::migratesPlaylistProvenanceFromV3() {
     QCOMPARE(q.value(0).toInt(), 4);
 }
 
+void LibraryTest::uniquePlaylistNames() {
+    const QStringList taken{QStringLiteral("Mix"), QStringLiteral("mix (2)"), QStringLiteral("Road Trip")};
+    QCOMPARE(uniquePlaylistName(QStringLiteral("Chill"), taken), QStringLiteral("Chill"));
+    QCOMPARE(uniquePlaylistName(QStringLiteral("MIX"), taken), QStringLiteral("MIX (3)"));
+    QCOMPARE(uniquePlaylistName(QStringLiteral("Road Trip"), taken), QStringLiteral("Road Trip (2)"));
+}
+
 void LibraryTest::importsITunesLibrary() {
     const QString one = music() + QStringLiteral("/Ålbum/01 One.mp3");
     const QString two = music() + QStringLiteral("/Ålbum/02 Two.flac");
@@ -804,6 +813,8 @@ void LibraryTest::importsITunesLibrary() {
     QCOMPARE(lib.snapshot->playlists.size(), 3);
     const auto importedId = lib.snapshot->playlists.back().id;
     QVERIFY(importedId != manualId);
+    // The library already has a "Mix", so the imported one gets its own name.
+    QCOMPARE(lib.snapshot->playlists.back().name, QStringLiteral("Mix (2)"));
     QCOMPARE(lib.titles(lib.snapshot->playlists.back()), (QStringList{QStringLiteral("Two"), QStringLiteral("One")}));
     QCOMPARE(lib.find(QStringLiteral("Two"))->rating, 0);
 
@@ -819,6 +830,7 @@ void LibraryTest::importsITunesLibrary() {
     QVERIFY(lib.playlist(QStringLiteral("Mix"))->trackIndexes.isEmpty());
     QCOMPARE(lib.snapshot->playlists.back().id, importedId);
     QCOMPARE(lib.titles(lib.snapshot->playlists.back()), (QStringList{QStringLiteral("One"), QStringLiteral("Two")}));
+    QCOMPARE(lib.snapshot->playlists.back().name, QStringLiteral("Mix (2)"));
     const auto* first = lib.find(QStringLiteral("One"));
     const auto* second = lib.find(QStringLiteral("Two"));
     QVERIFY(first && second);

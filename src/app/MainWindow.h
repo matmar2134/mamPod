@@ -100,6 +100,10 @@ private:
     void chooseFolderToAdd();
     void deleteSelected();
     void editSelected();
+    // Asks for a playlist name that no other playlist in the target has yet.
+    // Returns an empty string if cancelled.
+    QString askPlaylistName(const SnapshotPtr& target, const QString& title, const QString& initial,
+                            quint64 renaming = 0);
     void newPlaylist(bool fromSelection);
     void renamePlaylist();
     void deletePlaylist();

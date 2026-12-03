@@ -812,8 +812,8 @@ void MainWindow::connectLibrary() {
                        .arg(result.playlistsCreated).arg(result.playlistsUpdated);
         summary += tr("\nMissing files: %1\nUnmatched entries: %2\nSkipped items: %3")
                        .arg(result.missing.size()).arg(result.unmatched.size()).arg(result.skipped.size());
-        if (result.smartPlaylists)
-            summary += tr("\nSmart playlists not imported yet: %1").arg(result.smartPlaylists);
+        if (result.smartPlaylistsImported)
+            summary += tr("\nSmart playlists imported: %1").arg(result.smartPlaylistsImported);
         QStringList details;
         const auto section = [&details](const QString& heading, const QStringList& items) {
             if (items.isEmpty()) return;

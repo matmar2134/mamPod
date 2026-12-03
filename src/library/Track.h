@@ -46,6 +46,7 @@ struct Track {
     quint32 mediaType = 0;    // ITDB_MEDIATYPE_* flags
     QDateTime added;
     QDateTime lastPlayed;
+    QDateTime lastSkipped;
 
     // Path of the audio file: localPath for library songs, otherwise the file
     // on the mounted iPod.

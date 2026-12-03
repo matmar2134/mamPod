@@ -67,11 +67,12 @@
 - Light, dark or system theme, with a choice of accent color.
 - Windows installer (MSI) of about 35 MB, with an FFmpeg built just for mamPod's formats.
 
+- Library smart playlists with match-any or match-all rules and sorting and limits. Supported iTunes smart playlists can be imported and synced as live smart playlists on the iPod.
+
 ## Planned
 
 The [library and sync design](library-and-sync.md#building-it-in-stages) describes the remaining library stages.
 
-- **Library:** creating, editing and importing smart playlists.
 - **Scrobbling:** direct Last.fm and ListenBrainz scrobbling (today there's a `.scrobbler.log` export).
 - **Devices:** writing to the iPod nano 5G/6G/7G and iPod shuffle (read-only for now).
 - **Metadata and artwork:** look up missing metadata and artwork (MusicBrainz, AcoustID fingerprinting, Cover Art Archive, Discogs).

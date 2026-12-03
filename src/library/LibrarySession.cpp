@@ -258,9 +258,11 @@ void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
     ImportSongs songs(*m_db, *m_snapshot, !itunes, result);
     bool ok = true;
     QString error;
-    auto savePlaylist = [&](const QString& key, const QString& name, const QList<quint64>& ids) {
+    auto savePlaylist = [&](const QString& key, const QString& name, const QList<quint64>& ids,
+                            const std::optional<SmartRules>& rules = {}, quint64* id = nullptr) {
         bool created = false;
-        if (!m_db->replaceImportedPlaylist(key, name, ids, created, &m_cancel)) return false;
+        if (!m_db->replaceImportedPlaylist(key, name, ids, created, &m_cancel, rules, id)) return false;
+        if (rules) ++result.smartPlaylistsImported;
         if (created) ++result.playlistsCreated;
         else ++result.playlistsUpdated;
         return true;
@@ -289,7 +291,7 @@ void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
             if (track.id) trackIds.insert(track.id, id);
             bool changed = false;
             const int stars = (track.rating + 10) / 20;
-            if (!m_db->mergeImportedStats(id, stars, track.plays, track.skips, track.playedMs, track.addedMs, changed))
+            if (!m_db->mergeImportedStats(id, stars, track.plays, track.skips, track.playedMs, track.addedMs, changed, track.skippedMs))
                 return false;
             if (existing && changed) ++result.statsUpdated;
             return true;
@@ -298,16 +300,38 @@ void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
         ok = readITunesLibrary(paths.front(), m_cancel, readTrack,
                               [&](ITunesPlaylist&& playlist) {
                                   if (playlist.skipReason.isEmpty()) playlists.append(std::move(playlist));
-                                  else {
-                                      if (playlist.smart) ++result.smartPlaylists;
-                                      result.skipped << QStringLiteral("%1: %2").arg(playlist.skipReason, playlist.name);
-                                  }
+                                  else result.skipped << playlist.skipReason;
                               },
                               [&](int done, int total) { Q_EMIT progress(tr("Reading iTunes library…"), done, total); },
                               libraryId, error);
         const QString source = libraryId.isEmpty()
             ? QStringLiteral("file/") + QString::fromLatin1(QUrl::toPercentEncoding(LibraryDatabase::pathKey(paths.front())))
             : QStringLiteral("id/") + QString::fromLatin1(QUrl::toPercentEncoding(libraryId));
+        // Resolve persistent IDs within this export. An unsupported playlist
+        // cannot supply membership to other imported smart playlists.
+        QSet<quint64> availablePlaylists;
+        for (const auto& playlist : std::as_const(playlists))
+            if (const auto id = playlist.persistentId.toULongLong(nullptr, 16)) availablePlaylists.insert(id);
+        bool pruned;
+        do {
+            pruned = false;
+            for (auto& playlist : playlists) {
+                if (!playlist.rules || !playlist.skipReason.isEmpty()) continue;
+                for (qsizetype i = 0; i < playlist.rules->rules.size(); ++i) {
+                    const auto& rule = playlist.rules->rules[i];
+                    if (rule.field != SmartField::Playlist || availablePlaylists.contains(quint64(rule.value)))
+                        continue;
+                    playlist.skipReason = tr("Smart playlist %1: rule %2 not supported (referenced playlist unavailable)")
+                                              .arg(playlist.name).arg(i + 1);
+                    result.skipped << playlist.skipReason;
+                    availablePlaylists.remove(playlist.persistentId.toULongLong(nullptr, 16));
+                    pruned = true;
+                    break;
+                }
+            }
+        } while (pruned);
+        QHash<quint64, quint64> importedIds;
+        QList<QPair<quint64, SmartRules>> smartPlaylists;
         QHash<QString, int> sameNames;
         Q_EMIT progress(tr("Importing iTunes playlists…"), 0, static_cast<int>(playlists.size()));
         for (qsizetype i = 0; ok && !m_cancel && i < playlists.size(); ++i) {
@@ -320,14 +344,33 @@ void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
             } else {
                 key += QStringLiteral("/id/") + playlist.persistentId;
             }
+            if (!playlist.skipReason.isEmpty()) continue;
             QList<quint64> ids;
             for (qint64 track : playlist.tracks) {
                 if (m_cancel) break;
                 if (const auto id = trackIds.value(track)) ids << id;
             }
-            if (!m_cancel) ok = savePlaylist(key, playlist.name, ids);
+            if (!m_cancel) {
+                quint64 id = 0;
+                ok = savePlaylist(key, playlist.name, ids, playlist.rules, &id);
+                if (ok) {
+                    if (const auto persistentId = playlist.persistentId.toULongLong(nullptr, 16))
+                        importedIds.insert(persistentId, id);
+                    if (playlist.rules) smartPlaylists.append({id, *playlist.rules});
+                }
+            }
             Q_EMIT progress(tr("Importing iTunes playlists…"), static_cast<int>(i + 1),
                             static_cast<int>(playlists.size()));
+        }
+        for (auto& [id, rules] : smartPlaylists) {
+            if (!ok || m_cancel) break;
+            bool mapped = false;
+            for (auto& rule : rules.rules) {
+                if (rule.field != SmartField::Playlist) continue;
+                rule.value = importedIds.value(quint64(rule.value));
+                mapped = true;
+            }
+            if (mapped) ok = m_db->setPlaylistRules(id, rules);
         }
     } else {
         for (const QString& path : paths) {
@@ -376,6 +419,7 @@ void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
         if (error.isEmpty()) error = m_db->lastError();
         m_db->rollback();
         result.songsAdded = result.statsUpdated = result.playlistsCreated = result.playlistsUpdated = 0;
+        result.smartPlaylistsImported = 0;
         result.ok = m_cancel;
         result.message = m_cancel ? tr("Import stopped. No changes were saved.") : tr("Import failed: %1").arg(error);
     }
@@ -774,10 +818,22 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
         if (!m_db->transaction()) return fail();
         bool ok = true;
         for (const PlaylistChange& change : std::as_const(playlistChanges)) {
+            if ((change.kind == PlaylistChange::Kind::AddTracks || change.kind == PlaylistChange::Kind::RemoveTracks)
+                && m_db->isSmartPlaylist(change.playlistId)) {
+                result.warnings << tr("Smart playlist membership is determined by its rules");
+                continue;
+            }
             switch (change.kind) {
+            case PlaylistChange::Kind::SetRules:
+                if (!change.rules || !m_db->isSmartPlaylist(change.playlistId)) {
+                    result.warnings << tr("Select a smart playlist and provide its rules");
+                    break;
+                }
+                ok = m_db->setPlaylistRules(change.playlistId, *change.rules, change.name);
+                break;
             case PlaylistChange::Kind::Create: {
-                const quint64 id = m_db->createPlaylist(change.name);
-                ok = id != 0 && m_db->addToPlaylist(id, change.trackIds);
+                const quint64 id = m_db->createPlaylist(change.name, change.rules);
+                ok = id != 0 && (change.rules || m_db->addToPlaylist(id, change.trackIds));
                 break;
             }
             case PlaylistChange::Kind::Rename: ok = m_db->renamePlaylist(change.playlistId, change.name); break;

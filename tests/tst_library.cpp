@@ -17,6 +17,8 @@
 #include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QJsonObject>
+#include <QtEndian>
 #include <QTemporaryDir>
 #include <QSqlDatabase>
 #include <QSqlQuery>
@@ -148,6 +150,11 @@ private Q_SLOTS:
     void importsPlaylistFiles();
     void cancelsImport();
     void syncsToAnIpod();
+    void evaluatesSmartRules();
+    void limitsSmartPlaylists();
+    void migratesSmartPlaylistsFromV5();
+    void changesSmartPlaylists();
+    void syncsSmartPlaylists();
     void importsAndSyncsDeviceStats();
     void adoptedSongsBringTheirPlaysToTheLibrary();
     void songsAddedByHandAreKeptUpToDate();
@@ -654,6 +661,7 @@ void LibraryTest::migratesSyncSettingsFromV2() {
         QVERIFY(q.exec(QStringLiteral("DROP TABLE device_playlists")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN sync_on_connect")));
         QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=2")));
     }
 
@@ -702,6 +710,7 @@ void LibraryTest::migratesPlaylistProvenanceFromV3() {
         QVERIFY(q.exec(QStringLiteral("DROP INDEX playlists_by_import_key")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists DROP COLUMN import_key")));
         QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=3")));
     }
 
@@ -734,7 +743,7 @@ void LibraryTest::migratesPlaylistProvenanceFromV3() {
     db.setDatabaseName(path);
     QVERIFY(db.open());
     QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
-    QCOMPARE(q.value(0).toInt(), 5);
+    QCOMPARE(q.value(0).toInt(), 6);
 }
 
 void LibraryTest::detectsDuplicateGroups() {
@@ -972,6 +981,7 @@ void LibraryTest::migratesExcludedPathsFromV4() {
     {
         QSqlQuery q(db);
         QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=4")));
     }
     db.close();
@@ -1021,7 +1031,10 @@ void LibraryTest::importsITunesLibrary() {
 <key>Playlists</key><array>
   <dict><key>Name</key><string>Music</string><key>Distinguished Kind</key><integer>4</integer></dict>
   <dict><key>Name</key><string>Folder</string><key>Folder</key><true/></dict>
-  <dict><key>Name</key><string>Smart</string><key>Smart Info</key><data>YQ==</data></dict>
+  <dict><key>Name</key><string>Smart</string><key>Playlist Persistent ID</key><string>FEED</string>
+    <key>Smart Info</key><data>%15</data><key>Smart Criteria</key><data>%16</data></dict>
+  <dict><key>Name</key><string>Nested</string><key>Smart Info</key><data>%15</data>
+    <key>Smart Criteria</key><data>%17</data></dict>
   <dict><key>Name</key><string>Mix</string><key>Playlist Persistent ID</key><string>DEAD</string>
     <key>Parent Persistent ID</key><string>1234</string>
     <key>Playlist Items</key><array>
@@ -1058,7 +1071,26 @@ void LibraryTest::importsITunesLibrary() {
                  fileUrl(missing),
                  // A rating iTunes computed from the album rating is not imported.
                  QStringView(second ? u"" : u"<key>Album Rating</key><integer>60</integer><key>Rating Computed</key><true/>"));
-        QVERIFY(writeFixture(xmlPath, xml.toUtf8()));
+        // MHOD 50 preferences: live, check rules, then limit type and sort.
+        QByteArray info(72, '\0');
+        info[0] = info[1] = 1;
+        info[3] = ITDB_LIMITTYPE_SONGS;
+        info[4] = ITDB_LIMITSORT_RANDOM;
+        // MHOD 51: 136-byte SLst header, then field/action, 44 reserved bytes,
+        // and a 32-bit payload size. The numeric payload is 68 bytes with
+        // from/to operands at byte 0/24, each stored big-endian.
+        QByteArray criteria(136 + 56 + 68, '\0');
+        criteria.replace(0, 4, "SLst");
+        qToBigEndian<quint32>(1, criteria.data() + 8);
+        qToBigEndian<quint32>(ITDB_SPLFIELD_PLAYCOUNT, criteria.data() + 136);
+        qToBigEndian<quint32>(ITDB_SPLACTION_IS_GREATER_THAN, criteria.data() + 140);
+        qToBigEndian<quint32>(68, criteria.data() + 188);
+        qToBigEndian<quint64>(second ? 6 : 3, criteria.data() + 192);
+        auto nested = criteria;
+        qToBigEndian<quint32>(0x28, nested.data() + 136);  // nested rules field
+        QVERIFY(writeFixture(xmlPath, xml.arg(QString::fromLatin1(info.toBase64()),
+                                              QString::fromLatin1(criteria.toBase64()),
+                                              QString::fromLatin1(nested.toBase64())).toUtf8()));
     };
     const QString path = m_tmp.filePath(QStringLiteral("itunes/library.sqlite"));
     quint64 manualId = 0;
@@ -1075,12 +1107,17 @@ void LibraryTest::importsITunesLibrary() {
     QVERIFY2(lib.imported.ok, qPrintable(lib.imported.message));
     QCOMPARE(lib.imported.songsAdded, 2);
     QCOMPARE(lib.imported.statsUpdated, 0);
-    QCOMPARE(lib.imported.playlistsCreated, 1);
-    QCOMPARE(lib.imported.smartPlaylists, 1);
+    QCOMPARE(lib.imported.playlistsCreated, 2);
+    QCOMPARE(lib.imported.smartPlaylistsImported, 1);
+    QVERIFY(lib.imported.skipped.contains(QStringLiteral("Smart playlist Nested: rule 1 not supported")));
+    const auto* smart = lib.playlist(QStringLiteral("Smart"));
+    QVERIFY(smart && smart->isSmartEditable());
+    const auto smartId = smart->id;
+    QCOMPARE(lib.titles(*smart), QStringList{QStringLiteral("One")});
     QCOMPARE(lib.imported.skipped.size(), 5);
     QCOMPARE(lib.imported.missing, QStringList{QDir::toNativeSeparators(missing)});
     QVERIFY(lib.folders.isEmpty());
-    QCOMPARE(lib.snapshot->playlists.size(), 3);
+    QCOMPARE(lib.snapshot->playlists.size(), 4);
     const auto importedId = lib.snapshot->playlists.back().id;
     QVERIFY(importedId != manualId);
     // The library already has a "Mix", so the imported one gets its own name.
@@ -1094,8 +1131,11 @@ void LibraryTest::importsITunesLibrary() {
     QCOMPARE(lib.imported.songsAdded, 0);
     QCOMPARE(lib.imported.statsUpdated, 2);
     QCOMPARE(lib.imported.playlistsCreated, 0);
-    QCOMPARE(lib.imported.playlistsUpdated, 1);
-    QCOMPARE(lib.snapshot->playlists.size(), 3);
+    QCOMPARE(lib.imported.playlistsUpdated, 2);
+    QCOMPARE(lib.imported.smartPlaylistsImported, 1);
+    QCOMPARE(lib.playlist(QStringLiteral("Smart"))->id, smartId);
+    QCOMPARE(lib.playlist(QStringLiteral("Smart"))->rules->rules.front().value, qint64(6));
+    QCOMPARE(lib.snapshot->playlists.size(), 4);
     QCOMPARE(lib.playlist(QStringLiteral("Mix"))->id, manualId);
     QVERIFY(lib.playlist(QStringLiteral("Mix"))->trackIndexes.isEmpty());
     QCOMPARE(lib.snapshot->playlists.back().id, importedId);
@@ -1689,6 +1729,296 @@ void LibraryTest::adoptedSongsBringTheirPlaysToTheLibrary() {
     rig.planSync();
     QCOMPARE(lib.find(title)->playCount, 7);
     QVERIFY(rig.plan.isEmpty());
+}
+
+void LibraryTest::evaluatesSmartRules() {
+    IpodSnapshot snapshot;
+    auto& tracks = snapshot.tracks;
+    tracks.resize(2);
+    auto& track = tracks[0];
+    track.title = track.album = track.albumArtist = track.artist = QStringLiteral("Blue Sky");
+    track.genre = track.composer = track.comment = track.fileType = track.title;
+    track.year = track.rating = track.playCount = track.skipCount = track.bitrateKbps = 4;
+    track.sampleRate = track.trackNumber = track.discNumber = 4;
+    track.lengthMs = 4500;
+    track.compilation = true;
+    const QDateTime now(QDate(2025, 3, 31), QTime(12, 0));
+    track.added = track.lastPlayed = track.lastSkipped = now.addMonths(-1).addSecs(3600);
+    tracks[1] = track;
+    tracks[1].missing = true;
+    using Field = SmartField;
+    using Op = SmartOp;
+    auto check = [&](const SmartRule& rule, bool expected) {
+        SmartRules rules;
+        rules.rules = {rule};
+        QCOMPARE(evaluateSmartRules(rules, snapshot, now), expected ? QVector<int>{0} : QVector<int>{});
+    };
+    for (auto field : {Field::Title, Field::Artist, Field::AlbumArtist, Field::Album, Field::Genre,
+                       Field::Composer, Field::Comment, Field::Kind}) {
+        check({field, Op::Is, QStringLiteral("BLUE SKY")}, true);
+        check({field, Op::IsNot, QStringLiteral("BLUE SKY")}, false);
+        check({field, Op::Contains, QStringLiteral("ue s")}, true);
+        check({field, Op::DoesNotContain, QStringLiteral("ue s")}, false);
+        check({field, Op::StartsWith, QStringLiteral("BLUE")}, true);
+        check({field, Op::EndsWith, QStringLiteral("SKY")}, true);
+    }
+    for (auto field : {Field::Year, Field::Rating, Field::PlayCount, Field::SkipCount, Field::Time,
+                       Field::Bitrate, Field::SampleRate, Field::TrackNumber, Field::DiscNumber}) {
+        check({field, Op::Is, {}, 4}, true);
+        check({field, Op::IsNot, {}, 4}, false);
+        check({field, Op::GreaterThan, {}, 3}, true);
+        check({field, Op::LessThan, {}, 5}, true);
+        check({field, Op::InRange, {}, 2, 4}, true);
+    }
+    for (auto field : {Field::DateAdded, Field::LastPlayed, Field::LastSkipped}) {
+        auto day = now.addMonths(-1).toMSecsSinceEpoch();
+        check({field, Op::Is, {}, day}, true);
+        check({field, Op::IsNot, {}, day}, false);
+        check({field, Op::GreaterThan, {}, day}, true);
+        check({field, Op::LessThan, {}, now.toMSecsSinceEpoch()}, true);
+        check({field, Op::InRange, {}, day, now.toMSecsSinceEpoch()}, true);
+        check({field, Op::InTheLast, {}, 1, 0, SmartUnit::Months}, true);
+        check({field, Op::NotInTheLast, {}, 4, 0, SmartUnit::Weeks}, true);
+        check({field, Op::InTheLast, {}, 31}, true);
+    }
+    check({Field::Compilation, Op::Is, {}, 1}, true);
+    check({Field::Compilation, Op::IsNot, {}, 0}, true);
+
+    snapshot.playlists.append({1, {}, Playlist::Kind::Normal, {0}, {}});
+    check({Field::Playlist, Op::Is, {}, 1}, true);
+    check({Field::Playlist, Op::IsNot, {}, 1}, false);
+    SmartRules cyclic;
+    cyclic.rules = {{Field::Playlist, Op::IsNot, {}, 2}};
+    snapshot.playlists.append({2, {}, Playlist::Kind::Smart, {}, cyclic});
+    evaluateSmartPlaylists(snapshot, now);
+    QVERIFY(snapshot.playlists.back().trackIndexes.isEmpty());
+    cyclic.matchAll = false;
+    cyclic.rules = {{Field::Playlist, Op::IsNot, {}, 3}, {Field::Year, Op::Is, {}, 4}};
+    snapshot.playlists[1].rules = cyclic;
+    cyclic.rules = {{Field::Playlist, Op::IsNot, {}, 2}};
+    snapshot.playlists.append({3, {}, Playlist::Kind::Smart, {}, cyclic});
+    evaluateSmartPlaylists(snapshot, now);
+    QCOMPARE(snapshot.playlists[1].trackIndexes, QVector<int>{0});
+    QVERIFY(snapshot.playlists[2].trackIndexes.isEmpty());
+    QCOMPARE(evaluateSmartRules(*snapshot.playlists[2].rules, snapshot, now), QVector<int>{});
+
+    SmartRules jsonRules = *snapshot.playlists[1].rules;
+    jsonRules.limit = true;
+    jsonRules.limitSort = SmartLimitSort::HighestRating;
+    jsonRules.rules.append({Field::DateAdded, Op::InRange, {}, 12345, 1672531200000LL});
+    jsonRules.rules.append({Field::Playlist, Op::Is, {}, 9007199254740993LL});
+    auto json = smartRulesToJson(jsonRules);
+    json.insert(QStringLiteral("futureField"), true);
+    QCOMPARE(smartRulesFromJson(json), std::optional(jsonRules));
+    json.insert(QStringLiteral("version"), 999);
+    QVERIFY(!smartRulesFromJson(json));
+}
+
+void LibraryTest::limitsSmartPlaylists() {
+    IpodSnapshot snapshot;
+    const auto now = QDateTime::currentDateTime();
+    auto& tracks = snapshot.tracks;
+    tracks.resize(3);
+    for (int i = 0; i < 3; ++i) {
+        auto& track = tracks[i];
+        track.title = track.album = track.artist = track.genre = QString::number(i);
+        track.added = track.lastPlayed = now.addDays(-i);
+        track.rating = track.playCount = 5 - i;
+        track.lengthMs = i ? 30000 : 90000;
+        track.sizeBytes = i ? 512 * 1024 : 2 * 1024 * 1024;
+    }
+    SmartRules rules;
+    rules.limit = true;
+    rules.limitValue = 1;
+    const auto eval = [&] { return evaluateSmartRules(rules, snapshot, now); };
+    using Sort = SmartLimitSort;
+    for (auto sort : {Sort::Title, Sort::Album, Sort::Artist, Sort::Genre, Sort::HighestRating,
+                      Sort::MostRecentlyAdded, Sort::MostRecentlyPlayed, Sort::MostOftenPlayed}) {
+        rules.limitSort = sort;
+        QCOMPARE(eval(), QVector<int>{0});
+    }
+    for (auto sort : {Sort::LowestRating, Sort::LeastRecentlyAdded, Sort::LeastRecentlyPlayed, Sort::LeastOftenPlayed}) {
+        rules.limitSort = sort;
+        QCOMPARE(eval(), QVector<int>{2});
+    }
+    rules.limitSort = Sort::Title;
+    for (auto type : {SmartLimitType::Minutes, SmartLimitType::Hours, SmartLimitType::MB, SmartLimitType::GB}) {
+        rules.limitType = type;
+        if (type == SmartLimitType::Hours)
+            for (auto& track : tracks) track.lengthMs *= 60;
+        if (type == SmartLimitType::GB)
+            for (auto& track : tracks) track.sizeBytes *= 1024;
+        QCOMPARE(eval(), QVector<int>({1, 2}));
+    }
+    rules.limitType = SmartLimitType::Songs;
+    rules.limitSort = Sort::Random;
+    tracks.resize(20000);
+    for (int i = 0; i < tracks.size(); ++i) tracks[i].artist = QStringLiteral("Test artist %1").arg(i);
+    rules.rules = {{SmartField::Artist, SmartOp::Contains, QStringLiteral("ARTIST")}};
+    rules.limitValue = 100;
+    snapshot.playlists.append({123, {}, Playlist::Kind::Smart, {}, rules});
+    snapshot.playlists.append({456, {}, Playlist::Kind::Smart, {}, rules});
+    QElapsedTimer timer;
+    timer.start();
+    evaluateSmartPlaylists(snapshot, now);
+    const double perPlaylistMs = timer.nsecsElapsed() / 2e6;
+    qInfo() << "20,000 tracks per playlist:" << perPlaylistMs << "ms";
+    QVERIFY(perPlaylistMs < 50);
+    const auto first = snapshot.playlists[0].trackIndexes;
+    QCOMPARE(first.size(), 100);
+    QVERIFY(first != snapshot.playlists[1].trackIndexes);
+    evaluateSmartPlaylists(snapshot, now);
+    QCOMPARE(snapshot.playlists[0].trackIndexes, first);
+}
+
+void LibraryTest::migratesSmartPlaylistsFromV5() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto path = dir.filePath(QStringLiteral("library.sqlite"));
+    quint64 id = 0;
+    {
+        LibraryDatabase db;
+        QString error;
+        QVERIFY2(db.open(path, &error), qPrintable(error));
+        id = db.createPlaylist(QStringLiteral("Regular"));
+        QVERIFY(id);
+    }
+    const auto connection = QStringLiteral("v5-smart-migration");
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+    db.setDatabaseName(path);
+    QVERIFY(db.open());
+    {
+        QSqlQuery q(db);
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=5")));
+    }
+    db.close();
+    LibraryDatabase library;
+    QString error;
+    QVERIFY2(library.open(path, &error), qPrintable(error));
+    const auto snapshot = library.snapshot();
+    QCOMPARE(snapshot.playlists.back().id, id);
+    QVERIFY(snapshot.playlists.back().isEditable());
+    const QDir backups(dir.filePath(QStringLiteral("library-backups")));
+    const auto files = backups.entryList({QStringLiteral("*.sqlite")}, QDir::Files);
+    QCOMPARE(files.size(), 1);
+    db.setDatabaseName(backups.filePath(files.front()));
+    QVERIFY(db.open());
+    QSqlQuery q(db);
+    QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
+    QCOMPARE(q.value(0).toInt(), 5);
+}
+
+void LibraryTest::changesSmartPlaylists() {
+    Library lib(m_tmp.filePath(QStringLiteral("smart-changes/library.sqlite")));
+    QVERIFY2(lib.snapshot, qPrintable(lib.error));
+    QVERIFY(lib.addFolder(music()).ok);
+    SmartRules rules;
+    rules.rules = {{SmartField::Title, SmartOp::Is, QStringLiteral("One")}};
+    ChangeSet changes;
+    changes.playlists = {{PlaylistChange::Kind::Create, 0, QStringLiteral("Smart"), {}, rules}};
+    QVERIFY(lib.apply(changes).ok);
+    const auto* smart = lib.playlist(QStringLiteral("Smart"));
+    QVERIFY(smart && smart->isSmartEditable());
+    QCOMPARE(lib.titles(*smart), QStringList{QStringLiteral("One")});
+    const auto id = smart->id;
+    rules.rules.front().text = QStringLiteral("Two");
+    changes.playlists = {{PlaylistChange::Kind::SetRules, id, QStringLiteral("Edited"), {}, rules},
+                         {PlaylistChange::Kind::AddTracks, id, {}, {lib.find(QStringLiteral("One"))->id}},
+                         {PlaylistChange::Kind::RemoveTracks, id, {}, {lib.find(QStringLiteral("Two"))->id}}};
+    const auto result = lib.apply(changes);
+    QVERIFY2(result.ok, qPrintable(result.message));
+    QCOMPARE(result.warnings.size(), 2);
+    smart = lib.playlist(QStringLiteral("Edited"));
+    QVERIFY(smart);
+    QCOMPARE(smart->id, id);
+    QCOMPARE(smart->rules, std::optional(rules));
+    QCOMPARE(lib.titles(*smart), QStringList{QStringLiteral("Two")});
+}
+
+void LibraryTest::syncsSmartPlaylists() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto songs = dir.filePath(QStringLiteral("Music"));
+    QVERIFY(QDir().mkpath(songs));
+    QString error;
+    QVERIFY2(makeSong(songs + QStringLiteral("/one.mp3"), QStringLiteral("libmp3lame"),
+                      QStringLiteral("One"), &error), qPrintable(error));
+    Library lib(dir.filePath(QStringLiteral("library.sqlite")));
+    QVERIFY(lib.addFolder(songs).ok);
+    const auto one = lib.find(QStringLiteral("One"))->id;
+    ChangeSet rating;
+    rating.edits = {{{one}, {{TrackField::Rating, 4}}, {}, false}};
+    QVERIFY(lib.apply(rating).ok);
+    const auto normalName = QStringLiteral("Base");
+    const auto smartName = QStringLiteral("Smart");
+    ChangeSet changes;
+    changes.playlists = {{PlaylistChange::Kind::Create, 0, normalName, {one}}};
+    QVERIFY(lib.apply(changes).ok);
+    const auto base = lib.playlist(normalName)->id;
+    SmartRules rules;
+    rules.rules = {{SmartField::Playlist, SmartOp::Is, {}, qint64(base)}};
+    changes.playlists = {{PlaylistChange::Kind::Create, 0, smartName, {}, rules}};
+    QVERIFY(lib.apply(changes).ok);
+    const auto smart = lib.playlist(smartName)->id;
+
+    const auto mount = dir.filePath(QStringLiteral("fake"));
+    QVERIFY(QDir().mkpath(mount));
+    QVERIFY2(test::createVideoIpod(mount, 0, &error), qPrintable(error));
+    SyncRig rig(lib, mount);
+    QVERIFY(rig.ipod);
+    const auto key = rig.ipod->device.backupKey;
+    SyncSettings selected;
+    selected.mode = SyncMode::Selected;
+    selected.playlists = {smart};
+    lib.session.setSyncSettings(key, rig.ipod->device.name, selected);
+    rig.planSync();
+    QCOMPARE(rig.plan.add, QList<quint64>{one});
+    QCOMPARE(rig.plan.playlists.size(), 1);
+    QVERIFY(!rig.plan.playlists.front().rules);
+    QVERIFY(!rig.plan.playlists.front().smartFallbackReason.isEmpty());
+    QVERIFY(rig.sync().ok);
+    QVERIFY(rig.playlist(smartName)->isEditable());
+    QCOMPARE(rig.titles(*rig.playlist(smartName)), QStringList{QStringLiteral("One")});
+    const auto previousId = rig.playlist(smartName)->id;
+
+    selected.playlists.append(base);
+    lib.session.setSyncSettings(key, rig.ipod->device.name, selected);
+    rig.planSync();
+    QVERIFY(rig.sync().ok);
+    QVERIFY(rig.playlist(smartName)->isSmartEditable());
+    QCOMPARE(rig.playlist(smartName)->id, previousId);
+    QCOMPARE(quint64(rig.playlist(smartName)->rules->rules.front().value), rig.playlist(normalName)->id);
+    QCOMPARE(rig.titles(*rig.playlist(smartName)), QStringList{QStringLiteral("One")});
+
+    SmartRules direct;
+    direct.rules = {{SmartField::Title, SmartOp::Is, QStringLiteral("oNe")},
+                    {SmartField::Rating, SmartOp::Is, {}, 4},
+                    {SmartField::DateAdded, SmartOp::GreaterThan, {}, 1577836800000LL}};
+    const auto directName = QStringLiteral("Direct");
+    changes.playlists = {{PlaylistChange::Kind::Create, 0, directName, {}, direct}};
+    rig.device.applyChanges(changes, QStringLiteral("create smart"));
+    QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
+    const auto* playlist = rig.playlist(directName);
+    QVERIFY(playlist && playlist->isSmartEditable());
+    QCOMPARE(playlist->rules, std::optional(direct));
+    QCOMPARE(rig.titles(*playlist), QStringList{QStringLiteral("One")});
+    direct.rules.front().text = QStringLiteral("Other");
+    const auto directId = playlist->id;
+    changes.playlists = {{PlaylistChange::Kind::SetRules, directId, {}, {}, direct}};
+    rig.device.applyChanges(changes, QStringLiteral("edit smart"));
+    QVERIFY(rig.result.ok);
+    rig.device.open(mount);
+    QCOMPARE(rig.playlist(directName)->rules, std::optional(direct));
+    QVERIFY(rig.playlist(directName)->trackIndexes.isEmpty());
+
+    std::unique_ptr<Itdb_iTunesDB, decltype(&itdb_free)> db(itdb_parse(mount.toUtf8().constData(), nullptr), itdb_free);
+    QVERIFY(db);
+    auto* native = itdb_playlist_by_id(db.get(), previousId);
+    QVERIFY(native && native->is_spl && native->splpref.liveupdate);
+    itdb_spl_update(native);
+    QCOMPARE(native->num, 1);
 }
 
 QTEST_MAIN(LibraryTest)

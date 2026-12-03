@@ -1,6 +1,12 @@
 #pragma once
 
 #include <QList>
+#include <QVector>
+
+#include <optional>
+
+class QDateTime;
+class QJsonObject;
 #include <QMetaType>
 #include <QString>
 
@@ -77,6 +83,12 @@ struct SmartRules {
 QList<SmartOp> smartOpsFor(SmartField field);
 bool isTextField(SmartField field);
 bool isDateField(SmartField field);
+
+struct IpodSnapshot;
+QVector<int> evaluateSmartRules(const SmartRules& rules, const IpodSnapshot& snapshot, const QDateTime& now);
+void evaluateSmartPlaylists(IpodSnapshot& snapshot, const QDateTime& now);
+QJsonObject smartRulesToJson(const SmartRules& rules);
+std::optional<SmartRules> smartRulesFromJson(const QJsonObject& json);
 
 }  // namespace mampod
 

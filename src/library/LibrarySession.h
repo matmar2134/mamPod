@@ -34,7 +34,7 @@ struct LibraryImportResult {
     int statsUpdated = 0;
     int playlistsCreated = 0;
     int playlistsUpdated = 0;
-    int smartPlaylists = 0;
+    int smartPlaylistsImported = 0;
     QStringList missing;
     QStringList unmatched;
     QStringList skipped;

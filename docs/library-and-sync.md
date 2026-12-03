@@ -130,11 +130,11 @@ Links from 0.1.4 start with a zero baseline, so the first import adds all plays 
 
 ### Smart playlists
 
-Library smart playlists use the iPod's own rule model (fields such as artist, genre, rating, play count, last played, date added; operators such as is, contains, greater than, in the last; match any/all; limits and sorting). That allows:
+Library smart playlists use the iPod's rule model for fields such as genre, rating, play count, dates and membership in another playlist. Rules can match any or all conditions, with limits by song count, duration or size. The library evaluates them each time it publishes a snapshot, skips missing songs, and keeps random limits stable for each playlist. Date equality uses the local calendar day. A rule referring back to its own playlist through a cycle never matches.
 
-- evaluating them in the library (SQL queries built from the rules),
-- writing them to the iPod as **live** smart playlists (libgpod already writes smart playlist rules), so the iPod updates them as you listen,
-- importing iTunes smart playlists, whose rules use the same format.
+Schema 6 stores smart rules as versioned JSON. Sync copies the matching songs in Selected mode and writes the rules as a **live** smart playlist. Playlist membership rules use the linked iPod playlist IDs. When a referenced playlist is unavailable on the iPod or references form a cycle, sync copies the evaluated songs to a regular playlist. iPod smart playlists with unsupported rules can still be viewed.
+
+The library stores ratings in stars, track time in seconds, and dates in milliseconds since the Unix epoch. The iPod format uses rating steps of 20, milliseconds for track time, and second-resolution timestamps. Native playlist updates use libgpod's timestamp comparisons and fixed-length months.
 
 ### Importing from iTunes
 
@@ -142,7 +142,7 @@ Choose **File → Import iTunes Library…** and select `iTunes Library.xml` or 
 
 - mamPod reads tags from the music files referenced in the export and adds those files individually. Streams, podcasts, videos and missing files are listed in the import summary.
 - For songs already in the library, mamPod matches by path (case-insensitively on Windows). It keeps the higher play and skip counts, the latest last-played date and the earliest date added. It uses the imported track rating when the library song has no rating. iTunes ratings on the 0–100 scale are rounded to the nearest star on mamPod's 0–5 scale.
-- Normal playlists retain their song order. Playlists inside folders appear directly in the library. Built-in playlists, folders and smart playlists appear in the skipped list.
+- Normal playlists retain their song order. Playlists inside folders appear directly in the library. Built-in playlists and folders appear in the skipped list. Supported smart playlists import their rules from the XML export's Smart Info and Smart Criteria data. The import skips the whole playlist when a rule is unsupported, including nested conditions and references to unavailable playlists.
 - Re-importing updates the playlists associated with that export, and keeps their current names, so renaming one in mamPod sticks. Playlists you created yourself are never changed.
 - Playlist names are unique. An imported playlist whose name is taken gets a number, such as `Mix (2)`, and **New Playlist** and **Rename Playlist** ask for another name.
 
@@ -160,7 +160,7 @@ Each stage is useful on its own and ships separately.
 | 2 | Implemented. Per-iPod settings, preview, resumable song sync, playlist sync, and an optional prompt on connect | 2 weeks |
 | 3 | Implemented. Import plays, skips, ratings and last-played dates, and sync counts and ratings back | 3–5 days |
 | 4 | Implemented. Import songs, playlists and stats from iTunes, and import M3U/M3U8/PLS playlists | 1 week |
-| 5 | Smart playlists in the library and on the iPod, rule editor, iTunes smart playlist import | 1–2 weeks |
+| 5 | Smart playlists in the library and on the iPod, rule editor, iTunes smart playlist import | Implemented in 0.1.7 |
 
 Tests for every stage run against fake iPods and generated libraries in temporary folders, like today. Sync is tested with interruptions at every step (fault injection after N songs) to prove it resumes cleanly.
 

@@ -1,4 +1,5 @@
 #include "library/LibraryImport.h"
+#include "device/SmartGpod.h"
 
 #include <QCoreApplication>
 #include <QDateTime>
@@ -105,6 +106,7 @@ ITunesTrack readTrack(PlistReader& reader, qint64 id) {
         else if (key == u"Play Count") track.plays = reader.count();
         else if (key == u"Skip Count") track.skips = reader.count();
         else if (key == u"Play Date UTC") track.playedMs = reader.date();
+        else if (key == u"Skip Date") track.skippedMs = reader.date();
         else if (key == u"Date Added") track.addedMs = reader.date();
         else if (key == u"Track Type") {
             const QString type = reader.scalar(u"string");
@@ -124,6 +126,8 @@ ITunesTrack readTrack(PlistReader& reader, qint64 id) {
 ITunesPlaylist readITunesPlaylist(PlistReader& reader) {
     ITunesPlaylist playlist;
     bool smart = false;
+    QByteArray smartInfo;
+    QByteArray smartCriteria;
     bool folder = false;
     bool builtIn = false;
     reader.dict([&](const QString& key) {
@@ -137,7 +141,8 @@ ITunesPlaylist readITunesPlaylist(PlistReader& reader) {
             reader.skip();
         } else if (key == u"Smart Info" || key == u"Smart Criteria") {
             smart = true;
-            reader.skip();
+            auto& blob = key == u"Smart Info" ? smartInfo : smartCriteria;
+            blob = QByteArray::fromBase64(reader.scalar(u"data").toLatin1());
         } else if (key == u"Playlist Items" && !smart && !folder && !builtIn) {
             reader.array([&] {
                 reader.dict([&](const QString& itemKey) {
@@ -151,12 +156,21 @@ ITunesPlaylist readITunesPlaylist(PlistReader& reader) {
     });
     if (builtIn) playlist.skipReason = trImport("Built-in playlist");
     else if (folder) playlist.skipReason = trImport("Playlist folder");
-    else if (smart) {
-        playlist.smart = true;
-        playlist.skipReason = trImport("Smart playlist not imported yet");
-    }
     else if (playlist.name.trimmed().isEmpty()) playlist.skipReason = trImport("Unnamed playlist");
-    if (!playlist.skipReason.isEmpty()) playlist.tracks.clear();
+    else if (smart) {
+        int unsupportedRule = 0;
+        playlist.rules = parseITunesSmartRules(smartInfo, smartCriteria, unsupportedRule);
+        if (!playlist.rules)
+            playlist.skipReason = unsupportedRule
+                ? trImport("Smart playlist %1: rule %2 not supported").arg(playlist.name).arg(unsupportedRule)
+                : trImport("Smart playlist %1: settings or data not supported").arg(playlist.name);
+        playlist.tracks.clear();
+    }
+    if (!playlist.skipReason.isEmpty()) {
+        if (!smart || builtIn || folder || playlist.name.trimmed().isEmpty())
+            playlist.skipReason = QStringLiteral("%1: %2").arg(playlist.skipReason, playlist.name);
+        playlist.tracks.clear();
+    }
     return playlist;
 }
 

@@ -101,6 +101,7 @@ add_library(mampod_core STATIC
   src/library/LibrarySession.h
   src/library/LibraryImport.cpp
   src/library/LibraryImport.h
+  src/library/SmartRules.cpp
   src/library/Track.cpp
   src/library/Track.h
   src/media/ConversionCache.cpp

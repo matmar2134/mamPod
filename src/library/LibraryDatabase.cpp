@@ -1,5 +1,7 @@
 #include "library/LibraryDatabase.h"
 
+#include "library/PlaylistNames.h"
+
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -605,8 +607,20 @@ bool LibraryDatabase::replaceImportedPlaylist(const QString& key, const QString&
     const auto existing = q.next() ? q.value(0).toULongLong() : 0;
     q.finish();
     created = existing == 0;
-    const auto id = created ? createPlaylist(name) : existing;
-    if (!id || (!created && !renamePlaylist(id, name))) return false;
+    // An imported playlist keeps the name it has now, which the user may have
+    // changed. A new one doesn't take the name of a playlist that's already there.
+    quint64 id = existing;
+    if (created) {
+        QStringList taken;
+        if (!q.exec(QStringLiteral("SELECT name FROM playlists"))) {
+            m_lastError = q.lastError().text();
+            return false;
+        }
+        while (q.next()) taken << q.value(0).toString();
+        q.finish();
+        id = createPlaylist(uniquePlaylistName(name, taken));
+    }
+    if (!id) return false;
 
     q.prepare(created ? QStringLiteral("UPDATE playlists SET import_key = ? WHERE id = ?")
                       : QStringLiteral("DELETE FROM playlist_items WHERE playlist_id = ?"));

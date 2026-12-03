@@ -14,12 +14,15 @@
 #include "device/IpodDatabase.h"
 #include "library/Exporter.h"
 #include "library/LibrarySession.h"
+#include "library/PlaylistNames.h"
 #include "library/Plural.h"
 #include "library/TrackFilterProxy.h"
 #include "library/TrackTableModel.h"
 #include "media/Transcoder.h"
 
 #include <QAction>
+#include <QDialogButtonBox>
+#include <QPlainTextEdit>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QCheckBox>
@@ -808,13 +811,35 @@ void MainWindow::connectLibrary() {
         if (result.smartPlaylists)
             summary += tr("\nSmart playlists not imported yet: %1").arg(result.smartPlaylists);
         QStringList details;
-        if (!result.missing.isEmpty()) details << tr("Missing files") << result.missing;
-        if (!result.unmatched.isEmpty()) details << tr("Unmatched entries") << result.unmatched;
-        if (!result.skipped.isEmpty()) details << tr("Skipped items") << result.skipped;
-        QMessageBox box(result.ok ? QMessageBox::Information : QMessageBox::Warning,
-                        tr("Library Import"), summary, QMessageBox::Ok, this);
-        box.setTextFormat(Qt::PlainText);
-        if (!details.isEmpty()) box.setDetailedText(details.join(u'\n'));
+        const auto section = [&details](const QString& heading, const QStringList& items) {
+            if (items.isEmpty()) return;
+            if (!details.isEmpty()) details << QString();
+            details << heading;
+            for (const QString& item : items) details << QStringLiteral("    ") + item;
+        };
+        section(tr("Missing files (%1)").arg(result.missing.size()), result.missing);
+        section(tr("Unmatched entries (%1)").arg(result.unmatched.size()), result.unmatched);
+        section(tr("Skipped items (%1)").arg(result.skipped.size()), result.skipped);
+
+        // A resizable dialog, not a QMessageBox: the lists of paths can be long.
+        QDialog box(this);
+        box.setWindowTitle(tr("Library Import"));
+        box.setSizeGripEnabled(true);
+        auto* layout = new QVBoxLayout(&box);
+        auto* text = new QLabel(summary, &box);
+        text->setTextFormat(Qt::PlainText);
+        text->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        layout->addWidget(text);
+        if (!details.isEmpty()) {
+            auto* list = new QPlainTextEdit(details.join(u'\n'), &box);
+            list->setReadOnly(true);
+            list->setLineWrapMode(QPlainTextEdit::NoWrap);
+            layout->addWidget(list, 1);
+        }
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok, &box);
+        connect(buttons, &QDialogButtonBox::accepted, &box, &QDialog::accept);
+        layout->addWidget(buttons);
+        if (!details.isEmpty()) box.resize(760, 520);
         box.exec();
         planSyncOnConnect();
     });
@@ -1414,14 +1439,31 @@ void MainWindow::editSelected() {
     applyTo(target, set, tr("Edit %1").arg(songs(static_cast<int>(tracks.size()))));
 }
 
+QString MainWindow::askPlaylistName(const SnapshotPtr& target, const QString& title, const QString& initial,
+                                   quint64 renaming) {
+    QStringList taken;
+    for (const Playlist& pl : target->playlists) {
+        if (pl.kind != Playlist::Kind::Master && pl.kind != Playlist::Kind::Duplicates && pl.id != renaming)
+            taken << pl.name;
+    }
+    QString text = renaming ? initial : uniquePlaylistName(initial, taken);
+    for (;;) {
+        bool ok = false;
+        const QString name =
+            QInputDialog::getText(this, title, tr("Name:"), QLineEdit::Normal, text, &ok).trimmed();
+        if (!ok || name.isEmpty()) return {};
+        const QString unique = uniquePlaylistName(name, taken);
+        if (unique == name) return name;
+        QMessageBox::warning(this, title, tr("There's already a playlist called “%1”. Choose another name.").arg(name));
+        text = unique;
+    }
+}
+
 void MainWindow::newPlaylist(bool fromSelection) {
     const SnapshotPtr target = m_snapshot;
     const QList<quint64> tracks = fromSelection ? ids(selectedTracks()) : QList<quint64>{};
-    bool ok = false;
-    const QString name = QInputDialog::getText(this, tr("New Playlist"), tr("Name:"), QLineEdit::Normal,
-                                               tr("Untitled Playlist"), &ok)
-                             .trimmed();
-    if (!ok || name.isEmpty()) return;
+    const QString name = askPlaylistName(target, tr("New Playlist"), tr("Untitled Playlist"));
+    if (name.isEmpty()) return;
     PlaylistChange change;
     change.kind = PlaylistChange::Kind::Create;
     change.name = name;
@@ -1435,10 +1477,8 @@ void MainWindow::renamePlaylist() {
     const Playlist* pl = currentPlaylist();
     if (!pl || !pl->isEditable()) return;
     const SnapshotPtr target = m_snapshot;
-    bool ok = false;
-    const QString name =
-        QInputDialog::getText(this, tr("Rename Playlist"), tr("Name:"), QLineEdit::Normal, pl->name, &ok).trimmed();
-    if (!ok || name.isEmpty() || name == pl->name) return;
+    const QString name = askPlaylistName(target, tr("Rename Playlist"), pl->name, pl->id);
+    if (name.isEmpty() || name == pl->name) return;
     PlaylistChange change;
     change.kind = PlaylistChange::Kind::Rename;
     change.playlistId = pl->id;

@@ -499,6 +499,49 @@ void LibrarySession::removeFolder(const QString& folder) {
     Q_EMIT scanFinished(result, m_snapshot, m_db->folders());
 }
 
+void LibrarySession::checkArtwork() {
+    m_cancel = false;
+    QVector<FileToRead> files;
+    if (m_snapshot) {
+        for (const Track& track : m_snapshot->tracks) {
+            if (m_cancel) break;
+            if (!track.artworkChecked && QFileInfo(track.localPath).isFile())
+                files.append({track.id, track.localPath});
+        }
+    }
+
+    const int total = static_cast<int>(files.size());
+    int checked = 0;
+    const QString message = tr("Checking library artwork");
+    if (total > 0) Q_EMIT progress(message, 0, total);
+    for (qsizetype start = 0; start < files.size() && !m_cancel; start += kBatchSize) {
+        const auto batch = files.mid(start, kBatchSize);
+        const auto results = QtConcurrent::blockingMapped<QList<std::optional<bool>>>(batch, [](const FileToRead& file) {
+            const auto result = readFile(file);
+            return result.ok ? std::optional<bool>(!result.tags.artwork.isEmpty()) : std::nullopt;
+        });
+        if (!m_db->transaction()) break;
+        int saved = 0;
+        bool ok = true;
+        for (qsizetype i = 0; i < batch.size() && !m_cancel; ++i) {
+            if (!results[i].has_value()) continue;
+            if (!m_db->setHasArtwork(batch[i].id, *results[i])) {
+                ok = false;
+                break;
+            }
+            ++saved;
+        }
+        if (!ok || !m_db->commit()) {
+            m_db->rollback();
+            break;
+        }
+        checked += saved;
+        if (!m_cancel) Q_EMIT progress(message, static_cast<int>(start + batch.size()), total);
+    }
+    if (checked > 0) publish();
+    Q_EMIT artworkChecked(checked, m_snapshot);
+}
+
 void LibrarySession::rescan() {
     m_cancel = false;
     LibraryScanResult result;
@@ -751,7 +794,8 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
     for (const TrackEdit& edit : changes.edits) {
         QHash<TrackField, QVariant> fileFields = edit.fields;
         fileFields.remove(TrackField::Rating);
-        const bool touchesFile = !fileFields.isEmpty() || !edit.artworkFile.isEmpty() || edit.removeArtwork;
+        const bool artworkChanged = !edit.artworkFile.isEmpty() || edit.removeArtwork;
+        const bool touchesFile = !fileFields.isEmpty() || artworkChanged;
         for (quint64 id : edit.trackIds) {
             if (m_cancel) break;
             const QString path = QDir::toNativeSeparators(m_db->trackPath(id));
@@ -760,7 +804,10 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
             QHash<TrackField, QVariant> dbFields = edit.fields;
             if (touchesFile) {
                 QString error;
-                if (!QFileInfo::exists(path)) {
+                const QFileInfo before(path);
+                const qint64 oldSize = before.size();
+                const qint64 oldModifiedMs = before.lastModified().toMSecsSinceEpoch();
+                if (!before.exists()) {
                     result.warnings << tr("%1: the file is missing, so its tags were not changed").arg(path);
                     dbFields = {};
                     if (edit.fields.contains(TrackField::Rating))
@@ -774,11 +821,18 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
                     // The file changed on purpose: remember its new size and
                     // date so the next scan doesn't read it again.
                     const QFileInfo info(path);
-                    if (!m_db->updateFileState(id, info.size(), info.lastModified().toMSecsSinceEpoch()))
+                    const qint64 size = info.size();
+                    const qint64 modifiedMs = info.lastModified().toMSecsSinceEpoch();
+                    if (!m_db->transaction()) return fail();
+                    if (!m_db->updateFileState(id, size, modifiedMs) ||
+                        !m_db->advanceSyncSources(id, oldSize, oldModifiedMs, size, modifiedMs, artworkChanged) ||
+                        (artworkChanged && !m_db->setHasArtwork(id, hasEmbeddedArtwork(path))) ||
+                        !m_db->editTrack(id, dbFields) || !m_db->commit()) {
+                        m_db->rollback();
                         return fail();
-                    if ((!edit.artworkFile.isEmpty() || edit.removeArtwork) &&
-                        !m_db->setHasArtwork(id, hasEmbeddedArtwork(path)))
-                        return fail();
+                    }
+                    ++edited;
+                    continue;
                 }
             }
             if (dbFields.isEmpty()) continue;

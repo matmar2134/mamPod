@@ -207,7 +207,7 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
     group(tr("To add"), plan.add, librarySongs);
     group(tr("Already on the iPod — won't be copied again"), alreadyOnIpod, ipodSongs);
     group(tr("Changed files to replace"), changedFiles, librarySongs);
-    group(tr("Tag updates"), tagUpdates, ipodSongs);
+    group(tr("Tag and artwork updates"), tagUpdates, ipodSongs);
     QList<quint64> statsUpdates;
     for (const auto& edit : plan.updateStats) statsUpdates.append(edit.trackIds);
     group(tr("Play counts and ratings to update"), statsUpdates, ipodSongs);

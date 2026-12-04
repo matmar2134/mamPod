@@ -98,7 +98,7 @@ private:
     bool backupBeforeWrite(const QString& label, ChangeResult* result);
 
     int deleteTracks(const QList<quint64>& ids, QStringList& retiredFiles);
-    int editTracks(const QList<TrackEdit>& edits, ChangeResult* result);
+    int editTracks(const QList<TrackEdit>& edits, ChangeResult* result, QSet<quint64>* artworkUpdated = nullptr);
     // For sync: which file became which song (0 = not added), stopping
     // after the deadline, and how far it got.
     struct AddRun {

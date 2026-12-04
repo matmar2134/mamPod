@@ -510,7 +510,7 @@ int DeviceSession::deleteTracks(const QList<quint64>& ids, QStringList& retiredF
     return deleted;
 }
 
-int DeviceSession::editTracks(const QList<TrackEdit>& edits, ChangeResult* result) {
+int DeviceSession::editTracks(const QList<TrackEdit>& edits, ChangeResult* result, QSet<quint64>* artworkUpdated) {
     QSet<quint64> touched;
     const time_t now = std::time(nullptr);
     for (const TrackEdit& edit : edits) {
@@ -550,6 +550,22 @@ int DeviceSession::editTracks(const QList<TrackEdit>& edits, ChangeResult* resul
             if (!edit.artworkFile.isEmpty()) {
                 if (!itdb_track_set_thumbnails(t, edit.artworkFile.toUtf8().constData())) {
                     result->warnings << tr("Could not use %1 as artwork").arg(edit.artworkFile);
+                }
+            }
+            if (!edit.artworkFromSong.isEmpty()) {
+                AudioTags tags;
+                QString error;
+                if (!TagReader::read(QDir::toNativeSeparators(edit.artworkFromSong), &tags, &error)) {
+                    result->warnings << tr("%1: %2").arg(edit.artworkFromSong, error);
+                } else if (tags.artwork.isEmpty()) {
+                    itdb_track_remove_thumbnails(t);
+                    if (artworkUpdated) artworkUpdated->insert(id);
+                } else if (itdb_track_set_thumbnails_from_data(
+                               t, reinterpret_cast<const guchar*>(tags.artwork.constData()),
+                               static_cast<gsize>(tags.artwork.size()))) {
+                    if (artworkUpdated) artworkUpdated->insert(id);
+                } else {
+                    result->warnings << tr("Could not use the artwork in %1").arg(edit.artworkFromSong);
                 }
             }
             t->time_modified = now;
@@ -778,9 +794,10 @@ void DeviceSession::sync(const SyncJob& job) {
     if (!job.removeTracks.isEmpty()) Q_EMIT syncSaved(job.deviceKey, {}, job.removeTracks);
 
     // 2. Tags and stats, written with the first batch of additions.
-    const int edited = m_cancel ? 0 : editTracks(job.edits, &result);
+    QSet<quint64> artworkUpdated;
+    const int edited = m_cancel ? 0 : editTracks(job.edits, &result, &artworkUpdated);
     bool unsaved = edited > 0;
-    QList<SyncLink> savedStats;
+    QList<SyncLink> savedLinks;
     if (unsaved) {
         for (SyncLink link : job.statsLinks) {
             const Itdb_Track* track = trackById(link.ipodTrackId);
@@ -788,7 +805,8 @@ void DeviceSession::sync(const SyncJob& job) {
             link.playCount = static_cast<int>(track->playcount);
             link.skipCount = static_cast<int>(track->skipcount);
             link.rating = static_cast<int>(track->rating / ITDB_RATING_STEP);
-            savedStats.append(link);
+            if (artworkUpdated.contains(link.ipodTrackId)) link.artworkChanged = false;
+            savedLinks.append(link);
         }
     }
 
@@ -844,8 +862,8 @@ void DeviceSession::sync(const SyncJob& job) {
         if (!linked.isEmpty() || unsaved) {
             if (!writeDatabase(&result, run.copiedFiles, run.retiredFiles)) return failed();
             unsaved = false;
-            linked.append(savedStats);
-            savedStats.clear();
+            linked.append(savedLinks);
+            savedLinks.clear();
             Q_EMIT syncSaved(job.deviceKey, linked, {});
         }
         if (run.processed == 0) break;  // stopped before the first song
@@ -853,7 +871,7 @@ void DeviceSession::sync(const SyncJob& job) {
     }
     if (unsaved) {
         if (!writeDatabase(&result)) return failed();
-        if (!savedStats.isEmpty()) Q_EMIT syncSaved(job.deviceKey, savedStats, {});
+        if (!savedLinks.isEmpty()) Q_EMIT syncSaved(job.deviceKey, savedLinks, {});
     }
 
     // Resolve playlist members after additions have been saved. A stopped

@@ -70,6 +70,8 @@ public:
                            const std::function<bool()>& next,
                            int& removed, QStringList& failures, QStringList& trashed);
     bool editTrack(quint64 id, const QHash<TrackField, QVariant>& fields);
+    bool advanceSyncSources(quint64 id, qint64 oldSize, qint64 oldModifiedMs,
+                            qint64 size, qint64 modifiedMs, bool artworkChanged);
     bool setHasArtwork(quint64 id, bool hasArtwork);
     QString trackPath(quint64 id) const;
 

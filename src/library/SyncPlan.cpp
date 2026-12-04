@@ -325,14 +325,13 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
         return pick(unlinkedByTrack.value(trackKey(lib)), 2000).first;
     };
 
-    auto planStats = [&](const Track& lib, const Track& onIpod, const SyncLink& link) {
+    auto planStats = [&](const Track& lib, const Track& onIpod, const SyncLink& link, bool refreshArtwork) {
         QHash<TrackField, QVariant> fields;
         if (lib.playCount != onIpod.playCount) fields.insert(TrackField::PlayCount, lib.playCount);
         if (lib.skipCount != onIpod.skipCount) fields.insert(TrackField::SkipCount, lib.skipCount);
         if (lib.rating != onIpod.rating) fields.insert(TrackField::Rating, lib.rating);
-        if (fields.isEmpty()) return;
-        plan.updateStats.append({{onIpod.id}, fields, {}, false});
-        plan.statsLinks.append(link);
+        if (!fields.isEmpty()) plan.updateStats.append({{onIpod.id}, fields, {}, false, {}});
+        if (!fields.isEmpty() || refreshArtwork) plan.statsLinks.append(link);
     };
 
     // 3. Each wanted song: already there, adoptable, or to add.
@@ -350,9 +349,11 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
                 plan.missing.append(lib.id);
             } else {
                 plan.ipodTracksByLibrary.insert(lib.id, ipodId);
-                planStats(lib, onIpod, link);
-                if (auto fields = differingFields(lib, onIpod); !fields.isEmpty())
-                    plan.updateInfo.append(TrackEdit{{ipodId}, fields, {}, false});
+                const bool refreshArtwork = link.artworkChanged && !lib.missing;
+                planStats(lib, onIpod, link, refreshArtwork);
+                if (auto fields = differingFields(lib, onIpod); !fields.isEmpty() || refreshArtwork)
+                    plan.updateInfo.append(TrackEdit{{ipodId}, fields, {}, false,
+                                                     refreshArtwork ? lib.localPath : QString()});
             }
             continue;
         }
@@ -367,7 +368,7 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             plan.adopt.append({onIpod.id, lib.id, lib.sizeBytes, lib.sourceModifiedMs, 0, 0, lib.rating});
             plan.ipodTracksByLibrary.insert(lib.id, onIpod.id);
             if (auto fields = differingFields(lib, onIpod); !fields.isEmpty())
-                plan.updateInfo.append(TrackEdit{{onIpod.id}, fields, {}, false});
+                plan.updateInfo.append(TrackEdit{{onIpod.id}, fields, {}, false, {}});
             continue;
         }
         if (lib.missing) {

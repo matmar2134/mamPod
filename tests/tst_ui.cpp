@@ -287,7 +287,7 @@ void UiTest::syncPreviewCountsAndSpace() {
         QStringLiteral("To add (1)"),
         QStringLiteral("Already on the iPod — won't be copied again (1)"),
         QStringLiteral("Changed files to replace (1)"),
-        QStringLiteral("Tag updates (1)"),
+        QStringLiteral("Tag and artwork updates (1)"),
         QStringLiteral("Play counts and ratings to update (1)"),
         QStringLiteral("To remove (1)"),
         QStringLiteral("Kept (not from your library) (1)"),

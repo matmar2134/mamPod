@@ -42,6 +42,7 @@ struct TrackEdit {
     QHash<TrackField, QVariant> fields;
     QString artworkFile;          // non-empty: replace artwork with this image
     bool removeArtwork = false;
+    QString artworkFromSong;      // non-empty: refresh artwork from this audio file
 };
 
 struct PlaylistChange {

@@ -42,6 +42,7 @@ struct Track {
     int rating = 0;           // 0..5 stars
     bool compilation = false;
     bool hasArtwork = false;
+    bool artworkChecked = false;
     bool missing = false;     // library songs: the file is gone
     quint32 mediaType = 0;    // ITDB_MEDIATYPE_* flags
     QDateTime added;

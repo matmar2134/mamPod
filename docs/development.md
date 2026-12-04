@@ -71,6 +71,7 @@ The changes mamPod needs in libgpod are numbered patch files in [`patches/libgpo
 | `0006-parse-with-sysinfo-extended` | Adds `itdb_parse_with_sysinfo_extended()`. Device information must be known *before* the artwork database is parsed. Supplying it afterwards left existing album art unrecognized, and the next write deleted it. |
 | `0007-windows-play-counts-rename` | On Windows, renaming `Play Counts` to `Play Counts.bak` failed when an old `.bak` existed. Plays that were already merged were then counted again. |
 | `0008-on-the-go-playlist-names` | Gives newly imported playlists distinct names such as `On-The-Go 1`, skipping names that saved playlists already use |
+| `0009-incremental-artwork-write` | Appends new album thumbnails and compacts when dead space exceeds 25% or 8 MiB |
 
 These are candidates to send upstream to the Strawberry libgpod fork.
 

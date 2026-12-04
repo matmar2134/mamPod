@@ -714,14 +714,18 @@ void UiTest::themeKeepsCheckboxesReadable() {
 }
 
 void UiTest::artworkDialogOffersFolderCovers() {
-    // Two albums without artwork: one has a cover.jpg in its folder, one has
-    // only a small image. A third already has artwork.
+    // Two albums without artwork: one has a wide cover.jpg and a square
+    // folder.jpg in its folder, one has only a small image. A third already
+    // has artwork.
     const QString big = m_tmp.filePath(QStringLiteral("art/Big Album"));
     const QString small = m_tmp.filePath(QStringLiteral("art/Small Album"));
     QVERIFY(QDir().mkpath(big) && QDir().mkpath(small));
+    QImage wide(1600, 1200, QImage::Format_RGB32);
+    wide.fill(Qt::green);
+    QVERIFY(wide.save(big + QStringLiteral("/Cover.JPG")));
     QImage cover(1600, 1600, QImage::Format_RGB32);
     cover.fill(Qt::red);
-    QVERIFY(cover.save(big + QStringLiteral("/Cover.JPG")));
+    QVERIFY(cover.save(big + QStringLiteral("/folder.jpg")));
     QImage tiny(200, 200, QImage::Format_RGB32);
     tiny.fill(Qt::blue);
     QVERIFY(tiny.save(small + QStringLiteral("/folder.png")));
@@ -748,10 +752,11 @@ void UiTest::artworkDialogOffersFolderCovers() {
     ArtworkDialog dialog(library, {});
     dialog.show();
     QCOMPARE(dialog.visibleAlbums(), 2);  // without artwork
-    QTRY_VERIFY(!dialog.searching() && dialog.candidateCount(QStringLiteral("Big Album")) == 1);
+    QTRY_VERIFY(!dialog.searching() && dialog.candidateCount(QStringLiteral("Big Album")) == 2);
     QCOMPARE(dialog.candidateCount(QStringLiteral("Small Album")), 1);
 
-    // The sharp cover is picked (and scaled down); the blurry one isn't.
+    // The sharp square cover is picked (and scaled down) over the wide one
+    // that would otherwise come first; the blurry one isn't picked.
     auto choices = dialog.choices();
     QCOMPARE(choices.size(), 1);
     QCOMPARE(choices.front().album, QStringLiteral("Big Album"));

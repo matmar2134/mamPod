@@ -14,6 +14,7 @@
 #include "device/Ejector.h"
 #include "device/IpodDatabase.h"
 #include "library/Exporter.h"
+#include "app/AlbumInfoDialog.h"
 #include "app/ArtworkDialog.h"
 #include "library/LibrarySession.h"
 #include "library/PlaylistNames.h"
@@ -336,6 +337,7 @@ void MainWindow::buildActions() {
     m_editAction = make(tr("Song &Info…"), &MainWindow::editSelected, QKeySequence(tr("Ctrl+I")));
     m_removeExtraCopiesAction = make(tr("Remove E&xtra Copies\u2026"), &MainWindow::removeExtraCopies);
     m_findArtworkAction = make(tr("Find Album &Artwork…"), [this] { findArtwork(false); });
+    m_albumInfoAction = make(tr("Look Up Album I&nfo…"), [this] { showAlbumInfoDialog(false); });
     m_deleteAction = make(tr("&Delete from iPod…"), &MainWindow::deleteSelected);
     m_removeFromPlaylistAction = make(tr("&Remove from Playlist"), &MainWindow::removeSelectionFromPlaylist);
 
@@ -388,6 +390,7 @@ void MainWindow::buildMenus() {
     edit->addAction(m_deleteAction);
     edit->addAction(m_removeExtraCopiesAction);
     edit->addAction(m_findArtworkAction);
+    edit->addAction(m_albumInfoAction);
     edit->addSeparator();
     edit->addAction(m_preferencesAction);
 
@@ -1189,6 +1192,7 @@ void MainWindow::updateActions() {
     const Playlist* pl = open ? currentPlaylist() : nullptr;
     m_removeExtraCopiesAction->setEnabled(writable && library && pl && pl->kind == Playlist::Kind::Duplicates);
     m_findArtworkAction->setEnabled(m_librarySnapshot && m_librarySnapshot->device.canWrite && !m_libraryBusy);
+    m_albumInfoAction->setEnabled(m_findArtworkAction->isEnabled());
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
     // Smart playlists can be renamed and deleted like normal ones, but their
     // songs come from the rules.
@@ -1587,6 +1591,21 @@ void MainWindow::showArtworkDialog(bool selectedAlbums) {
                              tr("The artwork for these albums could not be prepared: %1").arg(failed.join(QStringLiteral(", "))));
     }
     applyTo(library, changes, tr("Add artwork to %1").arg(plural(changes.edits.size(), "album", "albums")));
+}
+
+void MainWindow::showAlbumInfoDialog(bool selectedAlbums) {
+    if (!m_librarySnapshot || !m_albumInfoAction->isEnabled()) return;
+    QSet<quint64> selected;
+    if (selectedAlbums && m_snapshot == m_librarySnapshot) {
+        for (const Track& t : selectedTracks()) selected.insert(t.id);
+    }
+    const SnapshotPtr library = m_librarySnapshot;
+    AlbumInfoDialog dialog(library, selected, this);
+    if (dialog.exec() != QDialog::Accepted || library != m_librarySnapshot || m_libraryBusy) return;
+    ChangeSet changes;
+    changes.edits = dialog.edits();
+    if (changes.edits.isEmpty()) return;
+    applyTo(library, changes, tr("Update the info of %1").arg(plural(dialog.albumsToChange(), "album", "albums")));
 }
 
 void MainWindow::deleteSelected() {
@@ -2293,6 +2312,8 @@ void MainWindow::showTrackMenu(const QPoint& pos) {
         menu.addAction(m_addToIpodAction);
         menu.addAction(tr("Find Artwork for These Albums…"), this, [this] { findArtwork(true); })
             ->setEnabled(m_findArtworkAction->isEnabled());
+        menu.addAction(tr("Look Up Info for These Albums…"), this, [this] { showAlbumInfoDialog(true); })
+            ->setEnabled(m_albumInfoAction->isEnabled());
         populateIpodPlaylists(menu.addMenu(tr("Add to iPod Playlist")));
     }
     menu.addAction(m_removeFromPlaylistAction);

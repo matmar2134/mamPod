@@ -6,6 +6,7 @@
 
 #include "device/DeviceSession.h"
 #include "device/SmartGpod.h"
+#include "library/AlbumGroups.h"
 #include "library/LibraryDatabase.h"
 #include "library/LibraryImport.h"
 #include "library/LibrarySession.h"
@@ -108,6 +109,11 @@ public:
     QImage artwork;
 };
 
+bool dropArtworkColumns(QSqlQuery& query) {
+    return query.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN artwork_checked")) &&
+           query.exec(QStringLiteral("ALTER TABLE device_tracks DROP COLUMN artwork_changed"));
+}
+
 bool makeSong(const QString& path, const QString& codec, const QString& title, QString* error) {
     return test::makeAudio(path,
                            {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
@@ -134,8 +140,10 @@ class LibraryTest : public QObject {
 private Q_SLOTS:
     void initTestCase();
     void scansAndNoticesChanges();
+    void groupsSongsIntoAlbums();
     void editsAreWrittenIntoFiles();
     void artworkEdits();
+    void migratesAndChecksArtworkFromV6();
     void playlistsAndRemoval();
     void keptAcrossRestarts();
     void syncPlans();
@@ -358,6 +366,76 @@ void LibraryTest::artworkEdits() {
         QVERIFY(TagReader::read(lib.snapshot->tracks[lib.snapshot->indexOf(id)].localPath, &tags));
         QVERIFY(tags.artwork.isEmpty());
     }
+}
+
+void LibraryTest::migratesAndChecksArtworkFromV6() {
+    const QString path = dbPath();
+    const QString key = QStringLiteral("Artwork Test");
+    quint64 id = 0;
+    const QString cover = m_tmp.filePath(QStringLiteral("backfill-cover.png"));
+    QFile image(cover);
+    QVERIFY(image.open(QIODevice::WriteOnly));
+    QVERIFY(image.write(test::pngData(Qt::blue, 200)) > 0);
+    image.close();
+
+    {
+        Library lib(path);
+        QVERIFY2(lib.snapshot, qPrintable(lib.error));
+        const Track* track = lib.find(QStringLiteral("One"));
+        QVERIFY(track);
+        QVERIFY(track->artworkChecked);
+        id = track->id;
+        ChangeSet changes;
+        changes.edits.append({{id}, {}, cover, false});
+        QVERIFY(lib.apply(changes).ok);
+    }
+
+    const SyncLink oldLink{42, id, 100, 5};
+    {
+        LibraryDatabase db;
+        QString error;
+        QVERIFY2(db.open(path, &error), qPrintable(error));
+        QVERIFY(db.setSyncLinks(key, {oldLink}));
+    }
+    const QString connection = QStringLiteral("v6-artwork-migration");
+    const auto cleanup = qScopeGuard([&] { QSqlDatabase::removeDatabase(connection); });
+    {
+        auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(path);
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(dropArtworkColumns(q));
+        QVERIFY(q.exec(QStringLiteral("UPDATE tracks SET has_artwork = 0")));
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=6")));
+    }
+
+    {
+        LibraryDatabase db;
+        QString error;
+        QVERIFY2(db.open(path, &error), qPrintable(error));
+        QCOMPARE(db.syncLinks(key), QList<SyncLink>{oldLink});
+        for (const Track& track : db.snapshot().tracks) {
+            QVERIFY(!track.artworkChecked);
+            QVERIFY(!track.hasArtwork);
+        }
+    }
+
+    Library lib(path);
+    QVERIFY2(lib.snapshot, qPrintable(lib.error));
+    QSignalSpy checked(&lib.session, &LibrarySession::artworkChecked);
+    lib.session.checkArtwork();
+    QCOMPARE(checked.size(), 1);
+    QCOMPARE(checked.front().at(0).toInt(), lib.snapshot->tracks.size());
+    const auto snapshot = checked.front().at(1).value<SnapshotPtr>();
+    QVERIFY(snapshot);
+    for (const Track& track : snapshot->tracks) {
+        QVERIFY(track.artworkChecked);
+        QCOMPARE(track.hasArtwork, track.id == id);
+    }
+
+    lib.session.checkArtwork();
+    QCOMPARE(checked.size(), 2);
+    QCOMPARE(checked.back().at(0).toInt(), 0);
 }
 
 void LibraryTest::playlistsAndRemoval() {
@@ -826,6 +904,7 @@ void LibraryTest::migratesSyncSettingsFromV2() {
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN sync_on_connect")));
         QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
+        QVERIFY(dropArtworkColumns(q));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=2")));
     }
 
@@ -875,6 +954,7 @@ void LibraryTest::migratesPlaylistProvenanceFromV3() {
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists DROP COLUMN import_key")));
         QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
+        QVERIFY(dropArtworkColumns(q));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=3")));
     }
 
@@ -907,7 +987,7 @@ void LibraryTest::migratesPlaylistProvenanceFromV3() {
     db.setDatabaseName(path);
     QVERIFY(db.open());
     QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
-    QCOMPARE(q.value(0).toInt(), 6);
+    QCOMPARE(q.value(0).toInt(), 7);
 }
 
 void LibraryTest::detectsDuplicateGroups() {
@@ -1146,6 +1226,7 @@ void LibraryTest::migratesExcludedPathsFromV4() {
         QSqlQuery q(db);
         QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
+        QVERIFY(dropArtworkColumns(q));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=4")));
     }
     db.close();
@@ -1694,6 +1775,15 @@ void LibraryTest::syncsToAnIpod() {
     e.trackIds = {lib.find(QStringLiteral("One"))->id};
     e.fields.insert(TrackField::Title, QStringLiteral("One (Remastered)"));
     edit.edits << e;
+    // An external edit leaves the source newer than the linked copy.
+    QFile changedSource(lib.find(QStringLiteral("One"))->localPath);
+    QVERIFY(changedSource.open(QIODevice::ReadWrite));
+    QVERIFY(changedSource.setFileTime(changedSource.fileTime(QFileDevice::FileModificationTime).addSecs(-60),
+                                      QFileDevice::FileModificationTime));
+    changedSource.close();
+    QVERIFY(lib.rescan().ok);
+    rig.planSync();
+    QCOMPARE(rig.plan.updateFiles.size(), 1);
     QVERIFY2(lib.apply(edit).ok, qPrintable(lib.result.message));
     rig.planSync();
     QCOMPARE(rig.plan.updateFiles.size(), 1);
@@ -1790,6 +1880,10 @@ void LibraryTest::songsAddedByHandAreKeptUpToDate() {
     QCOMPARE(rig.settings.mode, SyncMode::Manual);
     QVERIFY(rig.plan.isEmpty());  // linked, and up to date
     QCOMPARE(rig.plan.keepUnknown, 1);
+    const auto* original = rig.onIpod(QStringLiteral("Hand"));
+    QVERIFY(original);
+    const quint64 ipodId = original->id;
+    const QString copiedPath = original->filePath(ipodDir);
 
     ChangeSet edit;
     TrackEdit e;
@@ -1798,12 +1892,62 @@ void LibraryTest::songsAddedByHandAreKeptUpToDate() {
     edit.edits << e;
     QVERIFY2(lib.apply(edit).ok, qPrintable(lib.result.message));
     rig.planSync();
-    QCOMPARE(rig.plan.updateFiles.size(), 1);
+    QVERIFY(rig.plan.updateFiles.isEmpty());
+    QCOMPARE(rig.plan.updateInfo.size(), 1);
     QVERIFY(rig.plan.add.isEmpty());
     QVERIFY(rig.plan.remove.isEmpty());
     QVERIFY2(rig.sync().ok, qPrintable(rig.result.message));
-    QVERIFY(rig.onIpod(QStringLiteral("Hand (Live)")));
+    const QString title = QStringLiteral("Hand (Live)");
+    QVERIFY(rig.onIpod(title));
     QCOMPARE(rig.ipod->tracks.size(), 2);
+    QCOMPARE(rig.onIpod(title)->id, ipodId);
+    QCOMPARE(rig.onIpod(title)->filePath(ipodDir), copiedPath);
+    rig.planSync();
+    QVERIFY(rig.plan.isEmpty());
+
+    const QString cover = root + QStringLiteral("/cover.png");
+    QFile image(cover);
+    QVERIFY(image.open(QIODevice::WriteOnly));
+    QVERIFY(image.write(test::pngData(Qt::red, 200)) > 0);
+    image.close();
+
+    e.fields.clear();
+    e.artworkFile = cover;
+    edit.edits = {e};
+    QVERIFY2(lib.apply(edit).ok, qPrintable(lib.result.message));
+    rig.planSync();
+    QVERIFY(rig.plan.updateFiles.isEmpty());
+    QCOMPARE(rig.plan.updateInfo.size(), 1);
+    QCOMPARE(rig.plan.updateInfo.front().artworkFromSong, copy.addFiles.front());
+    QVERIFY2(rig.sync().ok, qPrintable(rig.result.message));
+    QVERIFY2(rig.result.warnings.isEmpty(), qPrintable(rig.result.warnings.join(u'\n')));
+    rig.device.open(ipodDir);
+    const auto* withArtwork = rig.onIpod(title);
+    QVERIFY(withArtwork && withArtwork->hasArtwork);
+    QCOMPARE(withArtwork->id, ipodId);
+    QCOMPARE(withArtwork->filePath(ipodDir), copiedPath);
+    QSignalSpy artwork(&rig.device, &DeviceSession::artworkReady);
+    rig.device.requestArtwork(ipodId, 100);
+    QCOMPARE(artwork.size(), 1);
+    const auto thumbnail = artwork.front().at(1).value<QImage>();
+    QVERIFY(!thumbnail.isNull());
+    const QColor pixel = thumbnail.pixelColor(thumbnail.width() / 2, thumbnail.height() / 2);
+    QVERIFY(pixel.red() > 240 && pixel.green() < 10 && pixel.blue() < 10);
+    rig.planSync();
+    QVERIFY(rig.plan.isEmpty());
+
+    e.artworkFile.clear();
+    e.removeArtwork = true;
+    edit.edits = {e};
+    QVERIFY2(lib.apply(edit).ok, qPrintable(lib.result.message));
+    rig.planSync();
+    QVERIFY(rig.plan.updateFiles.isEmpty());
+    QCOMPARE(rig.plan.updateInfo.size(), 1);
+    QVERIFY2(rig.sync().ok, qPrintable(rig.result.message));
+    const auto* withoutArtwork = rig.onIpod(title);
+    QVERIFY(withoutArtwork && !withoutArtwork->hasArtwork);
+    rig.planSync();
+    QVERIFY(rig.plan.isEmpty());
 }
 
 void LibraryTest::importsAndSyncsDeviceStats() {
@@ -2137,6 +2281,7 @@ void LibraryTest::migratesSmartPlaylistsFromV5() {
     {
         QSqlQuery q(db);
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
+        QVERIFY(dropArtworkColumns(q));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=5")));
     }
     db.close();
@@ -2265,6 +2410,55 @@ void LibraryTest::syncsSmartPlaylists() {
     QVERIFY(native && native->is_spl && native->splpref.liveupdate);
     itdb_spl_update(native);
     QCOMPARE(native->num, 1);
+}
+
+void LibraryTest::groupsSongsIntoAlbums() {
+    IpodSnapshot library;
+    auto song = [&](quint64 id, const QString& artist, const QString& albumArtist, const QString& album, int year,
+                    const QString& folder, bool compilation = false, bool art = false) {
+        Track t;
+        t.id = id;
+        t.artist = artist;
+        t.albumArtist = albumArtist;
+        t.album = album;
+        t.year = year;
+        t.localPath = folder + QStringLiteral("/%1.mp3").arg(id);
+        t.compilation = compilation;
+        t.hasArtwork = art;
+        library.tracks.append(t);
+    };
+    song(1, QStringLiteral("OutKast"), {}, QStringLiteral("Aquemini"), 1998, QStringLiteral("C:/m/a"), false, true);
+    song(2, QStringLiteral("OutKast feat. Raekwon"), QStringLiteral("OutKast"), QStringLiteral("Aquemini"), 1998,
+         QStringLiteral("C:/m/a"));
+    song(3, QStringLiteral("outkast"), {}, QStringLiteral("AQUEMINI"), 0, QStringLiteral("C:/m/b"));
+    // Two compilations with the same name stay apart by folder.
+    song(4, QStringLiteral("A"), {}, QStringLiteral("Hits"), 2001, QStringLiteral("C:/m/h1"), true);
+    song(5, QStringLiteral("B"), {}, QStringLiteral("Hits"), 2001, QStringLiteral("C:/m/h1"), true);
+    song(6, QStringLiteral("C"), {}, QStringLiteral("Hits"), 2005, QStringLiteral("C:/m/h2"), true);
+    song(7, QStringLiteral("D"), {}, {}, 0, QStringLiteral("C:/m/x"));  // no album: left out
+    // Taggers can store the same album artist twice: "A;A".
+    song(8, QStringLiteral("Arctic Monkeys"), QStringLiteral("Arctic Monkeys;Arctic Monkeys"), QStringLiteral("AM"), 2013,
+         QStringLiteral("C:/m/am"));
+    song(9, QStringLiteral("Arctic Monkeys"), QStringLiteral("Arctic Monkeys"), QStringLiteral("AM"), 2013, QStringLiteral("C:/m/am"));
+
+    const auto albums = groupAlbums(library);
+    QCOMPARE(albums.size(), 4);  // Aquemini, two "Hits" and AM
+    QVERIFY(std::any_of(albums.begin(), albums.end(), [](const AlbumGroup& a) {
+        return a.album == QStringLiteral("AM") && a.artist == QStringLiteral("Arctic Monkeys") && a.trackIds.size() == 2;
+    }));
+    QVERIFY(std::any_of(albums.begin(), albums.end(), [](const AlbumGroup& a) {
+        return a.album == QStringLiteral("Aquemini") && a.artist == QStringLiteral("OutKast") &&
+               a.trackIds == QList<quint64>({1, 2, 3}) && a.year == 1998 && a.withArtwork == 1 &&
+               a.artworkTrackId == 1 && !a.hasArtwork() && !a.missingArtwork() && a.folders.size() == 2;
+    }));
+    QCOMPARE(std::count_if(albums.begin(), albums.end(), [](const AlbumGroup& a) {
+                 return a.artist == QStringLiteral("Various Artists") && a.album == QStringLiteral("Hits");
+             }),
+             2);
+    const QSet<quint64> only{6};
+    const auto selected = groupAlbums(library, &only);
+    QCOMPARE(selected.size(), 1);
+    QCOMPARE(selected.front().year, 2005);
 }
 
 QTEST_MAIN(LibraryTest)

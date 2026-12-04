@@ -19,7 +19,7 @@
 namespace mampod {
 namespace {
 
-constexpr int kSchemaVersion = 6;
+constexpr int kSchemaVersion = 7;
 constexpr int kBackupsKept = 5;
 
 QAtomicInt g_connectionCounter;
@@ -28,7 +28,7 @@ QAtomicInt g_connectionCounter;
 const char* const kTrackColumns =
     "id, path, title, artist, album_artist, album, genre, composer, comment, year, track_number, "
     "track_count, disc_number, disc_count, compilation, length_ms, bitrate, sample_rate, file_type, "
-    "size, has_artwork, rating, play_count, skip_count, last_played, date_added, missing, modified_ms, last_skipped";
+    "size, has_artwork, rating, play_count, skip_count, last_played, date_added, missing, modified_ms, last_skipped, artwork_checked";
 
 Track readTrack(const QSqlQuery& q) {
     Track t;
@@ -62,6 +62,7 @@ Track readTrack(const QSqlQuery& q) {
     t.sourceModifiedMs = q.value(27).toLongLong();
     if (const qint64 ms = q.value(28).toLongLong(); ms > 0) t.lastSkipped = QDateTime::fromMSecsSinceEpoch(ms);
     t.mediaType = 0x01;  // audio
+    t.artworkChecked = q.value(29).toBool();
     return t;
 }
 
@@ -291,6 +292,9 @@ bool LibraryDatabase::migrate(int fromVersion) {
         ok = exec(QStringLiteral("CREATE TABLE excluded_paths (path_key TEXT PRIMARY KEY NOT NULL)"));
     if (ok && fromVersion < 6)
         ok = exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules TO rules_json"));
+    if (ok && fromVersion < 7)
+        ok = exec(QStringLiteral("ALTER TABLE tracks ADD COLUMN artwork_checked INTEGER NOT NULL DEFAULT 0")) &&
+             exec(QStringLiteral("ALTER TABLE device_tracks ADD COLUMN artwork_changed INTEGER NOT NULL DEFAULT 0"));
     if (ok) ok = exec(QStringLiteral("PRAGMA user_version=%1").arg(kSchemaVersion));
     if (!ok) {
         rollback();
@@ -444,8 +448,8 @@ quint64 LibraryDatabase::insertTrack(const QString& path, qint64 size, qint64 mo
     q.prepare(QStringLiteral(
         "INSERT INTO tracks (path, path_key, size, modified_ms, title, artist, album_artist, album, genre, "
         "composer, comment, year, track_number, track_count, disc_number, disc_count, compilation, length_ms, "
-        "bitrate, sample_rate, file_type, has_artwork, date_added) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        "bitrate, sample_rate, file_type, has_artwork, date_added, artwork_checked) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)"));
     for (const QVariant& v :
          {QVariant(clean), QVariant(pathKey(clean)), QVariant(size), QVariant(modifiedMs), QVariant(tags.title),
           QVariant(tags.artist), QVariant(tags.albumArtist), QVariant(tags.album), QVariant(tags.genre),
@@ -469,7 +473,7 @@ bool LibraryDatabase::updateFromFile(quint64 id, qint64 size, qint64 modifiedMs,
         "UPDATE tracks SET size = ?, modified_ms = ?, missing = 0, title = ?, artist = ?, album_artist = ?, "
         "album = ?, genre = ?, composer = ?, comment = ?, year = ?, track_number = ?, track_count = ?, "
         "disc_number = ?, disc_count = ?, compilation = ?, length_ms = ?, bitrate = ?, sample_rate = ?, "
-        "file_type = ?, has_artwork = ? WHERE id = ?"));
+        "file_type = ?, has_artwork = ?, artwork_checked = 1 WHERE id = ?"));
     for (const QVariant& v :
          {QVariant(size), QVariant(modifiedMs), QVariant(tags.title), QVariant(tags.artist),
           QVariant(tags.albumArtist), QVariant(tags.album), QVariant(tags.genre), QVariant(tags.composer),
@@ -662,9 +666,23 @@ bool LibraryDatabase::editTrack(quint64 id, const QHash<TrackField, QVariant>& f
     return false;
 }
 
+bool LibraryDatabase::advanceSyncSources(quint64 id, qint64 oldSize, qint64 oldModifiedMs,
+                                         qint64 size, qint64 modifiedMs, bool artworkChanged) {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral(
+        "UPDATE device_tracks SET source_size = ?, source_modified_ms = ?, artwork_changed = artwork_changed OR ? "
+        "WHERE library_track_id = ? AND source_size = ? AND source_modified_ms = ?"));
+    for (const QVariant& value : {QVariant(size), QVariant(modifiedMs), QVariant(artworkChanged ? 1 : 0),
+                                  QVariant(id), QVariant(oldSize), QVariant(oldModifiedMs)})
+        q.addBindValue(value);
+    if (q.exec()) return true;
+    m_lastError = q.lastError().text();
+    return false;
+}
+
 bool LibraryDatabase::setHasArtwork(quint64 id, bool hasArtwork) {
     QSqlQuery q(QSqlDatabase::database(m_connection));
-    q.prepare(QStringLiteral("UPDATE tracks SET has_artwork = ? WHERE id = ?"));
+    q.prepare(QStringLiteral("UPDATE tracks SET has_artwork = ?, artwork_checked = 1 WHERE id = ?"));
     q.addBindValue(hasArtwork ? 1 : 0);
     q.addBindValue(id);
     if (q.exec()) return true;
@@ -1070,7 +1088,7 @@ QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.setForwardOnly(true);
     q.prepare(QStringLiteral(
-        "SELECT ipod_track_id, library_track_id, source_size, source_modified_ms, play_count, skip_count, rating "
+        "SELECT ipod_track_id, library_track_id, source_size, source_modified_ms, play_count, skip_count, rating, artwork_changed "
         "FROM device_tracks "
         "WHERE device_id = (SELECT id FROM devices WHERE device_key = ?) ORDER BY rowid"));
     q.addBindValue(deviceKey);
@@ -1087,6 +1105,7 @@ QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
         link.playCount = q.value(4).toInt();
         link.skipCount = q.value(5).toInt();
         link.rating = q.value(6).toInt();
+        link.artworkChanged = q.value(7).toBool();
         links.append(link);
     }
     return links;
@@ -1191,11 +1210,11 @@ bool LibraryDatabase::setSyncLinks(const QString& deviceKey, const QList<SyncLin
     QSqlQuery upsert(db);
     upsert.prepare(QStringLiteral(
         "INSERT INTO device_tracks (device_id, ipod_track_id, library_track_id, source_size, source_modified_ms, "
-        "play_count, skip_count, rating) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "play_count, skip_count, rating, artwork_changed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(device_id, ipod_track_id) DO UPDATE SET "
         "library_track_id = excluded.library_track_id, source_size = excluded.source_size, "
         "source_modified_ms = excluded.source_modified_ms, play_count = excluded.play_count, "
-        "skip_count = excluded.skip_count, rating = excluded.rating"));
+        "skip_count = excluded.skip_count, rating = excluded.rating, artwork_changed = excluded.artwork_changed"));
     for (const SyncLink& link : links) {
         upsert.addBindValue(id);
         upsert.addBindValue(toSqlId(link.ipodTrackId));
@@ -1206,6 +1225,7 @@ bool LibraryDatabase::setSyncLinks(const QString& deviceKey, const QList<SyncLin
         upsert.addBindValue(link.playCount);
         upsert.addBindValue(link.skipCount);
         upsert.addBindValue(link.rating);
+        upsert.addBindValue(link.artworkChanged ? 1 : 0);
         if (!upsert.exec()) {
             m_lastError = upsert.lastError().text();
             return false;

@@ -37,12 +37,13 @@ struct SyncSettings {
 struct SyncLink {
     quint64 ipodTrackId = 0;
     quint64 libraryTrackId = 0;    // 0: came from the library, but that song was removed
-    qint64 sourceSize = 0;         // the library file when it was copied
+    qint64 sourceSize = 0;         // the library file represented by this link
     qint64 sourceModifiedMs = 0;
     // Last recorded values on this iPod.
     int playCount = 0;
     int skipCount = 0;
     int rating = 0;
+    bool artworkChanged = false;
     bool operator==(const SyncLink&) const = default;
 };
 
@@ -75,7 +76,7 @@ struct SyncPlan {
     QList<SyncLink> updateFiles;
     // Tag changes to bring iPod songs in line with the library (iPod track ids).
     QList<TrackEdit> updateInfo;
-    // Stats edits and the corresponding links to refresh after a successful write.
+    // Stats edits and the links to refresh after saving stats or artwork.
     QList<TrackEdit> updateStats;
     QList<SyncLink> statsLinks;
     // iPod songs copied from the library that are no longer wanted.

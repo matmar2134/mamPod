@@ -25,8 +25,12 @@
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#include <itdb.h>
+
 #include <algorithm>
 #include <filesystem>
+#include <memory>
 
 using namespace mampod;
 
@@ -150,6 +154,55 @@ QByteArray onTheGoFile(const QList<quint32>& trackIndexes) {
     return data;
 }
 
+using TestDatabase = std::unique_ptr<Itdb_iTunesDB, decltype(&itdb_free)>;
+
+TestDatabase parseArtworkFixture(const QString& dir, const QByteArray& sysinfo) {
+    return {itdb_parse_with_sysinfo_extended(dir.toUtf8().constData(), sysinfo.constData(), nullptr), itdb_free};
+}
+
+QMap<QString, QByteArray> thumbnailFiles(const QString& dir) {
+    QDir art(QDir(dir).filePath(QStringLiteral("iPod_Control/Artwork")));
+    QMap<QString, QByteArray> files;
+    for (const QString& name : art.entryList({QStringLiteral("*.ithmb")}, QDir::Files)) {
+        QFile file(art.filePath(name));
+        if (!file.open(QIODevice::ReadOnly)) return {};
+        files.insert(name, file.readAll());
+    }
+    return files;
+}
+
+qsizetype thumbnailBytes(const QMap<QString, QByteArray>& files) {
+    qsizetype size = 0;
+    for (const auto& bytes : files) size += bytes.size();
+    return size;
+}
+
+bool setArtwork(Itdb_Track* track, const QColor& color) {
+    const QByteArray png = test::pngData(color);
+    return itdb_track_set_thumbnails_from_data(track, reinterpret_cast<const guchar*>(png.constData()), png.size());
+}
+
+Itdb_Track* addArtworkTrack(Itdb_iTunesDB* db, const QByteArray& title, const char* album) {
+    auto* track = itdb_track_new();
+    track->title = g_strdup(title.constData());
+    track->album = g_strdup(album);
+    track->mediatype = ITDB_MEDIATYPE_AUDIO;
+    itdb_track_add(db, track, -1);
+    itdb_playlist_add_track(itdb_playlist_mpl(db), track, -1);
+    return track;
+}
+
+QColor trackArtworkColor(Itdb_Track* track) {
+    auto* pixbuf = static_cast<GdkPixbuf*>(itdb_track_get_thumbnail(track, 100, 100));
+    if (!pixbuf) return {};
+    const auto* pixel = gdk_pixbuf_get_pixels(pixbuf) +
+        gdk_pixbuf_get_height(pixbuf) / 2 * gdk_pixbuf_get_rowstride(pixbuf) +
+        gdk_pixbuf_get_width(pixbuf) / 2 * gdk_pixbuf_get_n_channels(pixbuf);
+    QColor color(pixel[0], pixel[1], pixel[2]);
+    g_object_unref(pixbuf);
+    return color;
+}
+
 }  // namespace
 
 class CoreTest : public QObject {
@@ -168,6 +221,10 @@ private Q_SLOTS:
     void skipsDuplicates();
     void editsPersist();
     void artworkSurvivesUnrelatedWrites();
+    void artworkAppendsOneSet();
+    void sparseArtworkCompactsAfterReplacement();
+    void artworkWriteRejectsTruncatedThumbnail();
+    void artworkWriteRejectsUnknownFormat();
     void playlistLifecycle();
     void onTheGoPlaylistsSurviveWrite();
     void deleteRemovesFileAndEntries();
@@ -523,6 +580,145 @@ void CoreTest::artworkSurvivesUnrelatedWrites() {
     del.deleteTracks << a;
     QVERIFY(reopened.apply(del).ok);
     QVERIFY(closeTo(centerColor(reopened.artworkOf(b)), QColor(0xc8, 0x30, 0x20)));
+}
+
+void CoreTest::artworkAppendsOneSet() {
+    const QString dir = freshDir(QStringLiteral("artwork-append"));
+    const QByteArray xml = test::classicSysInfoXml();
+    const QColor colors[] = {QColor(0x30, 0x64, 0xc8), QColor(0xc8, 0x30, 0x20), QColor(0x30, 0xa0, 0x40)};
+    QString error;
+    QVERIFY2(test::createClassicIpodWithArtwork(dir, 300, &error), qPrintable(error));
+    const auto before = thumbnailFiles(dir);
+    QVERIFY(!before.isEmpty());
+
+    auto db = parseArtworkFixture(dir, xml);
+    QVERIFY(db);
+    QVERIFY(setArtwork(addArtworkTrack(db.get(), "New song", "New album"), colors[0]));
+    QVERIFY(itdb_write(db.get(), nullptr));
+
+    const auto after = thumbnailFiles(dir);
+    QCOMPARE(after.keys(), before.keys());
+    for (auto it = before.cbegin(); it != before.cend(); ++it) {
+        const auto& previous = it.value();
+        const auto& current = after[it.key()];
+        QVERIFY(current.startsWith(previous));
+        QVERIFY(current.size() > previous.size());
+    }
+    constexpr qsizetype thumbSet = 2 * (128 * 128 + 320 * 320);
+    const qsizetype growth = thumbnailBytes(after) - thumbnailBytes(before);
+    qInfo() << "Existing .ithmb bytes:" << thumbnailBytes(before) << "appended bytes:" << growth;
+    QCOMPARE(growth, thumbSet);
+
+    db = parseArtworkFixture(dir, xml);
+    QVERIFY(db);
+    int count = 0;
+    for (GList* link = db->tracks; link; link = link->next, ++count) {
+        auto* track = static_cast<Itdb_Track*>(link->data);
+        QVERIFY2(closeTo(trackArtworkColor(track), colors[count % 3]), track->title);
+    }
+    QCOMPARE(count, 301);
+
+    // A replacement below the threshold also leaves the old bytes in place.
+    QVERIFY(setArtwork(static_cast<Itdb_Track*>(g_list_last(db->tracks)->data), colors[2]));
+    QVERIFY(itdb_write(db.get(), nullptr));
+    const auto replaced = thumbnailFiles(dir);
+    QCOMPARE(replaced.keys(), after.keys());
+    for (auto it = after.cbegin(); it != after.cend(); ++it)
+        QVERIFY(replaced[it.key()].startsWith(it.value()));
+    QCOMPARE(thumbnailBytes(replaced) - thumbnailBytes(after), thumbSet);
+    db = parseArtworkFixture(dir, xml);
+    QVERIFY(db);
+    QVERIFY(closeTo(trackArtworkColor(static_cast<Itdb_Track*>(g_list_last(db->tracks)->data)), colors[2]));
+}
+
+void CoreTest::sparseArtworkCompactsAfterReplacement() {
+    const QString dir = freshDir(QStringLiteral("artwork-compact"));
+    const QByteArray xml = test::classicSysInfoXml();
+    const QColor blue(0x30, 0x64, 0xc8), red(0xc8, 0x30, 0x20), green(0x30, 0xa0, 0x40);
+    QString error;
+    QVERIFY2(test::createClassicIpodWithArtwork(dir, 0, &error), qPrintable(error));
+    auto db = parseArtworkFixture(dir, xml);
+    QVERIFY(db);
+    auto* owner = addArtworkTrack(db.get(), "Owner", "Shared");
+    auto* alias = addArtworkTrack(db.get(), "Alias", "Shared");
+    auto* edited = addArtworkTrack(db.get(), "Edited", "Separate");
+    auto* survivor = addArtworkTrack(db.get(), "Survivor", "Separate");
+    QVERIFY(setArtwork(owner, blue));
+    QVERIFY(setArtwork(alias, blue));
+    QVERIFY(setArtwork(edited, red));
+    QVERIFY(setArtwork(survivor, green));
+    QVERIFY(itdb_write(db.get(), nullptr));
+    QCOMPARE(owner->mhii_link, alias->mhii_link);
+    QVERIFY(owner->mhii_link != edited->mhii_link);
+    const qsizetype initialSize = thumbnailBytes(thumbnailFiles(dir));
+    constexpr qsizetype thumbSet = 2 * (128 * 128 + 320 * 320);
+    QCOMPARE(initialSize, 3 * thumbSet);
+
+    // Drop the original owner before reparsing. The alias must retain its
+    // stored thumbnail and become the new owner without another append.
+    itdb_playlist_remove_track(itdb_playlist_mpl(db.get()), owner);
+    itdb_track_remove(owner);
+    QVERIFY(itdb_write(db.get(), nullptr));
+    QCOMPARE(thumbnailBytes(thumbnailFiles(dir)), initialSize);
+
+    for (int pass = 0; pass < 3; ++pass) {
+        const QColor replacement = pass % 2 == 0 ? blue : red;
+        QVERIFY(setArtwork(edited, replacement));
+        QVERIFY(itdb_write(db.get(), nullptr));
+        QCOMPARE(thumbnailBytes(thumbnailFiles(dir)), initialSize);
+        db = parseArtworkFixture(dir, xml);
+        QVERIFY(db);
+        QCOMPARE(g_list_length(db->tracks), 3u);
+        alias = static_cast<Itdb_Track*>(db->tracks->data);
+        edited = static_cast<Itdb_Track*>(db->tracks->next->data);
+        survivor = static_cast<Itdb_Track*>(db->tracks->next->next->data);
+        QVERIFY(closeTo(trackArtworkColor(alias), blue));
+        QVERIFY(closeTo(trackArtworkColor(edited), replacement));
+        QVERIFY(closeTo(trackArtworkColor(survivor), green));
+    }
+}
+
+void CoreTest::artworkWriteRejectsTruncatedThumbnail() {
+    const QString dir = freshDir(QStringLiteral("artwork-truncate"));
+    QString error;
+    QVERIFY2(test::createClassicIpodWithArtwork(dir, 2, &error), qPrintable(error));
+    auto db = parseArtworkFixture(dir, test::classicSysInfoXml());
+    QVERIFY(db);
+
+    const QDir art(QDir(dir).filePath(QStringLiteral("iPod_Control/Artwork")));
+    const QStringList names = art.entryList({QStringLiteral("*.ithmb")}, QDir::Files);
+    QVERIFY(!names.isEmpty());
+    QFile thumbnail(art.filePath(names.first()));
+    QVERIFY(thumbnail.open(QIODevice::ReadWrite));
+    QVERIFY(thumbnail.resize(thumbnail.size() - 1));
+    thumbnail.close();
+
+    QFile artworkDb(art.filePath(QStringLiteral("ArtworkDB")));
+    QVERIFY(artworkDb.open(QIODevice::ReadOnly));
+    const QByteArray before = artworkDb.readAll();
+    artworkDb.close();
+    QVERIFY(!itdb_write(db.get(), nullptr));
+    QVERIFY(artworkDb.open(QIODevice::ReadOnly));
+    QCOMPARE(artworkDb.readAll(), before);
+}
+
+void CoreTest::artworkWriteRejectsUnknownFormat() {
+    const QString dir = freshDir(QStringLiteral("artwork-unknown"));
+    QString error;
+    QVERIFY2(test::createClassicIpodWithArtwork(dir, 2, &error), qPrintable(error));
+    const auto before = thumbnailFiles(dir);
+    QVERIFY(!before.isEmpty());
+
+    QByteArray xml = test::classicSysInfoXml();
+    xml.replace("1060", "1999");
+    auto db = parseArtworkFixture(dir, xml);
+    QVERIFY(db);
+    QVERIFY(!itdb_write(db.get(), nullptr));
+    QVERIFY(thumbnailFiles(dir) == before);
+
+    db = parseArtworkFixture(dir, test::classicSysInfoXml());
+    QVERIFY(db);
+    QVERIFY(closeTo(trackArtworkColor(static_cast<Itdb_Track*>(db->tracks->data)), QColor(0x30, 0x64, 0xc8)));
 }
 
 void CoreTest::playlistLifecycle() {

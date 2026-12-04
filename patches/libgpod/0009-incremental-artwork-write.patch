@@ -1,0 +1,776 @@
+diff --git a/src/db-artwork-parser.c b/src/db-artwork-parser.c
+--- a/src/db-artwork-parser.c
++++ b/src/db-artwork-parser.c
+@@ -188,6 +188,8 @@
+ 
+ 	thumb = ipod_image_new_from_mhni (mhni, ctx->db);
+ 	if (thumb == NULL) {
++                if (ctx->db->db_type == DB_TYPE_ITUNES)
++                    db_get_device (ctx->db)->artwork_parse_incomplete = TRUE;
+ 		return 0;
+ 	}
+     
+@@ -729,12 +731,14 @@
+ 	g_free (filename);
+ 
+ 	if (ctx == NULL) {
++                itdb->device->artwork_parse_incomplete = TRUE;
+ 		goto error;
+-	}	
+-
+-	parse_mhfd (ctx, NULL);
++	}
++
++	if (parse_mhfd (ctx, NULL) != 0)
++            itdb->device->artwork_parse_incomplete = TRUE;
+ 	db_parse_context_destroy (ctx);
+-	return 0;
++	return itdb->device->artwork_parse_incomplete ? -1 : 0;
+ 
+  error:
+ 	return -1;
+diff --git a/src/db-artwork-writer.c b/src/db-artwork-writer.c
+--- a/src/db-artwork-writer.c
++++ b/src/db-artwork-writer.c
+@@ -73,24 +73,35 @@
+ 	success = g_file_set_contents (shared->filename, 
+ 	 	 		       shared->data->str, shared->data->len,
+ 				       error);
+-	if (!success) {
+-                return FALSE;
+-	}
+ 	g_string_free (shared->data, TRUE);
+ 	g_free (shared->filename);
+ 	g_free (shared);
+ 
+-	return TRUE;
++	return success;
++}
++
++static gboolean
++ipod_buffer_release (iPodBuffer *buffer, gboolean publish)
++{
++        gboolean ok = TRUE;
++	buffer->shared->ref_count--;
++	if (buffer->shared->ref_count == 0) {
++            if (publish) {
++                ok = ipod_gstring_flush (buffer->shared, NULL);
++            } else {
++                g_string_free (buffer->shared->data, TRUE);
++                g_free (buffer->shared->filename);
++                g_free (buffer->shared);
++            }
++	}
++	g_free (buffer);
++        return ok;
+ }
+ 
+ static void
+ ipod_buffer_destroy (iPodBuffer *buffer)
+ {
+-	buffer->shared->ref_count--;
+-	if (buffer->shared->ref_count == 0) {
+-		ipod_gstring_flush (buffer->shared, NULL);
+-	}
+-	g_free (buffer);
++    ipod_buffer_release (buffer, TRUE);
+ }
+ 
+ 
+@@ -986,8 +997,8 @@
+ 	    {
+ 		song->artwork->id = cur_id++;
+ 		song->artwork->dbid = song->dbid;
+-	    }
+-	    song->mhii_link = song->artwork->id;
++	        song->mhii_link = song->artwork->id;
++	    }
+ 	}
+     }	
+ 
+@@ -1142,6 +1153,48 @@
+ G_GNUC_INTERNAL int
+ ipod_write_artwork_db (Itdb_iTunesDB *itdb)
+ {
++        iPodBuffer *buf;
++        char *filename;
++        Itdb_DB db;
++        GList *obsolete = NULL, *link;
++        gboolean ok = FALSE;
++        int id_max;
++
++        /* A parser that skipped unknown formats has no source with which
++         * to rebuild those thumbnails. Keep the on-disk database intact. */
++        if (itdb->device->artwork_parse_incomplete)
++            return -1;
++
++        db.db_type = DB_TYPE_ITUNES;
++        db.db.itdb = itdb;
++
++        id_max = itdb_prepare_thumbnails (itdb);
++        if (itdb_write_ithumb_files (&db, &obsolete) != 0)
++            goto out;
++
++        filename = ipod_db_get_artwork_db_path (itdb_get_mountpoint (itdb));
++        if (!filename)
++            goto out;
++        buf = ipod_buffer_new (filename, itdb->device->byte_order, DB_TYPE_ITUNES);
++        g_free (filename);
++        if (!buf)
++            goto out;
++
++        ok = write_mhfd (&db, buf, id_max) != -1;
++        if (!ipod_buffer_release (buf, ok))
++            ok = FALSE;
++        if (ok) {
++            for (link = obsolete; link; link = link->next)
++                g_unlink (link->data);
++        }
++out:
++        g_list_free_full (obsolete, g_free);
++        return ok ? 0 : -1;
++}
++
++int
++ipod_write_photo_db (Itdb_PhotoDB *photodb)
++{
+ 	iPodBuffer *buf;
+ 	int bytes_written;
+ 	char *filename;
+@@ -1149,34 +1202,27 @@
+ 	Itdb_DB db;
+ 	int status;
+ 
+-	db.db_type = DB_TYPE_ITUNES;
+-	db.db.itdb = itdb;
+-
+-	id_max = itdb_prepare_thumbnails (itdb);
+-
+-	/* First, let's write the .ithmb files, this will create the
+-	 * various thumbnails as well */
+-
+-	status = itdb_write_ithumb_files (&db);
++	db.db_type = DB_TYPE_PHOTO;
++	db.db.photodb = photodb;
++
++	filename = ipod_db_get_photos_db_path (db_get_mountpoint (&db));
++
++	status = itdb_write_ithumb_files (&db, NULL);
+ 	if (status != 0) {
+ 		return -1;
+ 	}
+ 
+-	filename = ipod_db_get_artwork_db_path (itdb_get_mountpoint (itdb));
+ 	if (filename == NULL) {
+-		/* FIXME: the iTunesDB will be inconsistent wrt artwork_count
+-		 * it might be better to 0 out this field in all tracks
+-		 * when we encounter an error
+-		 */
+-		return -1;
+-	}
+-	buf = ipod_buffer_new (filename, itdb->device->byte_order, DB_TYPE_ITUNES);
++		return -1;
++	}
++	buf = ipod_buffer_new (filename, photodb->device->byte_order, DB_TYPE_PHOTO);
+ 	if (buf == NULL) {
+ 		g_print ("Couldn't create %s\n", filename);
+-	        g_free (filename);
+-		return -1;
+-	}
+-	bytes_written = write_mhfd (&db, buf, id_max);
++		g_free (filename);
++		return -1;
++	}
++	id_max = itdb_get_max_photo_id( photodb );
++	bytes_written = write_mhfd (&db, buf, id_max+1);
+ 
+ 	/* Refcount of the shared buffer should drop to 0 and this should
+ 	 * sync buffered data to disk
+@@ -1186,53 +1232,6 @@
+ 	if (bytes_written == -1) {
+ 		g_print ("Failed to save %s\n", filename);
+ 		/* FIXME: maybe should unlink the file we may have created */
+-		g_free (filename);
+-		return -1;
+-	}
+-	g_free (filename);
+-	return 0;
+-}
+-
+-int
+-ipod_write_photo_db (Itdb_PhotoDB *photodb)
+-{
+-	iPodBuffer *buf;
+-	int bytes_written;
+-	char *filename;
+-	int id_max;
+-	Itdb_DB db;
+-	int status;
+-
+-	db.db_type = DB_TYPE_PHOTO;
+-	db.db.photodb = photodb;
+-
+-	filename = ipod_db_get_photos_db_path (db_get_mountpoint (&db));
+-
+-	status = itdb_write_ithumb_files (&db);
+-	if (status != 0) {
+-		return -1;
+-	}
+-
+-	if (filename == NULL) {
+-		return -1;
+-	}
+-	buf = ipod_buffer_new (filename, photodb->device->byte_order, DB_TYPE_PHOTO);
+-	if (buf == NULL) {
+-		g_print ("Couldn't create %s\n", filename);
+-		g_free (filename);
+-		return -1;
+-	}
+-	id_max = itdb_get_max_photo_id( photodb );
+-	bytes_written = write_mhfd (&db, buf, id_max+1);
+-
+-	/* Refcount of the shared buffer should drop to 0 and this should
+-	 * sync buffered data to disk
+-	 */
+-	ipod_buffer_destroy (buf);
+-
+-	if (bytes_written == -1) {
+-		g_print ("Failed to save %s\n", filename);
+-		/* FIXME: maybe should unlink the file we may have created */
+ 	        g_free (filename);
+ 		return -1;
+ 	}
+diff --git a/src/db-image-parser.h b/src/db-image-parser.h
+--- a/src/db-image-parser.h
++++ b/src/db-image-parser.h
+@@ -81,5 +81,5 @@
+ G_GNUC_INTERNAL Itdb_Thumb_Ipod_Item *ipod_image_new_from_mhni (MhniHeader *mhni, 
+ 			        			   Itdb_DB *db);
+ 
+-G_GNUC_INTERNAL int itdb_write_ithumb_files (Itdb_DB *db);
++G_GNUC_INTERNAL int itdb_write_ithumb_files (Itdb_DB *db, GList **obsolete);
+ #endif
+diff --git a/src/itdb_device.h b/src/itdb_device.h
+--- a/src/itdb_device.h
++++ b/src/itdb_device.h
+@@ -118,6 +118,7 @@
+     GHashTable *sysinfo;
+     SysInfoIpodProperties *sysinfo_extended;
+     gboolean sysinfo_changed;
++    gboolean artwork_parse_incomplete;
+     gint timezone_shift;
+     void *iphone_sync_context;
+     int iphone_sync_nest_level;
+diff --git a/src/itdb_itunesdb.c b/src/itdb_itunesdb.c
+--- a/src/itdb_itunesdb.c
++++ b/src/itdb_itunesdb.c
+@@ -6036,8 +6036,12 @@
+      * prepare_itdb_for_write since it needs Itdb_Track::id to be set
+      * to its final value to write properly on nano video/ipod classics
+      */
+-    if (itdb_device_supports_artwork (itdb->device)) {
+-        ipod_write_artwork_db (itdb);
++    if (itdb_get_mountpoint (itdb) &&
++        itdb_device_supports_artwork (itdb->device) &&
++        ipod_write_artwork_db (itdb) != 0) {
++        g_set_error (&fexp->error, ITDB_FILE_ERROR, ITDB_FILE_ERROR_CORRUPT,
++                     _("Could not write iPod artwork"));
++        goto err;
+     }
+ #endif
+ 
+diff --git a/src/ithumb-writer.c b/src/ithumb-writer.c
+--- a/src/ithumb-writer.c
++++ b/src/ithumb-writer.c
+@@ -973,6 +973,9 @@
+         pixbuf = (GdkPixbuf*)g_object_ref (G_OBJECT (thumb_pixbuf->pixbuf));
+     }
+ 
++    if (pixbuf == NULL && writer->db_type == DB_TYPE_ITUNES)
++        return NULL;
++
+     if (pixbuf == NULL)
+     {
+ 	/* This is quite bad... if we just return FALSE the ArtworkDB
+@@ -1023,9 +1026,18 @@
+ 
+     thumb_ipod->filename = get_ithmb_filename (writer);
+     result = write_pixels (writer, thumb_ipod, pixels);
+-    g_free (pixels);
+ 
+     if (result == FALSE) {
++        if (writer->db_type == DB_TYPE_ITUNES && pixels != NULL) {
++            /* A short append must not leave an incomplete slot behind. */
++#pragma GCC diagnostic push
++#pragma GCC diagnostic ignored "-Wimplicit-function-declaration"
++            if (ftruncate (fileno (writer->f), thumb_ipod->offset) != 0)
++                g_warning ("Could not restore the length of %s", writer->filename);
++#pragma GCC diagnostic pop
++            writer->cur_offset = thumb_ipod->offset;
++        }
++        g_free (pixels);
+         itdb_thumb_free ((Itdb_Thumb*)thumb_ipod);
+         return NULL;
+     }
+@@ -1040,8 +1052,10 @@
+     {
+ 	if (writer->f)
+ 	{
+-	    fclose (writer->f);
++	    int status = fclose (writer->f);
+ 	    writer->f = NULL;
++	    if (status != 0)
++		return FALSE;
+ 	}
+ 	g_free (writer->filename);
+ 	writer->filename = NULL;
+@@ -1058,7 +1072,9 @@
+ 	{
+ 	    return FALSE;
+ 	}
+-	writer->f = fopen (writer->filename, "ab");
++	writer->f = g_fopen (writer->filename, "ab");
++        if (writer->f && writer->db_type == DB_TYPE_ITUNES)
++            setvbuf (writer->f, NULL, _IONBF, 0);
+ 	if (writer->f == NULL)
+ 	{
+ 	    g_print ("Error opening %s: %s\n", writer->filename, strerror (errno));
+@@ -1072,7 +1088,7 @@
+ 	writer->cur_offset = ftell (writer->f);
+     }
+ 
+-    return TRUE;
++    return writer->cur_offset >= 0;
+ }
+ 
+ 
+@@ -1191,7 +1207,7 @@
+ 
+ 	writer->current_file_index = 0;
+ 
+-	if (!ithumb_writer_update (writer))
++	if (db_type == DB_TYPE_PHOTO && !ithumb_writer_update (writer))
+ 	{
+ 	    ithumb_writer_free (writer);
+ 	    return NULL;
+@@ -1433,42 +1449,6 @@
+        GList is kept with pointers to all images in a given file which
+        allows to adjust the offset pointers */
+ 	switch (db->db_type) {
+-	case DB_TYPE_ITUNES:
+-		for (gl=db_get_itunesdb(db)->tracks; gl; gl=gl->next)
+-		{
+-		        Itdb_Thumb *thumb;
+-                        Itdb_Track *track = gl->data;
+-
+-			g_return_val_if_fail (track, FALSE);
+-			g_return_val_if_fail (track->artwork, FALSE);
+-			thumb = track->artwork->thumbnail;
+-                        if (!itdb_track_has_thumbnails (track)) {
+-			    /* skip: track has no thumbnails */
+-                            continue;
+-                        }
+-			if (track->artwork->dbid == 0) {
+-			    /* skip: sparse artwork, has already been
+-			       written */
+-			    continue;
+-			}
+-                        if (thumb->data_type == ITDB_THUMB_TYPE_IPOD) {
+-                            Itdb_Thumb_Ipod_Item *item;
+-                            item = itdb_thumb_ipod_get_item_by_type (thumb,
+-                                                                     info);
+-                            if (item) {
+-				filename = itdb_thumb_ipod_get_filename (
+-				        db_get_device(db),
+-				        item);
+-				if (filename)
+-				{
+-					thumbs = g_hash_table_lookup (filenamehash, filename);
+-					thumbs = g_list_append (thumbs, item);
+-					g_hash_table_insert (filenamehash, filename, thumbs);
+-				}
+-                            }
+-                        }
+-                }
+-		break;
+     case DB_TYPE_PHOTO:
+ 	for (gl=db_get_photodb(db)->photos; gl; gl=gl->next)
+ 	{
+@@ -1533,10 +1513,326 @@
+     return result;
+ }
+ 
++/* One physical file, with all the references to its slots (including sparse
++ * aliases). Referenced bytes are counted once even when tracks share a slot. */
++typedef struct {
++    gchar *path;
++    const Itdb_ArtworkFormat *format;
++    guint64 size;
++    guint64 live;
++    gint index;
++    guint32 stride;
++    GList *items;
++} AlbumThumbFile;
++
++static void album_thumb_file_free (AlbumThumbFile *file)
++{
++    g_list_free (file->items);
++    g_free (file->path);
++    g_free (file);
++}
++
++static gint album_thumb_offset_compare (gconstpointer a, gconstpointer b)
++{
++    const Itdb_Thumb_Ipod_Item *left = a;
++    const Itdb_Thumb_Ipod_Item *right = b;
++    return (left->offset > right->offset) - (left->offset < right->offset);
++}
++
++/* Stage packed files under unused names. The old ArtworkDB stays readable
++ * until its replacement has been published, even if copying runs out of space. */
++static gboolean album_thumb_compact (AlbumThumbFile *file, const gchar *dir)
++{
++    guint32 next = 0, previous = G_MAXUINT32;
++    gboolean ok = TRUE;
++    gint source, dest = -1;
++    guint index;
++    gchar *path = NULL, *filename;
++    guchar *buffer;
++    GList *link;
++
++    source = g_open (file->path, O_RDONLY | O_BINARY, 0);
++    if (source == -1)
++        return FALSE;
++    for (index = 1; index < G_MAXINT; index++) {
++        path = ipod_image_get_ithmb_filename (dir, file->format->format_id, index);
++        dest = g_open (path, O_WRONLY | O_CREAT | O_EXCL | O_BINARY, 0666);
++        if (dest != -1 || errno != EEXIST)
++            break;
++        g_clear_pointer (&path, g_free);
++    }
++    if (dest == -1) {
++        close (source);
++        g_free (path);
++        return FALSE;
++    }
++
++    buffer = g_malloc (file->stride);
++    for (link = file->items; link; link = link->next) {
++        Itdb_Thumb_Ipod_Item *item = link->data;
++        if (item->offset == previous)
++            continue;
++        previous = item->offset;
++        if (lseek (source, previous, SEEK_SET) != (off_t)previous ||
++            read (source, buffer, file->stride) != (gssize)file->stride ||
++            write (dest, buffer, file->stride) != (gssize)file->stride) {
++            ok = FALSE;
++            break;
++        }
++    }
++    g_free (buffer);
++    close (source);
++    if (close (dest) != 0)
++        ok = FALSE;
++    if (!ok) {
++        g_unlink (path);
++        g_free (path);
++        return FALSE;
++    }
++    g_free (path);
++
++    filename = g_strdup_printf (":F%d_%u.ithmb", file->format->format_id, index);
++    previous = G_MAXUINT32;
++    for (link = file->items; link; link = link->next) {
++        Itdb_Thumb_Ipod_Item *item = link->data;
++        if (item->offset != previous) {
++            previous = item->offset;
++            next += file->stride;
++        }
++        g_free (item->filename);
++        item->filename = g_strdup (filename);
++        item->offset = next - file->stride;
++    }
++    g_free (filename);
++    return TRUE;
++}
++
++static gboolean album_thumb_inventory (const gchar *dir, GList *formats,
++                                       GList *tracks, GHashTable *files,
++                                       gboolean *compact)
++{
++    GDir *directory = g_dir_open (dir, 0, NULL);
++    const gchar *name;
++    GList *link;
++    GHashTableIter iter;
++    gpointer value;
++    guint64 total = 0, live = 0;
++
++    if (!directory)
++        return FALSE;
++    while ((name = g_dir_read_name (directory))) {
++        gchar *key = g_ascii_strdown (name, -1);
++        gint format_id, index, consumed = 0;
++        if (sscanf (key, "f%d_%d.ithmb%n", &format_id, &index, &consumed) == 2
++            && index >= 0 && index < G_MAXINT && consumed && key[consumed] == '\0') {
++            for (link = formats; link; link = link->next) {
++                const Itdb_ArtworkFormat *format = link->data;
++                if (format->format_id == format_id) {
++                    AlbumThumbFile *file = g_new0 (AlbumThumbFile, 1);
++                    GStatBuf st;
++                    file->format = format;
++                    file->index = index;
++                    file->path = g_build_filename (dir, name, NULL);
++                    if (g_hash_table_contains (files, key) ||
++                        g_stat (file->path, &st) != 0 || !S_ISREG (st.st_mode) ||
++                        st.st_size < 0 || st.st_size > G_MAXINT32) {
++                        album_thumb_file_free (file);
++                        g_free (key);
++                        g_dir_close (directory);
++                        return FALSE;
++                    }
++                    file->size = st.st_size;
++                    total += file->size;
++                    g_hash_table_insert (files, key, file);
++                    key = NULL;
++                    break;
++                }
++            }
++        }
++        g_free (key);
++    }
++    g_dir_close (directory);
++
++    for (link = tracks; link; link = link->next) {
++        Itdb_Track *track = link->data;
++        const GList *items;
++        if (!itdb_track_has_thumbnails (track) ||
++            track->artwork->thumbnail->data_type != ITDB_THUMB_TYPE_IPOD)
++            continue;
++        items = itdb_thumb_ipod_get_thumbs ((Itdb_Thumb_Ipod *)track->artwork->thumbnail);
++        if (!items)
++            return FALSE;
++        for (; items; items = items->next) {
++            Itdb_Thumb_Ipod_Item *item = items->data;
++            gchar *key;
++            AlbumThumbFile *file;
++            guint32 stride;
++            if (!item->filename || item->filename[0] != ':' || !item->format)
++                return FALSE;
++            key = g_ascii_strdown (item->filename + 1, -1);
++            file = g_hash_table_lookup (files, key);
++            g_free (key);
++            if (!file || item->format->format_id != file->format->format_id)
++                return FALSE;
++            stride = file->format->padding > 0 ? (guint32)file->format->padding : item->size;
++            if (!item->size || stride < item->size ||
++                (guint64)item->offset + stride > file->size)
++                return FALSE;
++            /* The slot compactor requires one stride per file. */
++            if (file->stride && file->stride != stride)
++                return FALSE;
++            file->stride = stride;
++            if (item->offset % stride != 0 || file->size % stride != 0)
++                return FALSE;
++            file->items = g_list_prepend (file->items, item);
++        }
++    }
++
++    g_hash_table_iter_init (&iter, files);
++    while (g_hash_table_iter_next (&iter, NULL, &value)) {
++        AlbumThumbFile *file = value;
++        guint32 previous = G_MAXUINT32;
++        file->items = g_list_sort (file->items, album_thumb_offset_compare);
++        for (link = file->items; link; link = link->next) {
++            Itdb_Thumb_Ipod_Item *item = link->data;
++            if (item->offset != previous)
++                file->live += file->stride;
++            previous = item->offset;
++        }
++        live += file->live;
++    }
++    *compact = total - live > total / 4 || total - live > 8 * 1024 * 1024;
++    return TRUE;
++}
++
++static gboolean album_thumb_writers_close (GList *writers)
++{
++    GList *link;
++    gboolean ok = TRUE;
++    for (link = writers; link; link = link->next) {
++        iThumbWriter *writer = link->data;
++        if (writer->f) {
++            if (fclose (writer->f) != 0)
++                ok = FALSE;
++            writer->f = NULL;
++        }
++    }
++    return ok;
++}
++
++static int write_album_thumbnails (const gchar *dir, Itdb_DB *db, GList *formats,
++                                   GList **obsolete)
++{
++    GList *tracks = db_get_itunesdb (db)->tracks;
++    GHashTable *files = g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
++                                              (GDestroyNotify)album_thumb_file_free);
++    GHashTable *owners = g_hash_table_new (g_direct_hash, g_direct_equal);
++    GHashTable *pending = g_hash_table_new_full (g_direct_hash, g_direct_equal, NULL,
++                                                (GDestroyNotify)itdb_thumb_free);
++    GList *writers = NULL, *link;
++    gboolean compact;
++    GHashTableIter iter;
++    gpointer key, value;
++    int result = -1;
++
++    if (!formats || !album_thumb_inventory (dir, formats, tracks, files, &compact))
++        goto out;
++
++    /* Append and flush new thumbnails before touching any live slots. Keep
++     * the original sources on failure so a write can be retried. */
++    for (link = formats; link; link = link->next) {
++        iThumbWriter *writer = ithumb_writer_new (dir, link->data, DB_TYPE_ITUNES,
++                                                  db_get_device (db)->byte_order);
++        g_hash_table_iter_init (&iter, files);
++        while (g_hash_table_iter_next (&iter, NULL, &value)) {
++            AlbumThumbFile *file = value;
++            if (file->format == writer->img_info && file->index > writer->current_file_index)
++                writer->current_file_index = file->index;
++        }
++        if (writer->current_file_index > 0)
++            writer->current_file_index--;
++        writers = g_list_prepend (writers, writer);
++    }
++    for (link = tracks; link; link = link->next) {
++        Itdb_Track *track = link->data;
++        Itdb_Artwork *artwork = track->artwork;
++        Itdb_Thumb_Ipod *thumb;
++        GList *w;
++        if (!itdb_track_has_thumbnails (track) || !artwork->dbid)
++            continue;
++        g_hash_table_insert (owners, GUINT_TO_POINTER (artwork->id), artwork);
++        if (artwork->thumbnail->data_type == ITDB_THUMB_TYPE_IPOD)
++            continue;
++        thumb = (Itdb_Thumb_Ipod *)itdb_thumb_ipod_new ();
++        g_hash_table_insert (pending, artwork, thumb);
++        for (w = writers; w; w = w->next) {
++            iThumbWriter *writer = w->data;
++            Itdb_Thumb_Ipod_Item *item;
++            if (!ithumb_writer_update (writer))
++                goto out;
++            item = ithumb_writer_write_thumbnail (writer, artwork->thumbnail);
++            if (!item)
++                goto out;
++            itdb_thumb_ipod_add (thumb, item);
++        }
++    }
++    if (!album_thumb_writers_close (writers))
++        goto out;
++
++    g_hash_table_iter_init (&iter, pending);
++    while (g_hash_table_iter_next (&iter, &key, &value)) {
++        Itdb_Artwork *artwork = key;
++        itdb_thumb_free (artwork->thumbnail);
++        artwork->thumbnail = value;
++        g_hash_table_iter_steal (&iter);
++    }
++
++    /* A newly deduplicated alias initially still has its original source.
++     * Give it the owner's stored references so it can become the owner on
++     * a later write (for example, after the original owner is deleted). */
++    for (link = tracks; link; link = link->next) {
++        Itdb_Track *track = link->data;
++        Itdb_Artwork *artwork = track->artwork;
++        if (itdb_track_has_thumbnails (track) && !artwork->dbid &&
++            artwork->thumbnail->data_type != ITDB_THUMB_TYPE_IPOD) {
++            Itdb_Artwork *owner = g_hash_table_lookup (owners, GUINT_TO_POINTER (artwork->id));
++            if (!owner)
++                goto out;
++            itdb_thumb_free (artwork->thumbnail);
++            artwork->thumbnail = itdb_thumb_duplicate (owner->thumbnail);
++        }
++    }
++
++    if (compact) {
++        gboolean unused;
++        /* Include new slots and their aliases before packing live data. */
++        g_hash_table_remove_all (files);
++        if (!album_thumb_inventory (dir, formats, tracks, files, &unused))
++            goto out;
++        g_hash_table_iter_init (&iter, files);
++        while (g_hash_table_iter_next (&iter, NULL, &value)) {
++            AlbumThumbFile *file = value;
++            if (file->live == file->size)
++                continue;
++            if (file->live && !album_thumb_compact (file, dir))
++                goto out;
++            *obsolete = g_list_prepend (*obsolete, g_strdup (file->path));
++        }
++    }
++    result = 0;
++out:
++    g_list_foreach (writers, (GFunc)ithumb_writer_free, NULL);
++    g_list_free (writers);
++    g_hash_table_destroy (pending);
++    g_hash_table_destroy (owners);
++    g_hash_table_destroy (files);
++    return result;
++}
++
+ #endif
+ 
+ G_GNUC_INTERNAL int
+-itdb_write_ithumb_files (Itdb_DB *db) 
++itdb_write_ithumb_files (Itdb_DB *db, GList **obsolete)
+ {
+ #ifdef HAVE_GDKPIXBUF
+ 	GList *writers;
+@@ -1570,6 +1866,12 @@
+ 	if (thumbs_dir == NULL) {
+ 		return -1;
+ 	}
++        if (db->db_type == DB_TYPE_ITUNES) {
++            int result = write_album_thumbnails (thumbs_dir, db, formats, obsolete);
++            g_free (thumbs_dir);
++            g_list_free (formats);
++            return result;
++        }
+ 	writers = NULL;
+ 	for (it = formats; it != NULL; it = it->next) {
+ 		iThumbWriter *writer;
+@@ -1589,36 +1891,6 @@
+ 		return -1;
+ 	}
+ 	switch (db->db_type) {
+-	case DB_TYPE_ITUNES:
+-		for (it = db_get_itunesdb(db)->tracks; it != NULL; it = it->next) {
+-			Itdb_Track *track;
+-                        Itdb_Thumb_Ipod *thumb_ipod;
+-                        ItdbThumbDataType type;
+-
+-			track = it->data;
+-			g_return_val_if_fail (track, -1);
+-                        if (!itdb_track_has_thumbnails (track)) {
+-                            continue;
+-                        }
+-			if (track->artwork->dbid == 0) {
+-			    /* Use sparse artwork -- already written
+-			       elsewhere */
+-			    continue;
+-			}
+-                        type = track->artwork->thumbnail->data_type;
+-                        if (type != ITDB_THUMB_TYPE_IPOD) {
+-                            GList *itw;
+-                            thumb_ipod = (Itdb_Thumb_Ipod *)itdb_thumb_ipod_new ();
+-                            for (itw = writers; itw != NULL; itw = itw->next) {
+-                                write_thumbnail (itw->data,
+-                                                 track->artwork,
+-                                                 thumb_ipod);
+-                            }
+-                            itdb_thumb_free (track->artwork->thumbnail);
+-                            track->artwork->thumbnail = (Itdb_Thumb *)thumb_ipod;
+-                        }
+-		}
+-		break;
+ 	case DB_TYPE_PHOTO:
+ 		for (it = db_get_photodb(db)->photos; it != NULL; it = it->next) {
+ 			Itdb_Artwork *photo;

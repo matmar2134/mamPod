@@ -14,6 +14,7 @@
 #include "device/Ejector.h"
 #include "device/IpodDatabase.h"
 #include "library/Exporter.h"
+#include "app/ArtworkDialog.h"
 #include "library/LibrarySession.h"
 #include "library/PlaylistNames.h"
 #include "library/Plural.h"
@@ -60,6 +61,7 @@
 #include <QStatusBar>
 #include <QStyle>
 #include <QStyledItemDelegate>
+#include <QTemporaryDir>
 #include <QTableView>
 #include <QThread>
 #include <QTimer>
@@ -333,6 +335,7 @@ void MainWindow::buildActions() {
     m_playAction = make(tr("&Play"), &MainWindow::playSelected);
     m_editAction = make(tr("Song &Info…"), &MainWindow::editSelected, QKeySequence(tr("Ctrl+I")));
     m_removeExtraCopiesAction = make(tr("Remove E&xtra Copies\u2026"), &MainWindow::removeExtraCopies);
+    m_findArtworkAction = make(tr("Find Album &Artwork…"), [this] { findArtwork(false); });
     m_deleteAction = make(tr("&Delete from iPod…"), &MainWindow::deleteSelected);
     m_removeFromPlaylistAction = make(tr("&Remove from Playlist"), &MainWindow::removeSelectionFromPlaylist);
 
@@ -384,6 +387,7 @@ void MainWindow::buildMenus() {
     edit->addAction(m_removeFromPlaylistAction);
     edit->addAction(m_deleteAction);
     edit->addAction(m_removeExtraCopiesAction);
+    edit->addAction(m_findArtworkAction);
     edit->addSeparator();
     edit->addAction(m_preferencesAction);
 
@@ -874,6 +878,11 @@ void MainWindow::connectLibrary() {
         }
         planSyncOnConnect();
     });
+    connect(m_library, &LibrarySession::artworkChecked, this, [this](int, const SnapshotPtr& snapshot) {
+        if (snapshot) showSnapshot(snapshot);
+        finishLibraryJob();
+        if (std::exchange(m_artworkDialogPending, false)) showArtworkDialog(m_artworkForSelection);
+    });
     connect(m_library, &LibrarySession::updated, this, [this](const SnapshotPtr& snapshot) {
         if (snapshot) showSnapshot(snapshot);
     });
@@ -1179,6 +1188,7 @@ void MainWindow::updateActions() {
     const bool hasSelection = open && m_table->selectionModel()->hasSelection();
     const Playlist* pl = open ? currentPlaylist() : nullptr;
     m_removeExtraCopiesAction->setEnabled(writable && library && pl && pl->kind == Playlist::Kind::Duplicates);
+    m_findArtworkAction->setEnabled(m_librarySnapshot && m_librarySnapshot->device.canWrite && !m_libraryBusy);
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
     // Smart playlists can be renamed and deleted like normal ones, but their
     // songs come from the rules.
@@ -1526,6 +1536,57 @@ void MainWindow::removeExtraCopies() {
     if (removals.isEmpty()) return;
     startLibraryJob(tr("Removing extra copies\u2026"));
     QMetaObject::invokeMethod(m_library, [session = m_library, removals] { session->removeExtraCopies(removals); });
+}
+
+void MainWindow::findArtwork(bool selectedAlbums) {
+    if (!m_findArtworkAction->isEnabled()) return;
+    m_artworkForSelection = selectedAlbums;
+    // Songs scanned by older versions don't know yet whether they have
+    // artwork; check them once, so "Albums without artwork" is right.
+    const bool unchecked = std::any_of(m_librarySnapshot->tracks.begin(), m_librarySnapshot->tracks.end(),
+                                       [](const Track& t) { return !t.missing && !t.artworkChecked; });
+    if (!unchecked) {
+        showArtworkDialog(selectedAlbums);
+        return;
+    }
+    m_artworkDialogPending = true;
+    startLibraryJob(tr("Checking which songs have artwork…"));
+    QMetaObject::invokeMethod(m_library, &LibrarySession::checkArtwork);
+}
+
+void MainWindow::showArtworkDialog(bool selectedAlbums) {
+    if (!m_librarySnapshot) return;
+    QSet<quint64> selected;
+    if (selectedAlbums && m_snapshot == m_librarySnapshot) {
+        for (const Track& t : selectedTracks()) selected.insert(t.id);
+    }
+    const SnapshotPtr library = m_librarySnapshot;
+    ArtworkDialog dialog(library, selected, this);
+    if (dialog.exec() != QDialog::Accepted || library != m_librarySnapshot || m_libraryBusy) return;
+    const auto choices = dialog.choices();
+    if (choices.isEmpty()) return;
+
+    // The images are saved as files for the tag writer, and kept until the
+    // next time (the library applies them on its own thread).
+    m_artworkFiles = std::make_unique<QTemporaryDir>();
+    ChangeSet changes;
+    QStringList failed;
+    for (int i = 0; i < choices.size(); ++i) {
+        const QString file = m_artworkFiles->filePath(QStringLiteral("cover-%1.jpg").arg(i));
+        if (!saveArtworkJpeg(choices[i].image, file)) {
+            failed << choices[i].album;
+            continue;
+        }
+        TrackEdit edit;
+        edit.trackIds = choices[i].trackIds;
+        edit.artworkFile = file;
+        changes.edits << edit;
+    }
+    if (!failed.isEmpty()) {
+        QMessageBox::warning(this, tr("Album Artwork"),
+                             tr("The artwork for these albums could not be prepared: %1").arg(failed.join(QStringLiteral(", "))));
+    }
+    applyTo(library, changes, tr("Add artwork to %1").arg(plural(changes.edits.size(), "album", "albums")));
 }
 
 void MainWindow::deleteSelected() {
@@ -2230,6 +2291,8 @@ void MainWindow::showTrackMenu(const QPoint& pos) {
     }
     if (m_snapshot->device.isLibrary) {
         menu.addAction(m_addToIpodAction);
+        menu.addAction(tr("Find Artwork for These Albums…"), this, [this] { findArtwork(true); })
+            ->setEnabled(m_findArtworkAction->isEnabled());
         populateIpodPlaylists(menu.addMenu(tr("Add to iPod Playlist")));
     }
     menu.addAction(m_removeFromPlaylistAction);

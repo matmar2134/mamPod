@@ -23,7 +23,7 @@ cp "$FFMPEG_DIR/bin/"*.{dll,exe} "$DIST_DIR/"
 
 # Qt plugins (including the SQLite driver) and Qt DLLs.
 windeployqt6 --release --no-translations --no-system-d3d-compiler --no-opengl-sw \
-  --no-compiler-runtime --no-ffmpeg --sql --include-plugins qsqlite \
+  --no-compiler-runtime --no-ffmpeg --sql --network --include-plugins qsqlite,qschannelbackend \
   --exclude-plugins windowsmediaplugin,qsqlibase,qsqlmysql,qsqlodbc,qsqlpsql "$DIST_DIR/mamPod.exe"
 if [[ ! -f "$DIST_DIR/multimedia/ffmpegmediaplugin.dll" ]]; then
   echo "Qt's FFmpeg multimedia plugin was not deployed." >&2
@@ -31,6 +31,8 @@ if [[ ! -f "$DIST_DIR/multimedia/ffmpegmediaplugin.dll" ]]; then
 fi
 test -f "$DIST_DIR/Qt6Sql.dll"
 test -f "$DIST_DIR/sqldrivers/qsqlite.dll"
+test -f "$DIST_DIR/Qt6Network.dll"
+test -f "$DIST_DIR/tls/qschannelbackend.dll"
 
 # gdk-pixbuf loads image formats through loader modules; libgpod needs the
 # JPEG and PNG loaders to read album art embedded in songs.

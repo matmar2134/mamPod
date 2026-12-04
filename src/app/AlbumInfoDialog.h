@@ -53,6 +53,7 @@ public:
     void chooseRelease(const QString& album, int release);
     void setAlbumChecked(const QString& album, bool checked);
     int changeCount(const QString& album) const;  // songs with changes; -1 if no such album
+    void showReleases(const QString& album, const QList<ReleaseInfo>& releases);  // as if looked up
 
     void reject() override;
 

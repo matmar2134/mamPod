@@ -14,6 +14,7 @@
 #include <QProgressBar>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSet>
 #include <QSettings>
 #include <QThread>
 #include <QToolButton>
@@ -173,11 +174,24 @@ public:
 
     void setReleases(const QList<ReleaseInfo>& releases, const QString& error) {
         searched = true;
-        m_releases = releases;
+        // Releases that would write the same tags (the same album pressed in
+        // several countries) are shown once.
+        m_releases.clear();
+        QSet<QString> seen;
+        for (const ReleaseInfo& r : releases) {
+            QString key = r.title.toCaseFolded() + u'' + r.artist.toCaseFolded() + u'' +
+                          QString::number(r.year) + u'' + r.genre.toCaseFolded();
+            for (const ReleaseTrack& t : r.tracks)
+                key += QStringLiteral("%1.%2 %3 %4").arg(t.disc).arg(t.number).arg(t.title.toCaseFolded(), t.artist.toCaseFolded());
+            if (!seen.contains(key)) {
+                seen.insert(key);
+                m_releases.append(r);
+            }
+        }
         {
             const QSignalBlocker block(m_release);
             m_release->clear();
-            for (const ReleaseInfo& r : releases) {
+            for (const ReleaseInfo& r : std::as_const(m_releases)) {
                 QString text = r.title;
                 if (!r.artist.isEmpty()) text += QStringLiteral(" — ") + r.artist;
                 if (!r.disambiguation.isEmpty()) text += QStringLiteral(" (%1)").arg(r.disambiguation);
@@ -185,9 +199,9 @@ public:
                 m_release->addItem(text);
             }
         }
-        m_releaseLabel->setVisible(!releases.isEmpty());
-        m_release->setVisible(!releases.isEmpty());
-        if (releases.isEmpty()) {
+        m_releaseLabel->setVisible(!m_releases.isEmpty());
+        m_release->setVisible(!m_releases.isEmpty());
+        if (m_releases.isEmpty()) {
             setStatus(error.isEmpty() ? QObject::tr("No match found on MusicBrainz") : error);
             return;
         }
@@ -250,10 +264,48 @@ private:
         for (const SongChanges& c : std::as_const(m_proposed)) byId.insert(c.songId, &c);
         QHash<quint64, int> trackOf;
         for (const SongMatch& m : std::as_const(m_matches)) trackOf.insert(m.songId, m.trackIndex);
+
+        // A change that's the same for every song (year, genre, album artist)
+        // is listed once instead of under each song.
+        QList<FieldChange> shared;
+        if (songs.size() > 1 && m_proposed.size() == songs.size()) {
+            for (const FieldChange& change : m_proposed.front().changes) {
+                const bool everywhere = std::all_of(m_proposed.begin(), m_proposed.end(), [&](const SongChanges& c) {
+                    return std::any_of(c.changes.begin(), c.changes.end(), [&](const FieldChange& other) {
+                        return other.field == change.field && other.oldValue == change.oldValue &&
+                               other.newValue == change.newValue;
+                    });
+                });
+                if (everywhere) shared << change;
+            }
+        }
+        auto isShared = [&](const FieldChange& change) {
+            return std::any_of(shared.begin(), shared.end(), [&](const FieldChange& s) { return s.field == change.field; });
+        };
+        auto addChange = [](QTreeWidgetItem* parent, const FieldChange& change) {
+            auto* child = new QTreeWidgetItem(parent);
+            child->setText(0, fieldName(change.field));
+            child->setText(1, valueText(change.oldValue));
+            child->setText(2, valueText(change.newValue));
+            child->setToolTip(1, child->text(1));
+            child->setToolTip(2, child->text(2));
+        };
+        if (!shared.isEmpty()) {
+            auto* all = new QTreeWidgetItem(m_changes);
+            all->setText(0, QObject::tr("All %1 songs").arg(songs.size()));
+            QFont bold = all->font(0);
+            bold.setBold(true);
+            all->setFont(0, bold);
+            for (const FieldChange& change : std::as_const(shared)) addChange(all, change);
+            all->setExpanded(true);
+        }
+
         for (const Track& song : songs) {
             const int track = trackOf.value(song.id, -1);
             const SongChanges* changes = byId.value(song.id);
-            if (!changes && track >= 0) continue;
+            const bool own = changes && std::any_of(changes->changes.begin(), changes->changes.end(),
+                                                    [&](const FieldChange& c) { return !isShared(c); });
+            if (!own && track >= 0) continue;
             auto* item = new QTreeWidgetItem(m_changes);
             QString name = song.title.isEmpty() ? QObject::tr("(untitled)") : song.title;
             if (track < 0) {
@@ -268,14 +320,8 @@ private:
                                                        : QObject::tr("Track %1").arg(t.number));
             }
             if (!changes) continue;
-            for (const FieldChange& change : changes->changes) {
-                auto* child = new QTreeWidgetItem(item);
-                child->setText(0, fieldName(change.field));
-                child->setText(1, valueText(change.oldValue));
-                child->setText(2, valueText(change.newValue));
-                child->setToolTip(1, child->text(1));
-                child->setToolTip(2, child->text(2));
-            }
+            for (const FieldChange& change : changes->changes)
+                if (!isShared(change)) addChange(item, change);
             item->setExpanded(true);
         }
     }
@@ -459,6 +505,11 @@ void AlbumInfoDialog::chooseRelease(const QString& album, int release) {
 
 void AlbumInfoDialog::setAlbumChecked(const QString& album, bool checked) {
     if (auto* row = rowFor(album)) row->setChecked(checked);
+}
+
+void AlbumInfoDialog::showReleases(const QString& album, const QList<ReleaseInfo>& releases) {
+    if (auto* row = rowFor(album)) row->setReleases(releases, QString());
+    updateApply();
 }
 
 int AlbumInfoDialog::changeCount(const QString& album) const {

@@ -9,6 +9,7 @@
 #include "app/MainWindow.h"
 #include "app/PlaylistSidebar.h"
 #include "app/SmartPlaylistDialog.h"
+#include "app/AlbumInfoDialog.h"
 #include "app/ArtworkDialog.h"
 #include "app/Preferences.h"
 #include "app/SyncDialogs.h"
@@ -72,6 +73,7 @@ private Q_SLOTS:
     void smartPlaylistEditorRoundTrip();
     void smartPlaylistEditorChecksName();
     void artworkDialogOffersFolderCovers();
+    void albumInfoDialogReviewsChanges();
 
 private:
     QTemporaryDir m_tmp;
@@ -777,6 +779,97 @@ void UiTest::artworkDialogOffersFolderCovers() {
     QCOMPARE(dialog.visibleAlbums(), 3);
     dialog.findChild<QLineEdit*>()->setText(QStringLiteral("done"));
     QTRY_COMPARE(dialog.visibleAlbums(), 1);
+}
+
+void UiTest::albumInfoDialogReviewsChanges() {
+    auto library = std::make_shared<IpodSnapshot>();
+    library->device.isLibrary = true;
+    library->device.canWrite = true;
+    auto song = [&](quint64 id, const QString& title, const QString& album, int number, int year, const QString& genre) {
+        Track t;
+        t.id = id;
+        t.title = title;
+        t.artist = QStringLiteral("Band");
+        t.album = album;
+        t.trackNumber = number;
+        t.trackCount = number ? 3 : 0;
+        t.year = year;
+        t.genre = genre;
+        t.localPath = m_tmp.filePath(QStringLiteral("info/%1/%2.mp3").arg(album).arg(id));
+        library->tracks.append(t);
+    };
+    song(1, QStringLiteral("One"), QStringLiteral("Tea"), 0, 0, {});
+    song(2, QStringLiteral("Two"), QStringLiteral("Tea"), 0, 0, {});
+    song(3, QStringLiteral("Three (Album Version)"), QStringLiteral("Tea"), 0, 0, {});
+    song(4, QStringLiteral("Done"), QStringLiteral("Complete"), 1, 2001, QStringLiteral("Pop"));
+
+    auto release = [](const QString& title, const QString& country, const QStringList& tracks) {
+        ReleaseInfo r;
+        r.id = QStringLiteral("00000000-0000-0000-0000-%1").arg(qHash(title + country) % 1000000000000ULL, 12, 10, QChar('0'));
+        r.title = title;
+        r.artist = QStringLiteral("Band");
+        r.year = 1999;
+        r.country = country;
+        r.format = QStringLiteral("CD");
+        r.genre = QStringLiteral("Rock");
+        r.discCount = 1;
+        for (int i = 0; i < tracks.size(); ++i) r.tracks.append({1, i + 1, tracks[i], QStringLiteral("Band"), 0});
+        return r;
+    };
+    const QStringList tea{QStringLiteral("One"), QStringLiteral("Two"), QStringLiteral("Three"), QStringLiteral("Bonus")};
+    const QList<ReleaseInfo> releases{
+        release(QStringLiteral("Tea"), QStringLiteral("GB"), tea),
+        release(QStringLiteral("Tea"), QStringLiteral("DE"), tea),  // the same tags: shown once
+        release(QStringLiteral("Tea"), QStringLiteral("JP"), tea + QStringList{QStringLiteral("Japan Bonus")}),
+    };
+
+    QSettings().setValue(QStringLiteral("albumInfo/replaceExisting"), false);
+    AlbumInfoDialog dialog(library, {});
+    dialog.setServiceUrl(QStringLiteral("http://127.0.0.1:9"));  // nothing listens: no real lookups
+    dialog.show();
+    QCOMPARE(dialog.visibleAlbums(), 1);  // only "Tea" is missing info
+    QTRY_VERIFY(!dialog.searching());
+    dialog.showReleases(QStringLiteral("Tea"), releases);
+    QCOMPARE(dialog.releaseCount(QStringLiteral("Tea")), 2);
+    QCOMPARE(dialog.changeCount(QStringLiteral("Tea")), 3);
+    QCOMPARE(dialog.albumsToChange(), 1);  // every song matched: ticked
+
+    // Only empty tags are filled in; the title keeps its suffix.
+    auto edits = dialog.edits();
+    QCOMPARE(edits.size(), 3);
+    const TrackEdit& third = edits[2];
+    QCOMPARE(third.trackIds, QList<quint64>{3});
+    QCOMPARE(third.fields.value(TrackField::TrackNumber).toInt(), 3);
+    QCOMPARE(third.fields.value(TrackField::TrackCount).toInt(), 4);
+    QCOMPARE(third.fields.value(TrackField::Year).toInt(), 1999);
+    QCOMPARE(third.fields.value(TrackField::Genre).toString(), QStringLiteral("Rock"));
+    QCOMPARE(third.fields.value(TrackField::AlbumArtist).toString(), QStringLiteral("Band"));
+    QVERIFY(!third.fields.contains(TrackField::Title));
+
+    // Changes every song shares are listed once.
+    QTreeWidget* tree = nullptr;
+    for (auto* t : dialog.findChildren<QTreeWidget*>()) tree = t;
+    QVERIFY(tree);
+    QCOMPARE(tree->topLevelItem(0)->text(0), QStringLiteral("All 3 songs"));
+    QCOMPARE(tree->topLevelItem(0)->childCount(), 4);  // album artist, year, genre, track count
+    QCOMPARE(tree->topLevelItem(1)->childCount(), 1);  // its track number
+
+    // Correcting existing tags too drops the "(Album Version)".
+    dialog.setFillMode(FillMode::Everything);
+    edits = dialog.edits();
+    QCOMPARE(edits[2].fields.value(TrackField::Title).toString(), QStringLiteral("Three"));
+
+    // The other release has 5 tracks.
+    dialog.chooseRelease(QStringLiteral("Tea"), 1);
+    QCOMPARE(dialog.edits()[2].fields.value(TrackField::TrackCount).toInt(), 5);
+
+    // Unticked: nothing is changed, and closing doesn't ask.
+    dialog.setAlbumChecked(QStringLiteral("Tea"), false);
+    QCOMPARE(dialog.albumsToChange(), 0);
+    QVERIFY(dialog.edits().isEmpty());
+    dialog.reject();
+    QVERIFY(!dialog.isVisible());
+    QSettings().remove(QStringLiteral("albumInfo/replaceExisting"));
 }
 
 QTEST_MAIN(UiTest)

@@ -124,7 +124,8 @@ QString trackFilename(Itdb_Track* track) {
 }
 
 void removeMediaFile(const QString& path, ChangeResult* result) {
-    if (!QFile::remove(path))
+    // Already gone (a song whose file went missing on the iPod) is fine.
+    if (!QFile::remove(path) && QFileInfo::exists(path))
         result->warnings << DeviceSession::tr("Could not delete the file %1").arg(path);
 }
 

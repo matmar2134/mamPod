@@ -18,6 +18,7 @@
 #include <QtConcurrent/QtConcurrentMap>
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 
 namespace mampod {
@@ -115,7 +116,22 @@ public:
         for (const Track& track : snapshot.tracks) {
             index(track.id, track.localPath, track.artist, track.title);
             if (track.missing) m_missing.insert(track.id);
+            if (!track.missing && !track.title.trimmed().isEmpty())
+                m_details[detailsKey(track.artist, track.title, track.album)].append({track.id, track.lengthMs});
         }
+    }
+
+    // The one library song with this artist, title and album (and about the
+    // same length), for an iTunes song whose file was moved or converted.
+    quint64 byDetails(const QString& artist, const QString& title, const QString& album, qint64 lengthMs) const {
+        if (title.trimmed().isEmpty()) return 0;
+        quint64 found = 0;
+        for (const auto& [id, length] : m_details.value(detailsKey(artist, title, album))) {
+            if (lengthMs > 0 && length > 0 && std::abs(length - lengthMs) > 3000) continue;
+            if (found) return 0;  // ambiguous
+            found = id;
+        }
+        return found;
     }
 
     quint64 byPath(const QString& path) const {
@@ -155,6 +171,10 @@ public:
     }
 
 private:
+    static QString detailsKey(const QString& artist, const QString& title, const QString& album) {
+        return QStringList{artist, title, album}.join(QChar(0x1f)).simplified().toCaseFolded();
+    }
+
     static QString fileNameKey(const QString& name) {
 #ifdef Q_OS_WIN
         return name.toCaseFolded();
@@ -184,6 +204,7 @@ private:
     QHash<QString, quint64> m_paths;
     QHash<QString, quint64> m_names;
     QHash<QString, quint64> m_titles;
+    QHash<QString, QList<QPair<quint64, qint64>>> m_details;
     QSet<quint64> m_missing;
 };
 
@@ -278,14 +299,24 @@ void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
                 return true;
             }
             const QFileInfo file(path);
+            quint64 id = 0;
+            bool existing = false;
             if (!file.isFile()) {
-                result.missing << QDir::toNativeSeparators(path);
-                return true;
+                // Moved or converted since (an M4A that's a FLAC now): the
+                // same song in the library still gets its plays and rating.
+                id = songs.byDetails(track.artist, track.name, track.album, track.lengthMs);
+                if (!id) {
+                    result.missing << QDir::toNativeSeparators(path);
+                    return true;
+                }
+                ++result.matchedByDetails;
+                existing = true;
+            } else {
+                id = songs.byPath(path);
+                existing = id != 0;
+                if (existing && !songs.markPresent(id)) return false;
+                if (!existing && !songs.add(file, id, track.addedMs)) return false;
             }
-            quint64 id = songs.byPath(path);
-            const bool existing = id != 0;
-            if (existing && !songs.markPresent(id)) return false;
-            if (!existing && !songs.add(file, id, track.addedMs)) return false;
             if (!id) return true;
             if (track.id) trackIds.insert(track.id, id);
             bool changed = false;

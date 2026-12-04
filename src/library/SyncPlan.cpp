@@ -152,10 +152,14 @@ void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapsh
         }
 
         SyncPlaylistChange change{kind, {current ? current->id : 0, playlist.id}, playlist.name, {}};
-        if (playlist.rules && playlist.rules->limit && settings.mode != SyncMode::Everything) {
+        // A limit picks from every song on the iPod. Unless the iPod holds
+        // exactly the library, it would pick different songs than here.
+        const bool sameSongs = settings.mode == SyncMode::Everything && plan.keepUnknown == 0;
+        if (playlist.rules && playlist.rules->limit && !sameSongs) {
             change.smartFallbackReason = playlist.rules->limitSort == SmartLimitSort::Random
-                ? QCoreApplication::translate("SyncPlan", "Random selection would differ on the iPod")
-                : QCoreApplication::translate("SyncPlan", "The playlist limit could select different songs on the iPod");
+                ? QCoreApplication::translate("SyncPlan", "A random selection would differ on the iPod")
+                : QCoreApplication::translate("SyncPlan",
+                      "Its limit would also pick from songs on the iPod that aren't synced from this library");
         } else if (playlist.rules) {
             change.rules = playlist.rules;
             change.rules->liveUpdate = true;

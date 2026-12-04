@@ -579,7 +579,7 @@ void LibraryTest::selectedSyncFallsBackForLimitedSmartPlaylists() {
     auto change = [&] { return buildSyncPlan(library, {}, settings, {}, {}).playlists.front(); };
 
     QVERIFY(!change().rules);
-    QCOMPARE(change().smartFallbackReason, QStringLiteral("Random selection would differ on the iPod"));
+    QCOMPARE(change().smartFallbackReason, QStringLiteral("A random selection would differ on the iPod"));
     QCOMPARE(change().libraryTrackIds, QList<quint64>{1});
     library.playlists[0].rules->limitSort = SmartLimitSort::HighestRating;
     QVERIFY(!change().rules);
@@ -587,6 +587,14 @@ void LibraryTest::selectedSyncFallsBackForLimitedSmartPlaylists() {
 
     settings.mode = SyncMode::Everything;
     QVERIFY(change().rules);
+    // Songs that stay on the iPod but aren't from the library would be
+    // candidates for the limit there too.
+    IpodSnapshot ipod;
+    Track other;
+    other.id = 50;
+    other.title = QStringLiteral("Not from the library");
+    ipod.tracks = {other};
+    QVERIFY(!buildSyncPlan(library, ipod, settings, {}, {}).playlists.front().rules);
     settings.mode = SyncMode::Selected;
     library.playlists[0].rules->limit = false;
     QVERIFY(change().rules && change().rules->liveUpdate);
@@ -1317,6 +1325,26 @@ void LibraryTest::importsITunesLibrary() {
     QCOMPARE(lib.imported.statsUpdated, 0);
     QCOMPARE(lib.imported.playlistsCreated, 0);
     QCOMPARE(lib.snapshot->playlists.back().id, importedId);
+
+    // A song whose file has since moved (or been converted) is found by its
+    // artist, title and album, so its plays still come over.
+    const Track two2 = *lib.find(QStringLiteral("Two"));
+    const QString movedXml = QStringLiteral(R"xml(<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict><key>Tracks</key><dict>
+  <key>9</key><dict><key>Track ID</key><integer>9</integer><key>Location</key><string>%1</string>
+    <key>Name</key><string>%2</string><key>Artist</key><string>%3</string><key>Album</key><string>%4</string>
+    <key>Total Time</key><integer>%5</integer><key>Play Count</key><integer>50</integer></dict>
+</dict></dict></plist>)xml")
+                                 .arg(fileUrl(music() + QStringLiteral("/Old Place/02 Two.m4a")), two2.title.toHtmlEscaped(),
+                                      two2.artist.toHtmlEscaped(), two2.album.toHtmlEscaped())
+                                 .arg(two2.lengthMs + 500);
+    QVERIFY(writeFixture(xmlPath, movedXml.toUtf8()));
+    lib.session.importITunesLibrary(xmlPath);
+    QVERIFY2(lib.imported.ok, qPrintable(lib.imported.message));
+    QCOMPARE(lib.imported.matchedByDetails, 1);
+    QVERIFY(lib.imported.missing.isEmpty());
+    QCOMPARE(lib.imported.statsUpdated, 1);
+    QCOMPARE(lib.find(QStringLiteral("Two"))->playCount, 50);
 }
 
 void LibraryTest::importsPlaylistFiles() {
@@ -1594,11 +1622,14 @@ void LibraryTest::syncsToAnIpod() {
     rig.planSync();
     QCOMPARE(ids(rig.plan.updateFiles), QList<quint64>({one, oldCopyId}));
     QCOMPARE(rig.plan.bytesToRemove, 0);
-    QVERIFY(rig.job.removeTracks.contains(oldCopyId));
+    // Recopied in place: the song keeps its id (and so its iPod playlists).
+    QVERIFY(!rig.job.removeTracks.contains(oldCopyId));
+    QCOMPARE(rig.job.replacements.size(), 1);
     r = rig.sync();
     QVERIFY2(r.ok, qPrintable(r.message));
+    QVERIFY2(r.warnings.isEmpty(), qPrintable(r.warnings.join(u'\n')));
     const auto* restored = rig.onIpod(QStringLiteral("One"));
-    QVERIFY(restored && !restored->missing && restored->id != oldCopyId);
+    QVERIFY(restored && !restored->missing && restored->id == oldCopyId);
     rig.planSync();
     QVERIFY(rig.plan.isEmpty());
 

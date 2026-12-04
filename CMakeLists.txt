@@ -98,6 +98,8 @@ add_library(mampod_core STATIC
   src/library/SyncPlan.cpp
   src/library/SyncPlan.h
   src/library/ArtworkLookup.cpp
+  src/library/AlbumInfoLookup.cpp
+  src/library/MusicBrainz.cpp
   src/library/LibrarySession.cpp
   src/library/LibrarySession.h
   src/library/LibraryImport.cpp
@@ -140,6 +142,8 @@ add_library(mampod_ui STATIC
   src/app/DeviceInfoPanel.h
   src/app/MainWindow.cpp
   src/app/MainWindow.h
+  src/app/AlbumInfoDialog.cpp
+  src/app/AlbumInfoDialog.h
   src/app/ArtworkDialog.cpp
   src/app/ArtworkDialog.h
   src/app/SmartPlaylistDialog.cpp

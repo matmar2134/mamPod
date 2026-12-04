@@ -32,6 +32,7 @@ The first time you change an iPod, mamPod explains that it backs up the iPod's d
 | Play a song | Double-click it, or press Enter. Space pauses. |
 | Edit song info | **F2** on a cell, or **Edit → Song Info…** (Ctrl+I) for several songs and artwork |
 | Find missing album covers | **Edit → Find Album Artwork…**: covers from the album folders or online (MusicBrainz and the Cover Art Archive). Click one per album, then **Apply**. |
+| Fill in missing tags | **Edit → Look Up Album Info…**: matches albums on MusicBrainz and shows every change before saving it |
 | Rate a song | Click a star in the **Rating** column |
 | Make a playlist | **Playlist → New Playlist from Selection…** (Ctrl+Shift+N), or drag songs onto a playlist |
 | Make a smart playlist | **Playlist → New Smart Playlist…** (Ctrl+Alt+N): songs that match rules, such as rating, plays or date added. Edit it later with **Edit Smart Playlist…** |

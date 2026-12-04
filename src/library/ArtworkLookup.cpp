@@ -1,27 +1,18 @@
 #include "ArtworkLookup.h"
-#include "LibrarySession.h"
+#include "MusicBrainz.h"
 
 #include <QCryptographicHash>
-#include <QDateTime>
 #include <QDir>
-#include <QEventLoop>
 #include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
-#include <QNetworkDiskCache>
-#include <QNetworkReply>
 #include <QPainter>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QSet>
-#include <QThread>
-#include <QTimer>
 #include <QUrlQuery>
-
-#include <chrono>
-#include <mutex>
 
 namespace mampod {
 
@@ -97,117 +88,7 @@ QStringList folderArtworkFiles(const QString& folder) {
 namespace {
 
 constexpr int candidateLimit = 4;
-constexpr auto userAgent = "mamPod/" MAMPOD_VERSION " ( https://github.com/matmar2134/mamPod )";
-
-QString lucenePhrase(const QString& value) {
-    static const QString special = QStringLiteral("+-&|!(){}[]^\"~*?:\\/");
-    QString escaped;
-    for (QChar ch : value) {
-        if (special.contains(ch))
-            escaped += u'\\';
-        escaped += ch;
-    }
-    return u'"' + escaped + u'"';
-}
-
-QUrl serviceUrl(QString base, const QString& path) {
-    while (base.endsWith(u'/'))
-        base.chop(1);
-    return QUrl(base + path);
-}
-
-bool waitForMusicBrainz(const std::atomic<bool>& cancel) {
-    using Clock = std::chrono::steady_clock;
-    static std::mutex mutex;
-    static Clock::time_point nextRequest = Clock::time_point::min();
-    while (!cancel) {
-        {
-            const std::lock_guard lock(mutex);
-            const auto now = Clock::now();
-            if (now >= nextRequest) {
-                nextRequest = now + std::chrono::seconds(1);
-                return true;
-            }
-        }
-        QThread::msleep(10);
-    }
-    return false;
-}
-
-struct Response {
-    int status = 0;
-    QByteArray body;
-    QString error;
-};
-
-Response get(QNetworkAccessManager& manager, const QUrl& url, bool musicBrainz) {
-    QNetworkRequest request(url);
-    request.setRawHeader("User-Agent", userAgent);
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
-                         QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute,
-                         musicBrainz ? QNetworkRequest::AlwaysNetwork : QNetworkRequest::PreferCache);
-    request.setAttribute(QNetworkRequest::CacheSaveControlAttribute, !musicBrainz);
-    std::unique_ptr<QNetworkReply> reply(manager.get(request));
-    QEventLoop loop;
-    QTimer timeout;
-    timeout.setSingleShot(true);
-    QObject::connect(reply.get(), &QNetworkReply::finished, &loop, &QEventLoop::quit);
-    bool timedOut = false;
-    QObject::connect(&timeout, &QTimer::timeout, reply.get(), [&] {
-        timedOut = true;
-        reply->abort();
-    });
-    if (!reply->isFinished()) {
-        timeout.start(20000);
-        loop.exec();
-    }
-    Response response;
-    response.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-    if (timedOut)
-        response.error = QObject::tr("Request timed out");
-    else if (reply->error() != QNetworkReply::NoError)
-        response.error = reply->errorString();
-    else
-        response.body = reply->readAll();
-    return response;
-}
-
-Response search(QNetworkAccessManager& manager, QNetworkDiskCache& cache, const QUrl& url,
-                const std::atomic<bool>& cancel) {
-    const auto metadata = cache.metaData(url);
-    if (metadata.expirationDate() > QDateTime::currentDateTimeUtc()) {
-        const std::unique_ptr<QIODevice> cached(cache.data(url));
-        if (cached)
-            return {200, cached->readAll(), {}};
-    }
-
-    if (!waitForMusicBrainz(cancel))
-        return {};
-    Response response = get(manager, url, true);
-    // 503 means MusicBrainz is limiting requests from this address (other
-    // programs on the network may share it). Back off and try again.
-    for (int wait = 2; response.status == 503 && wait <= 8; wait *= 2) {
-        const auto retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(wait);
-        while (!cancel && std::chrono::steady_clock::now() < retryAt)
-            QThread::msleep(20);
-        if (!waitForMusicBrainz(cancel))
-            return {};
-        response = get(manager, url, true);
-    }
-    if (response.status == 200 && response.error.isEmpty()) {
-        QNetworkCacheMetaData entry;
-        entry.setUrl(url);
-        entry.setSaveToDisk(true);
-        entry.setRawHeaders({{"Content-Type", "application/json"}});
-        entry.setExpirationDate(QDateTime::currentDateTimeUtc().addDays(7));
-        if (auto* output = cache.prepare(entry)) {
-            output->write(response.body);
-            cache.insert(output);
-        }
-    }
-    return response;
-}
+using namespace musicbrainz;
 
 struct ReleaseGroup {
     QString id;
@@ -216,14 +97,6 @@ struct ReleaseGroup {
     QString year;
     int score;
 };
-
-// Letters and digits only, so "Don't" matches "Don’t" and "AM." matches "AM".
-QString titleKey(const QString& title) {
-    QString key;
-    for (QChar ch : title.toCaseFolded())
-        if (ch.isLetterOrNumber()) key += ch;
-    return key;
-}
 
 QList<ReleaseGroup> rankGroups(const QByteArray& json, const AlbumQuery& album, bool compilation) {
     QList<ReleaseGroup> groups;
@@ -315,10 +188,7 @@ void ArtworkLookup::setServiceUrls(const QString& musicBrainz, const QString& co
 
 void ArtworkLookup::lookUp(const QList<AlbumQuery>& albums, bool online) {
     QNetworkAccessManager manager;
-    auto* cache = new QNetworkDiskCache(&manager);
-    cache->setCacheDirectory(QFileInfo(LibrarySession::defaultPath()).dir().filePath("artwork-cache"));
-    cache->setMaximumCacheSize(200 * 1024 * 1024);
-    manager.setCache(cache);
+    auto& cache = musicbrainz::installCache(manager);
 
     for (int index = 0; index < albums.size() && !m_cancel; ++index) {
         const auto& album = albums.at(index);
@@ -351,7 +221,7 @@ void ArtworkLookup::lookUp(const QList<AlbumQuery>& albums, bool online) {
             query.addQueryItem("fmt", "json");
             query.addQueryItem("limit", "10");
             url.setQuery(query);
-            const auto response = search(manager, *cache, url, m_cancel);
+            const auto response = search(manager, cache, url, m_cancel);
             if (!m_cancel && response.status == 503)
                 error = tr("MusicBrainz is busy. Try again in a minute.");
             else if (!m_cancel && !response.error.isEmpty())

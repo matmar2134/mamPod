@@ -83,9 +83,7 @@ QString fileTypeFor(const QString& path, const AudioTags& tags) {
     return QStringLiteral("AAC audio file");
 }
 
-// A new track for `file` (as it will be stored on the iPod), from its tags.
-Itdb_Track* newTrack(const AudioTags& tags, const QString& file, qint64 size) {
-    Itdb_Track* t = itdb_track_new();
+void setMediaFields(Itdb_Track* t, const AudioTags& tags, const QString& file, qint64 size) {
     setString(&t->title, tags.title);
     setString(&t->artist, tags.artist);
     setString(&t->albumartist, tags.albumArtist);
@@ -107,9 +105,27 @@ Itdb_Track* newTrack(const AudioTags& tags, const QString& file, qint64 size) {
     t->mediatype = isVideoFile(file)              ? ITDB_MEDIATYPE_MOVIE
                    : suffixOf(file) == u"m4b"     ? ITDB_MEDIATYPE_AUDIOBOOK
                                                   : ITDB_MEDIATYPE_AUDIO;
-    if (t->mediatype == ITDB_MEDIATYPE_MOVIE) t->movie_flag = 1;
-    t->time_added = t->time_modified = std::time(nullptr);
+    t->movie_flag = t->mediatype == ITDB_MEDIATYPE_MOVIE;
+    t->time_modified = std::time(nullptr);
+}
+
+Itdb_Track* newTrack(const AudioTags& tags, const QString& file, qint64 size) {
+    Itdb_Track* t = itdb_track_new();
+    setMediaFields(t, tags, file, size);
+    t->time_added = t->time_modified;
     return t;
+}
+
+QString trackFilename(Itdb_Track* track) {
+    gchar* filename = itdb_filename_on_ipod(track);
+    const QString path = fromUtf8(filename);
+    g_free(filename);
+    return path;
+}
+
+void removeMediaFile(const QString& path, ChangeResult* result) {
+    if (!QFile::remove(path))
+        result->warnings << DeviceSession::tr("Could not delete the file %1").arg(path);
 }
 
 // Compares file names the way the iPod's FAT32 file system does.
@@ -385,11 +401,12 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
     }
     lap("backup");
 
-    const int deleted = deleteTracks(changes.deleteTracks, &result);
+    QStringList retiredFiles;
+    const int deleted = deleteTracks(changes.deleteTracks, retiredFiles);
     const int edited = editTracks(changes.edits, &result);
     const bool linking = !changes.addLibraryIds.isEmpty() && changes.addLibraryIds.size() == changes.addFiles.size();
     AddRun run;
-    const QList<quint64> added = addFiles(changes.addFiles, changes.addOptions, &result, &run);
+    const QList<quint64> added = addFiles(changes.addFiles, changes.addOptions, &result, run);
     lap("changes");
 
     // Into the playlist, in the order given: the new copies, and songs that
@@ -428,15 +445,7 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
         return;
     }
 
-    Q_EMIT progress(tr("Writing the iPod database…"), 0, 0);
-    GError* error = nullptr;
-    if (!itdb_write(m_db, &error)) {
-        result.ok = false;
-        result.message = tr("Writing the database failed: %1\nA backup from just before this change is in %2.")
-                             .arg(errorText(error, "unknown error"), QDir::toNativeSeparators(result.backupPath));
-        // Reload what is actually on the device.
-        const QString mp = m_mountPoint;
-        open(mp);
+    if (!writeDatabase(&result, run.copiedFiles, retiredFiles)) {
         Q_EMIT changesApplied(result, m_snapshot);
         return;
     }
@@ -480,26 +489,21 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
     Q_EMIT changesApplied(result, m_snapshot);
 }
 
-int DeviceSession::deleteTracks(const QList<quint64>& ids, ChangeResult* result) {
+int DeviceSession::deleteTracks(const QList<quint64>& ids, QStringList& retiredFiles) {
     int deleted = 0;
     for (quint64 id : ids) {
         Itdb_Track* track = trackById(id);
         if (!track) continue;
         Q_EMIT progress(tr("Deleting songs…"), deleted, static_cast<int>(ids.size()));
 
-        gchar* filename = itdb_filename_on_ipod(track);
+        const QString filename = trackFilename(track);
         for (GList* it = m_db->playlists; it; it = it->next) {
             auto* pl = static_cast<Itdb_Playlist*>(it->data);
             while (itdb_playlist_contains_track(pl, track)) itdb_playlist_remove_track(pl, track);
         }
         m_tracks.remove(id);
         itdb_track_remove(track);
-        if (filename) {
-            if (g_remove(filename) != 0) {
-                result->warnings << tr("Could not delete the file %1").arg(fromUtf8(filename));
-            }
-            g_free(filename);
-        }
+        if (!filename.isEmpty()) retiredFiles.append(filename);
         ++deleted;
     }
     return deleted;
@@ -555,14 +559,10 @@ int DeviceSession::editTracks(const QList<TrackEdit>& edits, ChangeResult* resul
 }
 
 QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result,
-                                       AddRun* run) {
+                                       AddRun& run, const QList<quint64>& replacementIds) {
     QList<quint64> added;
-    if (run) {
-        run->idsByFile = QVector<quint64>(files.size(), 0);
-        run->existingByFile = QVector<quint64>(files.size(), 0);
-        run->processed = 0;
-        run->outOfSpace = false;
-    }
+    run.idsByFile.resize(files.size());
+    run.existingByFile.resize(files.size());
     if (files.isEmpty()) return added;
 
     QTemporaryDir workDir;
@@ -604,7 +604,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
     int next = 0;  // first file whose preparation hasn't been collected
     for (; next < total; ++next) {
         if (m_cancel || next >= submitted) break;
-        if (run && next > 0 && run->deadline.hasExpired()) break;
+        if (next > 0 && run.deadline.hasExpired()) break;
         const QString& source = files[next];
         const QString name = QFileInfo(source).fileName();
         submitUpTo(next + 1 + lookAhead);
@@ -614,14 +614,22 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
                             next, total);
         }
         PreparedFile p = prepared[next].result();
-        Q_EMIT progress(tr("Adding %1").arg(name), next, total);
+        const quint64 replacementId = replacementIds.value(next);
+        Itdb_Track* replacement = replacementId ? trackById(replacementId) : nullptr;
+        Q_EMIT progress(replacementId ? tr("Replacing %1").arg(name) : tr("Adding %1").arg(name), next, total);
+        if (replacementId && m_cancel) break;
+        if (replacementId && !replacement) {
+            result->warnings << tr("%1: the iPod song to replace is missing").arg(name);
+            if (p.temporaryCopy) QFile::remove(p.fileToCopy);
+            continue;
+        }
         if (!p.error.isEmpty()) {
             result->warnings << tr("%1: %2").arg(name, p.error);
             continue;
         }
         if (p.duplicate || (options.skipDuplicates && existing.contains(p.key))) {
-            if (run) run->existingByFile[next] = existingIds.value(p.key);
-            if (!run || !run->existingByFile[next])
+            run.existingByFile[next] = existingIds.value(p.key);
+            if (!run.existingByFile[next])
                 result->warnings << tr("%1: already on the iPod (skipped)").arg(name);
             if (p.temporaryCopy) QFile::remove(p.fileToCopy);
             continue;
@@ -643,11 +651,15 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
         if (storage.bytesAvailable() < size + kFreeSpaceMargin) {
             result->warnings << tr("%1: not enough free space on the iPod").arg(name);
             if (p.temporaryCopy) QFile::remove(p.fileToCopy);
-            if (run) run->outOfSpace = true;
+            run.outOfSpace = true;
             ++next;
             break;
         }
 
+        if (replacement && m_cancel) {
+            if (p.temporaryCopy) QFile::remove(p.fileToCopy);
+            break;
+        }
         Itdb_Track* t = newTrack(p.tags, p.fileToCopy, size);
 
         itdb_track_add(m_db, t, -1);
@@ -658,20 +670,48 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
             if (p.temporaryCopy) QFile::remove(p.fileToCopy);
             continue;
         }
-        itdb_playlist_add_track(mpl, t, -1);
-        if (!p.tags.artwork.isEmpty()) {
-            itdb_track_set_thumbnails_from_data(t, reinterpret_cast<const guchar*>(p.tags.artwork.constData()),
-                                                static_cast<gsize>(p.tags.artwork.size()));
+        const QString copiedFile = trackFilename(t);
+        if (replacement && m_cancel) {
+            removeMediaFile(copiedFile, result);
+            itdb_track_remove(t);
+            if (p.temporaryCopy) QFile::remove(p.fileToCopy);
+            break;
         }
+        run.copiedFiles.append(copiedFile);
+        if (replacement) {
+            // Keep the existing track and its playlist memberships until the new copy is ready.
+            const QString oldFile = trackFilename(replacement);
+            if (!oldFile.isEmpty()) run.retiredFiles.append(oldFile);
+            setMediaFields(replacement, p.tags, p.fileToCopy, t->size);
+            std::swap(replacement->ipod_path, t->ipod_path);
+            replacement->filetype_marker = t->filetype_marker;
+            replacement->samplerate2 = t->samplerate2;
+            replacement->unk126 = t->unk126;
+            replacement->unk144 = t->unk144;
+            replacement->transferred = t->transferred;
+            itdb_track_remove(t);
+            t = replacement;
+            clearString(&t->sort_title);
+            clearString(&t->sort_artist);
+            clearString(&t->sort_albumartist);
+            clearString(&t->sort_album);
+            clearString(&t->sort_composer);
+            itdb_track_remove_thumbnails(t);
+        } else {
+            itdb_playlist_add_track(mpl, t, -1);
+            m_tracks.insert(t->dbid, t);
+            existing.insert(p.key);
+            if (!existingIds.contains(p.key)) existingIds.insert(p.key, t->dbid);
+            added.append(t->dbid);
+        }
+        if (!p.tags.artwork.isEmpty() &&
+            !itdb_track_set_thumbnails_from_data(t, reinterpret_cast<const guchar*>(p.tags.artwork.constData()),
+                                                 static_cast<gsize>(p.tags.artwork.size())) && replacement)
+            result->warnings << tr("%1: could not set artwork").arg(name);
         if (p.temporaryCopy) QFile::remove(p.fileToCopy);
-
-        m_tracks.insert(t->dbid, t);
-        existing.insert(p.key);
-        if (!existingIds.contains(p.key)) existingIds.insert(p.key, t->dbid);
-        added.append(t->dbid);
-        if (run) run->idsByFile[next] = t->dbid;
+        run.idsByFile[next] = t->dbid;
     }
-    if (run) run->processed = next;
+    run.processed = next;
 
     // Stopped early: wait for conversions already started and remove their
     // temporary files (cached ones stay in the cache).
@@ -682,16 +722,31 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
     return added;
 }
 
-bool DeviceSession::writeDatabase(ChangeResult* result) {
+bool DeviceSession::writeDatabase(ChangeResult* result, const QStringList& copiedFiles,
+                                  const QStringList& retiredFiles) {
     Q_EMIT progress(tr("Writing the iPod database…"), 0, 0);
     GError* error = nullptr;
-    if (itdb_write(m_db, &error)) return true;
+    if (itdb_write(m_db, &error)) {
+        for (const QString& path : retiredFiles) removeMediaFile(path, result);
+        return true;
+    }
     result->ok = false;
     result->message = tr("Writing the database failed: %1\nA backup from just before this change is in %2.")
                           .arg(errorText(error, "unknown error"), QDir::toNativeSeparators(result->backupPath));
     // Reload what is actually on the device.
     const QString mp = m_mountPoint;
     open(mp);
+    // libgpod can report an error after writing the database. Keep any copies
+    // the reloaded database already references.
+    QSet<QString> referenced;
+    if (!copiedFiles.isEmpty()) {
+        for (Itdb_Track* track : std::as_const(m_tracks)) {
+            const QString path = trackFilename(track);
+            if (!path.isEmpty()) referenced.insert(fileKey(path));
+        }
+        for (const QString& path : copiedFiles)
+            if (!referenced.contains(fileKey(path))) removeMediaFile(path, result);
+    }
     return false;
 }
 
@@ -716,8 +771,9 @@ void DeviceSession::sync(const SyncJob& job) {
     auto failed = [&] { Q_EMIT changesApplied(result, m_snapshot); };
 
     // 1. Removals first, to make room; written straight away.
-    const int removed = deleteTracks(job.removeTracks, &result);
-    if (removed > 0 && !writeDatabase(&result)) return failed();
+    QStringList retiredFiles;
+    const int removed = deleteTracks(job.removeTracks, retiredFiles);
+    if (removed > 0 && !writeDatabase(&result, {}, retiredFiles)) return failed();
     if (!job.removeTracks.isEmpty()) Q_EMIT syncSaved(job.deviceKey, {}, job.removeTracks);
 
     // 2. Tags and stats, written with the first batch of additions.
@@ -735,23 +791,42 @@ void DeviceSession::sync(const SyncJob& job) {
         }
     }
 
-    // 3. Additions, in batches.
+    // 3. Replace changed files and add new songs in batches.
     int added = 0;
+    int replaced = 0;
     auto tracksByLibrary = job.ipodTracksByLibrary;
     bool outOfSpace = false;
-    const int total = static_cast<int>(job.additions.size());
+    const int replacementCount = static_cast<int>(job.replacements.size());
+    const int total = replacementCount + static_cast<int>(job.additions.size());
     const int batchSize = std::max(1, job.batchSize);
     for (int start = 0; start < total && !m_cancel && !outOfSpace;) {
-        const QList<SyncAddition> batch = job.additions.mid(start, batchSize);
         QStringList files;
-        for (const SyncAddition& a : batch) files << a.path;
+        QList<quint64> replacementIds;
+        for (int i = start; i < total && i - start < batchSize; ++i) {
+            if (i < replacementCount) {
+                const auto& replacement = job.replacements[i];
+                files.append(replacement.path);
+                replacementIds.append(replacement.link.ipodTrackId);
+            } else {
+                files.append(job.additions[i - replacementCount].path);
+            }
+        }
         AddRun run;
         run.deadline = QDeadlineTimer(std::max<qint64>(1, job.batchMs));
-        addFiles(files, job.options, &result, &run);
+        addFiles(files, job.options, &result, run, replacementIds);
         QList<SyncLink> linked;
         for (int i = 0; i < run.processed; ++i) {
             if (run.idsByFile[i] == 0) continue;
-            const SyncAddition& a = batch[i];
+            const int index = start + i;
+            if (index < replacementCount) {
+                const SyncLink& link = job.replacements[index].link;
+                linked.append(link);
+                tracksByLibrary.insert(link.libraryTrackId, link.ipodTrackId);
+                ++replaced;
+                continue;
+            }
+            const SyncAddition& a = job.additions[index - replacementCount];
+            ++added;
             if (auto* track = trackById(run.idsByFile[i])) {
                 track->playcount = track->playcount2 = a.playCount;
                 track->skipcount = a.skipCount;
@@ -764,10 +839,9 @@ void DeviceSession::sync(const SyncJob& job) {
                            a.playCount, a.skipCount, a.rating});
             tracksByLibrary.insert(a.libraryTrackId, run.idsByFile[i]);
         }
-        added += static_cast<int>(linked.size());
         outOfSpace = run.outOfSpace;
         if (!linked.isEmpty() || unsaved) {
-            if (!writeDatabase(&result)) return failed();
+            if (!writeDatabase(&result, run.copiedFiles, run.retiredFiles)) return failed();
             unsaved = false;
             linked.append(savedStats);
             savedStats.clear();
@@ -842,7 +916,7 @@ void DeviceSession::sync(const SyncJob& job) {
                 if (auto* track = trackById(tracksByLibrary.value(libraryId))) itdb_playlist_add_track(current, track, -1);
         }
 
-        const bool tracksChanged = added || edited || removed;
+        const bool tracksChanged = added || replaced || edited || removed;
         if (tracksChanged || playlistsChanged) {
             QHash<quint64, Itdb_Playlist*> managedSmart;
             for (const auto& link : std::as_const(playlistLinks)) {
@@ -885,6 +959,7 @@ void DeviceSession::sync(const SyncJob& job) {
 
     QStringList summary;
     if (added) summary << tr("%1 added").arg(plural(added, "song", "songs"));
+    if (replaced) summary << tr("%1 replaced").arg(plural(replaced, "song", "songs"));
     if (edited) summary << tr("%1 updated").arg(plural(edited, "song", "songs"));
     if (removed) summary << tr("%1 removed").arg(plural(removed, "song", "songs"));
     if (playlistsChanged) summary << tr("playlists updated");
@@ -892,7 +967,7 @@ void DeviceSession::sync(const SyncJob& job) {
     else if (m_cancel) summary << tr("stopped before finishing");
     result.ok = true;
     result.message = summary.isEmpty() ? tr("The iPod is already in sync") : tr("Synced: %1").arg(summary.join(QStringLiteral(", ")));
-    if (removed || edited || added || playlistsChanged) {
+    if (removed || edited || added || replaced || playlistsChanged) {
         publish();
         BackupManager::refreshBaseline(m_mountPoint, m_snapshot->device.backupKey);
     }

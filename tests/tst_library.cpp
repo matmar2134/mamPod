@@ -1474,7 +1474,15 @@ void LibraryTest::syncsToAnIpod() {
     rig.planSync();
     QVERIFY(rig.plan.isEmpty());
 
-    // A tag edited in the library changes the file: the iPod copy is replaced.
+    // Replacing a file must keep the same song in a device-only playlist.
+    const quint64 oneIpodId = rig.onIpod(QStringLiteral("One"))->id;
+    const QString oldFile = rig.onIpod(QStringLiteral("One"))->filePath(ipodDir);
+    QVERIFY(QFileInfo::exists(oldFile));
+    ChangeSet pinSong;
+    pinSong.playlists = {{PlaylistChange::Kind::AddTracks, ipodOnlyId, {}, {oneIpodId}}};
+    rig.device.applyChanges(pinSong, QStringLiteral("Add song to device-only playlist"));
+    QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
+
     ChangeSet edit;
     TrackEdit e;
     e.trackIds = {lib.find(QStringLiteral("One"))->id};
@@ -1484,10 +1492,42 @@ void LibraryTest::syncsToAnIpod() {
     rig.planSync();
     QCOMPARE(rig.plan.updateFiles.size(), 1);
     QVERIFY(rig.plan.add.isEmpty());
+    QCOMPARE(rig.job.replacements.size(), 1);
+    QVERIFY(rig.job.removeTracks.isEmpty());
+
+    const QString sourcePath = rig.job.replacements.front().path;
+    rig.job.replacements.front().path = sourcePath + QStringLiteral(".missing.mp3");
+    r = rig.sync();
+    QVERIFY2(r.ok, qPrintable(r.message));
+    QVERIFY(!r.warnings.isEmpty());
+    QCOMPARE(rig.onIpod(QStringLiteral("One"))->id, oneIpodId);
+    QVERIFY(QFileInfo::exists(oldFile));
+    QVERIFY(rig.titles(*rig.playlist(ipodOnly)).contains(QStringLiteral("One")));
+
+    rig.planSync();
+    QCOMPARE(rig.plan.updateFiles.size(), 1);
+    stopper = QObject::connect(&rig.device, &DeviceSession::progress,
+                               [&](const QString& message, int, int) {
+                                   if (message.startsWith(QStringLiteral("Replacing"))) rig.device.requestCancel();
+                               });
+    r = rig.sync();
+    QObject::disconnect(stopper);
+    QVERIFY2(r.ok, qPrintable(r.message));
+    QVERIFY(r.message.contains(QStringLiteral("stopped")));
+    QVERIFY(rig.onIpod(QStringLiteral("One")));
+    QVERIFY(QFileInfo::exists(oldFile));
+
+    rig.planSync();
+    QCOMPARE(rig.plan.updateFiles.size(), 1);
     r = rig.sync();
     QVERIFY2(r.ok, qPrintable(r.message));
     QCOMPARE(rig.ipod->tracks.size(), 6);
-    QVERIFY(rig.onIpod(QStringLiteral("One (Remastered)")));
+    const Track* remastered = rig.onIpod(QStringLiteral("One (Remastered)"));
+    QVERIFY(remastered);
+    QCOMPARE(remastered->id, oneIpodId);
+    QVERIFY(QFileInfo::exists(remastered->filePath(ipodDir)));
+    QVERIFY(!QFileInfo::exists(oldFile));
+    QVERIFY(rig.titles(*rig.playlist(ipodOnly)).contains(QStringLiteral("One (Remastered)")));
     QVERIFY(!rig.onIpod(QStringLiteral("One")));
     rig.planSync();
     QVERIFY(rig.plan.isEmpty());

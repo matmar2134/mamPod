@@ -126,12 +126,18 @@ struct SyncAddition {
     QDateTime lastSkipped;
 };
 
+struct SyncReplacement {
+    QString path;
+    SyncLink link;
+};
+
 struct SyncJob {
     QString deviceKey;             // DeviceInfo::backupKey of the iPod
-    QList<quint64> removeTracks;   // iPod track ids, including old copies of changed files
+    QList<quint64> removeTracks;   // iPod track ids
     QList<TrackEdit> edits;
     QList<SyncLink> statsLinks;
     QList<SyncAddition> additions;
+    QList<SyncReplacement> replacements;
     QList<SyncPlaylistChange> playlists;
     QList<SyncPlaylistLink> retainedPlaylists;
     QHash<quint64, quint64> ipodTracksByLibrary;
@@ -141,7 +147,10 @@ struct SyncJob {
     int batchSize = 50;
     qint64 batchMs = 2 * 60 * 1000;
 
-    bool isEmpty() const { return removeTracks.isEmpty() && edits.isEmpty() && additions.isEmpty() && playlists.isEmpty(); }
+    bool isEmpty() const {
+        return removeTracks.isEmpty() && edits.isEmpty() && additions.isEmpty() && replacements.isEmpty() &&
+               playlists.isEmpty();
+    }
 };
 
 SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QString& deviceKey,

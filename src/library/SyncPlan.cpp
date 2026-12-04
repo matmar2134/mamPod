@@ -377,10 +377,13 @@ SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QSt
             job.additions.append({t->id, t->localPath, t->sizeBytes, t->sourceModifiedMs,
                                   t->playCount, t->skipCount, t->rating, t->added, t->lastPlayed, t->lastSkipped});
     };
-    // Changed files: the old copy goes, the new one comes.
-    for (const SyncLink& link : plan.updateFiles) {
-        job.removeTracks.append(link.ipodTrackId);
-        addition(link.libraryTrackId);
+    for (SyncLink link : plan.updateFiles) {
+        if (const Track* t = libraryTrack(library, link.libraryTrackId)) {
+            link.sourceSize = t->sizeBytes;
+            link.sourceModifiedMs = t->sourceModifiedMs;
+            job.replacements.append({t->localPath, link});
+            job.ipodTracksByLibrary.insert(t->id, link.ipodTrackId);
+        }
     }
     for (quint64 id : plan.add) addition(id);
     return job;

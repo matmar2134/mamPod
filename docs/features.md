@@ -50,6 +50,7 @@
 - **Automatic conversion** of formats the iPod can't play (FLAC, Ogg Vorbis, Opus, WMA, APE, WavPack and more) to Apple Lossless or AAC. Hi-res files (above 48 kHz) become iPod-compatible files too.
 - **Several songs are converted at once**, one per physical core by default. Converted files are kept (up to 5 GB by default), so adding a song again doesn't convert it again.
 - **Edit song info** for one song or many at once: title, artist, album artist, album, genre, composer, comment, year, track and disc numbers, rating, compilation and artwork. With several songs selected, only the fields you change are applied. Most fields can also be edited in the table with F2.
+- **Find album artwork:** **Edit → Find Album Artwork…** looks for covers in the album's folder (cover.jpg, folder.png and so on) and online at MusicBrainz and the Cover Art Archive. Pick a cover per album from a grid, then apply. Covers are saved into the songs at up to 1000 × 1000 pixels, and small images are marked as low resolution. Syncing updates the artwork on the iPod without copying the songs again.
 - **Delete songs** from the iPod, including their files and playlist entries.
 - **Playlists**: create (empty or from a selection), rename, delete, add songs (by menu or drag and drop) and remove songs.
 - **Automatic database backup before every change.** Backups are incremental (unchanged files are hard-linked), and any backup can be restored from **Device → Backups**.
@@ -75,7 +76,7 @@ The [library and sync design](library-and-sync.md#building-it-in-stages) describ
 
 - **Scrobbling:** direct Last.fm and ListenBrainz scrobbling (today there's a `.scrobbler.log` export).
 - **Devices:** writing to the iPod nano 5G/6G/7G and iPod shuffle (read-only for now).
-- **Metadata and artwork:** look up missing metadata and artwork (MusicBrainz, AcoustID fingerprinting, Cover Art Archive, Discogs).
+- **Metadata lookup:** fill in missing album tags from MusicBrainz, with a preview first. Later, AcoustID fingerprinting for songs with no tags.
 - **Formats:** convert ReplayGain to Sound Check, keep gapless playback data, and convert video for iPods that play video.
 - **Media types:** audiobooks, podcasts and video, with bookmarks and chapters for audiobooks, and podcast subscriptions via RSS.
 - **Platforms:** macOS and Linux. Correct paths on every OS, including case-sensitive file systems and libraries on network drives (SMB/NFS).

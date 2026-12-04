@@ -104,6 +104,8 @@ add_library(mampod_core STATIC
   src/library/SmartRules.cpp
   src/library/SmartEval.cpp
   src/device/SmartGpod.cpp
+  src/library/AlbumGroups.cpp
+  src/library/AlbumGroups.h
   src/library/Track.cpp
   src/library/Track.h
   src/media/ConversionCache.cpp
@@ -137,6 +139,8 @@ add_library(mampod_ui STATIC
   src/app/DeviceInfoPanel.h
   src/app/MainWindow.cpp
   src/app/MainWindow.h
+  src/app/ArtworkDialog.cpp
+  src/app/ArtworkDialog.h
   src/app/SmartPlaylistDialog.cpp
   src/app/SmartPlaylistDialog.h
   src/app/SyncDialogs.cpp

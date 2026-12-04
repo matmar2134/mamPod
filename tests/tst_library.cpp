@@ -6,6 +6,7 @@
 
 #include "device/DeviceSession.h"
 #include "device/SmartGpod.h"
+#include "library/AlbumGroups.h"
 #include "library/LibraryDatabase.h"
 #include "library/LibraryImport.h"
 #include "library/LibrarySession.h"
@@ -134,6 +135,7 @@ class LibraryTest : public QObject {
 private Q_SLOTS:
     void initTestCase();
     void scansAndNoticesChanges();
+    void groupsSongsIntoAlbums();
     void editsAreWrittenIntoFiles();
     void artworkEdits();
     void playlistsAndRemoval();
@@ -2265,6 +2267,48 @@ void LibraryTest::syncsSmartPlaylists() {
     QVERIFY(native && native->is_spl && native->splpref.liveupdate);
     itdb_spl_update(native);
     QCOMPARE(native->num, 1);
+}
+
+void LibraryTest::groupsSongsIntoAlbums() {
+    IpodSnapshot library;
+    auto song = [&](quint64 id, const QString& artist, const QString& albumArtist, const QString& album, int year,
+                    const QString& folder, bool compilation = false, bool art = false) {
+        Track t;
+        t.id = id;
+        t.artist = artist;
+        t.albumArtist = albumArtist;
+        t.album = album;
+        t.year = year;
+        t.localPath = folder + QStringLiteral("/%1.mp3").arg(id);
+        t.compilation = compilation;
+        t.hasArtwork = art;
+        library.tracks.append(t);
+    };
+    song(1, QStringLiteral("OutKast"), {}, QStringLiteral("Aquemini"), 1998, QStringLiteral("C:/m/a"), false, true);
+    song(2, QStringLiteral("OutKast feat. Raekwon"), QStringLiteral("OutKast"), QStringLiteral("Aquemini"), 1998,
+         QStringLiteral("C:/m/a"));
+    song(3, QStringLiteral("outkast"), {}, QStringLiteral("AQUEMINI"), 0, QStringLiteral("C:/m/b"));
+    // Two compilations with the same name stay apart by folder.
+    song(4, QStringLiteral("A"), {}, QStringLiteral("Hits"), 2001, QStringLiteral("C:/m/h1"), true);
+    song(5, QStringLiteral("B"), {}, QStringLiteral("Hits"), 2001, QStringLiteral("C:/m/h1"), true);
+    song(6, QStringLiteral("C"), {}, QStringLiteral("Hits"), 2005, QStringLiteral("C:/m/h2"), true);
+    song(7, QStringLiteral("D"), {}, {}, 0, QStringLiteral("C:/m/x"));  // no album: left out
+
+    const auto albums = groupAlbums(library);
+    QCOMPARE(albums.size(), 4);
+    QVERIFY(std::any_of(albums.begin(), albums.end(), [](const AlbumGroup& a) {
+        return a.album == QStringLiteral("Aquemini") && a.artist == QStringLiteral("OutKast") &&
+               a.trackIds == QList<quint64>({1, 2, 3}) && a.year == 1998 && a.withArtwork == 1 &&
+               a.artworkTrackId == 1 && !a.hasArtwork() && !a.missingArtwork() && a.folders.size() == 2;
+    }));
+    QCOMPARE(std::count_if(albums.begin(), albums.end(), [](const AlbumGroup& a) {
+                 return a.artist == QStringLiteral("Various Artists") && a.album == QStringLiteral("Hits");
+             }),
+             2);
+    const QSet<quint64> only{6};
+    const auto selected = groupAlbums(library, &only);
+    QCOMPARE(selected.size(), 1);
+    QCOMPARE(selected.front().year, 2005);
 }
 
 QTEST_MAIN(LibraryTest)

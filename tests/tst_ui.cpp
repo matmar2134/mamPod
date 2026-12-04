@@ -9,6 +9,7 @@
 #include "app/MainWindow.h"
 #include "app/PlaylistSidebar.h"
 #include "app/SmartPlaylistDialog.h"
+#include "app/ArtworkDialog.h"
 #include "app/Preferences.h"
 #include "app/SyncDialogs.h"
 #include "app/TrackTableView.h"
@@ -26,6 +27,7 @@
 #include <QDialogButtonBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QDir>
 #include <QFile>
 #include <QMimeData>
 #include <QUrl>
@@ -69,6 +71,7 @@ private Q_SLOTS:
     void themeKeepsCheckboxesReadable();
     void smartPlaylistEditorRoundTrip();
     void smartPlaylistEditorChecksName();
+    void artworkDialogOffersFolderCovers();
 
 private:
     QTemporaryDir m_tmp;
@@ -708,6 +711,67 @@ void UiTest::themeKeepsCheckboxesReadable() {
     prefs.accent.clear();
     prefs.applyTheme();
     QVERIFY(QApplication::palette().resolveMask() != 0);
+}
+
+void UiTest::artworkDialogOffersFolderCovers() {
+    // Two albums without artwork: one has a cover.jpg in its folder, one has
+    // only a small image. A third already has artwork.
+    const QString big = m_tmp.filePath(QStringLiteral("art/Big Album"));
+    const QString small = m_tmp.filePath(QStringLiteral("art/Small Album"));
+    QVERIFY(QDir().mkpath(big) && QDir().mkpath(small));
+    QImage cover(1600, 1600, QImage::Format_RGB32);
+    cover.fill(Qt::red);
+    QVERIFY(cover.save(big + QStringLiteral("/Cover.JPG")));
+    QImage tiny(200, 200, QImage::Format_RGB32);
+    tiny.fill(Qt::blue);
+    QVERIFY(tiny.save(small + QStringLiteral("/folder.png")));
+
+    auto library = std::make_shared<IpodSnapshot>();
+    library->device.isLibrary = true;
+    library->device.canWrite = true;
+    auto song = [&](quint64 id, const QString& folder, const QString& album, bool art) {
+        Track t;
+        t.id = id;
+        t.title = QStringLiteral("Song %1").arg(id);
+        t.artist = QStringLiteral("Artist");
+        t.album = album;
+        t.localPath = folder + QStringLiteral("/%1.mp3").arg(id);
+        t.hasArtwork = art;
+        library->tracks.append(t);
+    };
+    song(1, big, QStringLiteral("Big Album"), false);
+    song(2, big, QStringLiteral("Big Album"), false);
+    song(3, small, QStringLiteral("Small Album"), false);
+    song(4, m_tmp.filePath(QStringLiteral("art/Done")), QStringLiteral("Done Album"), true);
+
+    QSettings().setValue(QStringLiteral("artwork/searchOnline"), false);
+    ArtworkDialog dialog(library, {});
+    dialog.show();
+    QCOMPARE(dialog.visibleAlbums(), 2);  // without artwork
+    QTRY_VERIFY(!dialog.searching() && dialog.candidateCount(QStringLiteral("Big Album")) == 1);
+    QCOMPARE(dialog.candidateCount(QStringLiteral("Small Album")), 1);
+
+    // The sharp cover is picked (and scaled down); the blurry one isn't.
+    auto choices = dialog.choices();
+    QCOMPARE(choices.size(), 1);
+    QCOMPARE(choices.front().album, QStringLiteral("Big Album"));
+    QCOMPARE(choices.front().trackIds, (QList<quint64>{1, 2}));
+    QCOMPARE(choices.front().image.size(), QSize(kArtworkMaxSide, kArtworkMaxSide));
+    auto* apply = dialog.findChild<QDialogButtonBox*>()->buttons().front();
+    QCOMPARE(apply->text(), QStringLiteral("Apply to 1 Album"));
+
+    // Picking the small one on purpose works; un-picking leaves an album alone.
+    dialog.choose(QStringLiteral("Small Album"), 0);
+    dialog.choose(QStringLiteral("Big Album"), -1);
+    choices = dialog.choices();
+    QCOMPARE(choices.size(), 1);
+    QCOMPARE(choices.front().album, QStringLiteral("Small Album"));
+    QCOMPARE(choices.front().image.size(), QSize(200, 200));
+
+    dialog.setScope(ArtworkDialog::Scope::All);
+    QCOMPARE(dialog.visibleAlbums(), 3);
+    dialog.findChild<QLineEdit*>()->setText(QStringLiteral("done"));
+    QTRY_COMPARE(dialog.visibleAlbums(), 2);  // the filter, plus the album with a choice
 }
 
 QTEST_MAIN(UiTest)

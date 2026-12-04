@@ -16,6 +16,7 @@
 
 #include <QDataStream>
 #include <QDir>
+#include <QDirIterator>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
@@ -163,6 +164,7 @@ private Q_SLOTS:
     void sysInfoValuesAreParsed();
     void transcoderKnowsFormats();
     void addsAndConvertsSongs();
+    void mediaFilesSurviveFailedDatabaseWrite();
     void skipsDuplicates();
     void editsPersist();
     void artworkSurvivesUnrelatedWrites();
@@ -282,6 +284,62 @@ void CoreTest::transcoderKnowsFormats() {
     QVERIFY(!Transcoder::isSupportedInput(QStringLiteral("a.txt")));
     QVERIFY(Transcoder::isLossless(QStringLiteral("a.flac")));
     QVERIFY(!Transcoder::isLossless(QStringLiteral("a.ogg")));
+}
+
+void CoreTest::mediaFilesSurviveFailedDatabaseWrite() {
+    if (!requireFfmpeg()) QSKIP("ffmpeg not available");
+    const QString dir = freshDir(QStringLiteral("failed-db-write"));
+    const QString source = m_tmp.filePath(QStringLiteral("failed-db-write.mp3"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 0, &error), qPrintable(error));
+    QVERIFY2(test::makeAudio(source,
+                             {QStringLiteral("-f"), QStringLiteral("lavfi"),
+                              QStringLiteral("-i"), QStringLiteral("sine=duration=1"),
+                              QStringLiteral("-c:a"), QStringLiteral("libmp3lame")},
+                             &error), qPrintable(error));
+
+    Session s(dir);
+    ChangeSet seed;
+    seed.addFiles << source;
+    QVERIFY2(s.apply(seed).ok, qPrintable(s.result.message));
+    QCOMPARE(s.snapshot->tracks.size(), 1);
+    const Track original = s.snapshot->tracks.front();
+    const QString oldFile = original.filePath(dir);
+    const QString music = QDir(dir).filePath(QStringLiteral("iPod_Control/Music"));
+    auto countMedia = [&] {
+        QDirIterator it(music, {QStringLiteral("*.mp3")}, QDir::Files, QDirIterator::Subdirectories);
+        int count = 0;
+        while (it.hasNext()) {
+            it.next();
+            ++count;
+        }
+        return count;
+    };
+    QCOMPARE(countMedia(), 1);
+    QDir control(QDir(dir).filePath(QStringLiteral("iPod_Control")));
+    bool blockedWrite = false;
+    int filesAtWrite = 0;
+    connect(&s.session, &DeviceSession::progress, this, [&](const QString& message, int, int) {
+        if (!message.startsWith(QStringLiteral("Writing the iPod database"))) return;
+        filesAtWrite = countMedia();
+        blockedWrite = control.rename(QStringLiteral("iTunes"), QStringLiteral("iTunes-hidden"));
+    });
+
+    ChangeSet change;
+    change.deleteTracks << original.id;
+    change.addFiles << source;
+    change.addOptions.skipDuplicates = false;
+    QVERIFY(!s.apply(change).ok);
+    QVERIFY(blockedWrite);
+    QVERIFY(control.rename(QStringLiteral("iTunes-hidden"), QStringLiteral("iTunes")));
+    QCOMPARE(filesAtWrite, 2);
+    QVERIFY(QFileInfo::exists(oldFile));
+    QCOMPARE(countMedia(), 1);
+
+    Session reopened(dir);
+    QVERIFY2(reopened.snapshot, qPrintable(reopened.error));
+    QCOMPARE(reopened.snapshot->tracks.size(), 1);
+    QCOMPARE(reopened.snapshot->tracks.front().id, original.id);
 }
 
 void CoreTest::addsAndConvertsSongs() {
@@ -821,6 +879,16 @@ void CoreTest::backupsAreIncrementalAndRestorable() {
     QVERIFY2(BackupManager::restore(first, dir, &error), qPrintable(error));
     Session reopened(dir);
     QCOMPARE(reopened.snapshot->tracks.size(), 5);
+
+    // A missing payload file must leave the live database and SysInfo alone.
+    const QString sysInfo = QStringLiteral("iPod_Control/Device/SysInfo");
+    QVERIFY(QFile::remove(QDir(first.path).filePath(sysInfo)));
+    QVERIFY(reopened.apply(del).ok);
+    QVERIFY(!BackupManager::restore(first, dir, &error));
+    QVERIFY(QFileInfo::exists(QDir(dir).filePath(sysInfo)));
+    Session afterFailure(dir);
+    QVERIFY2(afterFailure.snapshot, qPrintable(afterFailure.error));
+    QCOMPARE(afterFailure.snapshot->tracks.size(), 4);
     qputenv("MAMPOD_DATA_DIR", m_tmp.filePath(QStringLiteral("data")).toUtf8());
 }
 

@@ -11,6 +11,8 @@
 #include <QStandardPaths>
 
 #include <filesystem>
+#include <memory>
+#include <vector>
 #include <system_error>
 
 namespace mampod {
@@ -212,31 +214,45 @@ bool BackupManager::restore(const BackupInfo& backup, const QString& mountPoint,
         if (error) *error = QStringLiteral("The backup is empty or damaged.");
         return false;
     }
+    QStringList payload;
+    const QDir source(backup.path);
+    const QDir destination(mountPoint);
+    auto failed = [error](const QString& relative) {
+        if (error) *error = QStringLiteral("Could not restore %1").arg(relative);
+        return false;
+    };
     for (const QJsonValue& v : files) {
         const QString relative = v.toObject().value(QStringLiteral("path")).toString();
-        const QString from = QDir(backup.path).filePath(relative);
-        const QString to = QDir(mountPoint).filePath(relative);
-        QDir().mkpath(QFileInfo(to).absolutePath());
-        if (QFileInfo::exists(to)) {
-            QFile::setPermissions(to, QFile::ReadOwner | QFile::WriteOwner);
-            QFile::remove(to);
+        QFile input(source.filePath(relative));
+        if (!QFileInfo(input).isFile() || !input.open(QIODevice::ReadOnly)) return failed(relative);
+        payload.append(relative);
+    }
+
+    // Stage every copy beside its target before replacing any live file.
+    std::vector<std::unique_ptr<QSaveFile>> staged;
+    QByteArray buffer(64 * 1024, Qt::Uninitialized);
+    for (const QString& relative : payload) {
+        QFile input(source.filePath(relative));
+        const QString target = destination.filePath(relative);
+        if (!input.open(QIODevice::ReadOnly) || !QDir().mkpath(QFileInfo(target).absolutePath()))
+            return failed(relative);
+        auto output = std::make_unique<QSaveFile>(target);
+        if (!output->open(QIODevice::WriteOnly)) return failed(relative);
+        qint64 bytesRead;
+        while ((bytesRead = input.read(buffer.data(), buffer.size())) > 0) {
+            if (output->write(buffer.constData(), bytesRead) != bytesRead) return failed(relative);
         }
-        if (!QFile::copy(from, to)) {
-            if (error) *error = QStringLiteral("Could not restore %1").arg(relative);
-            return false;
-        }
+        if (bytesRead < 0 || !output->flush()) return failed(relative);
+        staged.push_back(std::move(output));
+    }
+    for (qsizetype i = 0; i < payload.size(); ++i) {
+        if (!staged[i]->commit()) return failed(payload[i]);
     }
     // A "Play Counts.bak" left from a later write would otherwise sit next to
     // the restored "Play Counts"; it only records plays that were merged
     // into a database that no longer exists.
     const QString staleBackup = QDir(mountPoint).filePath(QStringLiteral("iPod_Control/iTunes/Play Counts.bak"));
-    bool backupHasIt = false;
-    for (const QJsonValue& v : files) {
-        if (v.toObject().value(QStringLiteral("path")).toString() == QLatin1String("iPod_Control/iTunes/Play Counts.bak")) {
-            backupHasIt = true;
-        }
-    }
-    if (!backupHasIt) QFile::remove(staleBackup);
+    if (!payload.contains(QStringLiteral("iPod_Control/iTunes/Play Counts.bak"))) QFile::remove(staleBackup);
     return true;
 }
 

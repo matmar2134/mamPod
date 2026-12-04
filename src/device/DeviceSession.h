@@ -97,12 +97,14 @@ private:
     _Itdb_Track* trackById(quint64 id) const;
     bool backupBeforeWrite(const QString& label, ChangeResult* result);
 
-    int deleteTracks(const QList<quint64>& ids, ChangeResult* result);
+    int deleteTracks(const QList<quint64>& ids, QStringList& retiredFiles);
     int editTracks(const QList<TrackEdit>& edits, ChangeResult* result);
     // For sync: which file became which song (0 = not added), stopping
     // after the deadline, and how far it got.
     struct AddRun {
         QVector<quint64> idsByFile;
+        QStringList copiedFiles;
+        QStringList retiredFiles;
         // Files skipped because the song is already on the iPod: that song.
         QVector<quint64> existingByFile;
         QDeadlineTimer deadline{QDeadlineTimer::Forever};
@@ -110,8 +112,9 @@ private:
         bool outOfSpace = false;
     };
     QList<quint64> addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result,
-                            AddRun* run = nullptr);
-    bool writeDatabase(ChangeResult* result);
+                            AddRun& run, const QList<quint64>& replacementIds = {});
+    bool writeDatabase(ChangeResult* result, const QStringList& copiedFiles = {},
+                       const QStringList& retiredFiles = {});
     QList<quint64> changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result);
     int removeTracksWithoutFiles();
     int addFilesInPlace(const QStringList& files, ChangeResult* result);

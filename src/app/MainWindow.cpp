@@ -1657,7 +1657,7 @@ void MainWindow::editSmartPlaylist() {
 
 void MainWindow::renamePlaylist() {
     const Playlist* pl = currentPlaylist();
-    if (!pl || !pl->isEditable()) return;
+    if (!pl || (!pl->isEditable() && pl->kind != Playlist::Kind::Smart)) return;
     const SnapshotPtr target = m_snapshot;
     const QString name = askPlaylistName(target, tr("Rename Playlist"), pl->name, pl->id);
     if (name.isEmpty() || name == pl->name) return;
@@ -1672,7 +1672,7 @@ void MainWindow::renamePlaylist() {
 
 void MainWindow::deletePlaylist() {
     const Playlist* pl = currentPlaylist();
-    if (!pl || !pl->isEditable()) return;
+    if (!pl || (!pl->isEditable() && pl->kind != Playlist::Kind::Smart)) return;
     const SnapshotPtr target = m_snapshot;
     const auto answer =
         QMessageBox::question(this, tr("Delete Playlist"),

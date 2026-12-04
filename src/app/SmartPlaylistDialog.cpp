@@ -1,6 +1,7 @@
 #include "app/SmartPlaylistDialog.h"
 
 #include "library/PlaylistNames.h"
+#include "library/Plural.h"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -174,8 +175,14 @@ public:
             const bool yes = (rule.value != 0) == (rule.op != SmartOp::IsNot);
             m_yesNo->setCurrentIndex(yes ? 0 : 1);
         } else if (f == SmartField::Playlist) {
-            const int i = m_playlist->findData(static_cast<quint64>(rule.value));
-            if (i >= 0) m_playlist->setCurrentIndex(i);
+            int i = m_playlist->findData(static_cast<quint64>(rule.value));
+            if (i < 0) {
+                // The playlist was deleted: keep the rule as it is (it matches
+                // nothing) rather than quietly pointing it somewhere else.
+                m_playlist->addItem(SmartPlaylistDialog::tr("(deleted playlist)"), static_cast<quint64>(rule.value));
+                i = m_playlist->count() - 1;
+            }
+            m_playlist->setCurrentIndex(i);
         } else {
             m_number->setValue(static_cast<int>(std::clamp<qint64>(rule.value, 0, m_number->maximum())));
             m_numberTo->setValue(static_cast<int>(std::clamp<qint64>(rule.to, 0, m_numberTo->maximum())));
@@ -429,7 +436,7 @@ SmartPlaylistDialog::SmartPlaylistDialog(const QString& title, const QString& na
     m_countTimer->setInterval(150);
     connect(m_countTimer, &QTimer::timeout, this, [this] {
         const int count = matchingSongs();
-        m_count->setText(tr("%n song(s) match right now.", nullptr, count));
+        m_count->setText(tr("%1 match right now.").arg(plural(count, "song", "songs")));
         m_count->setVisible(count >= 0);
     });
     auto* bottom = new QHBoxLayout;
@@ -443,7 +450,7 @@ SmartPlaylistDialog::SmartPlaylistDialog(const QString& title, const QString& na
     for (const SmartRule& rule : rules.rules) addRule(rule);
     if (rules.rules.isEmpty() && !rules.limit) addRule(SmartRule{});
     updateState();
-    resize(820, 420);
+    resize(820, 320);  // room for a few rules; it scrolls beyond that
     m_name->setFocus();
     m_name->selectAll();
 }

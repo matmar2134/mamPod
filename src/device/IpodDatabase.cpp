@@ -325,7 +325,9 @@ IpodSnapshot IpodDatabase::buildSnapshot(Itdb_iTunesDB* db, const QString& mount
     for (GList* it = db->tracks; it; it = it->next) {
         const auto* t = static_cast<const Itdb_Track*>(it->data);
         indexOf.insert(t, static_cast<int>(snapshot.tracks.size()));
-        snapshot.tracks.push_back(readTrack(t));
+        Track track = readTrack(t);
+        track.missing = !QFileInfo(track.filePath(mountPoint)).isFile();
+        snapshot.tracks.push_back(std::move(track));
     }
 
     for (GList* it = db->playlists; it; it = it->next) {

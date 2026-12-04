@@ -5,6 +5,7 @@
 #include "FakeIpod.h"
 
 #include "device/DeviceSession.h"
+#include "device/SmartGpod.h"
 #include "library/LibraryDatabase.h"
 #include "library/LibraryImport.h"
 #include "library/LibrarySession.h"
@@ -13,6 +14,8 @@
 #include "media/TagReader.h"
 
 #include <itdb.h>
+
+#include <memory>
 
 #include <QDir>
 #include <QFile>
@@ -136,6 +139,10 @@ private Q_SLOTS:
     void playlistsAndRemoval();
     void keptAcrossRestarts();
     void syncPlans();
+    void playlistAdoptionRequiresOverlap();
+    void ranksTrackAdoptionCandidates();
+    void selectedSyncFallsBackForLimitedSmartPlaylists();
+    void syncsSmartDateRules();
     void syncSettingsAndLinksAreStored();
     void migratesSyncSettingsFromV2();
     void migratesPlaylistProvenanceFromV3();
@@ -479,6 +486,155 @@ QList<quint64> ids(const QList<SyncLink>& adoptions) {
 }
 
 }  // namespace
+
+void LibraryTest::playlistAdoptionRequiresOverlap() {
+    using Kind = Playlist::Kind;
+    using Change = SyncPlaylistChange::Kind;
+    IpodSnapshot library, ipod;
+    library.tracks.resize(2);
+    ipod.tracks.resize(2);
+    library.tracks[0].id = 1;
+    library.tracks[1].id = 2;
+    ipod.tracks[0].id = 11;
+    ipod.tracks[1].id = 12;
+    const QList<SyncLink> links{{11, 1}, {12, 2}};
+    const QString name = QStringLiteral("Road trip");
+    library.playlists = {{3, name, Kind::Normal, {0}, {}}};
+    ipod.playlists = {{13, name, Kind::Normal, {1}, {}}};
+    SyncSettings settings;
+    settings.mode = SyncMode::Everything;
+    auto plan = [&] { return buildSyncPlan(library, ipod, settings, links, {}, {}, true); };
+
+    auto changes = plan().playlists;
+    QCOMPARE(changes.size(), 1);
+    QCOMPARE(changes.front().kind, Change::Create);
+    QCOMPARE(changes.front().link.ipodPlaylistId, 0u);
+
+    ipod.playlists[0].trackIndexes = {1, 0};
+    changes = plan().playlists;
+    QCOMPARE(changes.front().kind, Change::Adopt);
+    QCOMPARE(changes.front().link.ipodPlaylistId, 13u);
+
+    ipod.playlists[0].kind = Kind::Smart;
+    QCOMPARE(plan().playlists.front().kind, Change::Create);
+    library.playlists[0].kind = Kind::Smart;
+    QCOMPARE(plan().playlists.front().kind, Change::Adopt);
+
+    library.playlists[0].trackIndexes.clear();
+    ipod.playlists[0].trackIndexes.clear();
+    QCOMPARE(plan().playlists.front().kind, Change::Adopt);
+}
+
+void LibraryTest::ranksTrackAdoptionCandidates() {
+    IpodSnapshot library, ipod;
+    Track track;
+    track.id = 1;
+    track.title = QStringLiteral("Title");
+    track.artist = QStringLiteral("Artist");
+    track.album = QStringLiteral("Album");
+    track.lengthMs = 120000;
+    track.discNumber = 2;
+    track.trackNumber = 3;
+    library.tracks = {track};
+    ipod.tracks = {track, track, track, track};
+    for (int i = 0; i < ipod.tracks.size(); ++i) ipod.tracks[i].id = 11 + i;
+    ipod.tracks[0].album = QStringLiteral("Other album");
+    ipod.tracks[1].discNumber = 1;
+    ipod.tracks[2].trackNumber = 2;
+    SyncSettings settings;
+    settings.mode = SyncMode::Everything;
+    auto plan = [&] { return buildSyncPlan(library, ipod, settings, {}, {}); };
+
+    QCOMPARE(ids(plan().adopt), QList<quint64>({1, 14}));
+
+    ipod.tracks.remove(1, 2);
+    ipod.tracks[0].missing = true;
+    track.id = 2;
+    library.tracks.append(track);
+    QCOMPARE(ids(plan().adopt), QList<quint64>({1, 14}));
+    QCOMPARE(plan().add, QList<quint64>{2});
+
+    library.tracks.removeLast();
+    ipod.tracks[0].missing = false;
+    library.tracks[0].album.clear();
+    library.tracks[0].discNumber = library.tracks[0].trackNumber = 0;
+    QVERIFY(plan().adopt.isEmpty());
+    QCOMPARE(plan().add, QList<quint64>{1});
+}
+
+void LibraryTest::selectedSyncFallsBackForLimitedSmartPlaylists() {
+    IpodSnapshot library;
+    Track track;
+    track.id = 1;
+    library.tracks = {track};
+    SmartRules rules;
+    rules.limit = true;
+    rules.limitValue = 1;
+    rules.limitSort = SmartLimitSort::Random;
+    rules.rules = {{SmartField::Rating, SmartOp::GreaterThan, {}, 1}};
+    library.playlists = {{2, QStringLiteral("Smart"), Playlist::Kind::Smart, {0}, rules}};
+    SyncSettings settings;
+    settings.mode = SyncMode::Selected;
+    settings.playlists = {2};
+    auto change = [&] { return buildSyncPlan(library, {}, settings, {}, {}).playlists.front(); };
+
+    QVERIFY(!change().rules);
+    QCOMPARE(change().smartFallbackReason, QStringLiteral("Random selection would differ on the iPod"));
+    QCOMPARE(change().libraryTrackIds, QList<quint64>{1});
+    library.playlists[0].rules->limitSort = SmartLimitSort::HighestRating;
+    QVERIFY(!change().rules);
+    QVERIFY(!change().smartFallbackReason.isEmpty());
+
+    settings.mode = SyncMode::Everything;
+    QVERIFY(change().rules);
+    settings.mode = SyncMode::Selected;
+    library.playlists[0].rules->limit = false;
+    QVERIFY(change().rules && change().rules->liveUpdate);
+}
+
+void LibraryTest::syncsSmartDateRules() {
+    const QDate day(2025, 3, 9);
+    const auto nextDay = day.addDays(1).startOfDay();
+    const QDateTime now(QDate(2025, 3, 31), QTime(12, 0));
+    IpodSnapshot library;
+    library.tracks.resize(3);
+    library.tracks[0].added = day.startOfDay();
+    library.tracks[1].added = nextDay.addSecs(-1);
+    library.tracks[2].added = nextDay;
+    SmartRules rules;
+    rules.rules = {{SmartField::DateAdded, SmartOp::Is, {}, day.startOfDay().toMSecsSinceEpoch()}};
+    library.playlists = {{1, QStringLiteral("Added on this day"), Playlist::Kind::Smart, {0, 1}, rules}};
+    SyncSettings settings;
+    settings.mode = SyncMode::Everything;
+    const auto plan = buildSyncPlan(library, {}, settings, {}, {});
+    QVERIFY(plan.playlists.front().rules);
+    const SmartRules& deviceRules = *plan.playlists.front().rules;
+    QCOMPARE(deviceRules.rules.front().op, SmartOp::InRange);
+    QCOMPARE(evaluateSmartRules(deviceRules, library, now), (QVector<int>{0, 1}));
+    QCOMPARE(evaluateSmartRules(deviceRules, library, now), evaluateSmartRules(rules, library, now));
+
+    const std::unique_ptr<Itdb_Playlist, decltype(&itdb_playlist_free)> native(
+        itdb_playlist_new("Date rule", TRUE), itdb_playlist_free);
+    QVERIFY(writeSmartPlaylist(*native, deviceRules));
+    QVERIFY(native->splrules.rules);
+    auto* nativeRule = static_cast<Itdb_SPLRule*>(native->splrules.rules->data);
+    QCOMPARE(nativeRule->action, quint32(ITDB_SPLACTION_IS_IN_THE_RANGE));
+    const std::unique_ptr<Itdb_iTunesDB, decltype(&itdb_free)> db(itdb_new(), itdb_free);
+    Itdb_Track track{};
+    track.itdb = db.get();
+    for (int i = 0; i < library.tracks.size(); ++i) {
+        track.time_added = library.tracks[i].added.toSecsSinceEpoch();
+        QCOMPARE(bool(itdb_splr_eval(nativeRule, &track)), i < 2);
+    }
+
+    library.tracks[0].added = now.addSecs(-ITDB_SPLACTION_LAST_MONTHS_VALUE - 1);
+    library.tracks[1].added = now.addSecs(-ITDB_SPLACTION_LAST_MONTHS_VALUE);
+    library.tracks[2].added = now.addSecs(-ITDB_SPLACTION_LAST_MONTHS_VALUE + 1);
+    rules.rules = {{SmartField::DateAdded, SmartOp::InTheLast, {}, 1, 0, SmartUnit::Months}};
+    QCOMPARE(evaluateSmartRules(rules, library, now), QVector<int>{2});
+    rules.rules[0].op = SmartOp::NotInTheLast;
+    QCOMPARE(evaluateSmartRules(rules, library, now), (QVector<int>{0, 1}));
+}
 
 void LibraryTest::syncPlans() {
     IpodSnapshot library;
@@ -1351,10 +1507,10 @@ void LibraryTest::syncsToAnIpod() {
     const quint64 originalIpodTrack = rig.ipod->tracks.front().id;
     ChangeSet libraryLists;
     libraryLists.playlists = {{PlaylistChange::Kind::Create, 0, favourites, {three, one}},
-                             {PlaylistChange::Kind::Create, 0, adopted, {one}}};
+                             {PlaylistChange::Kind::Create, 0, adopted, {}}};
     QVERIFY2(lib.apply(libraryLists).ok, qPrintable(lib.result.message));
     ChangeSet ipodLists;
-    ipodLists.playlists = {{PlaylistChange::Kind::Create, 0, adopted, {originalIpodTrack}},
+    ipodLists.playlists = {{PlaylistChange::Kind::Create, 0, adopted, {}},
                           {PlaylistChange::Kind::Create, 0, ipodOnly, {originalIpodTrack}}};
     rig.device.applyChanges(ipodLists, QStringLiteral("Seed test playlists"));
     QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
@@ -1395,7 +1551,7 @@ void LibraryTest::syncsToAnIpod() {
     QVERIFY(!rig.playlist(favourites));
     QVERIFY(rig.playlist(adopted));
     QCOMPARE(rig.playlist(adopted)->id, adoptedId);
-    QCOMPARE(rig.titles(*rig.playlist(adopted)), ipodOnlySongs);
+    QVERIFY(rig.playlist(adopted)->trackIndexes.isEmpty());
 
     // The next sync carries on.
     rig.planSync();
@@ -1412,7 +1568,7 @@ void LibraryTest::syncsToAnIpod() {
     const quint64 favouritesId = rig.playlist(favourites)->id;
     QCOMPARE(rig.titles(*rig.playlist(favourites)), QStringList({QStringLiteral("Three"), QStringLiteral("One")}));
     QCOMPARE(rig.playlist(adopted)->id, adoptedId);
-    QCOMPARE(rig.titles(*rig.playlist(adopted)), QStringList({QStringLiteral("One")}));
+    QVERIFY(rig.playlist(adopted)->trackIndexes.isEmpty());
     QCOMPARE(rig.playlist(ipodOnly)->id, ipodOnlyId);
     QCOMPARE(rig.titles(*rig.playlist(ipodOnly)), ipodOnlySongs);
 
@@ -1426,6 +1582,25 @@ void LibraryTest::syncsToAnIpod() {
                                                 .arg(rig.plan.adopt.size())
                                                 .arg(rig.plan.remove.size())
                                                 .arg(rig.plan.removeUnknown.size())));
+
+    // A linked track with an unchanged source but no file on the iPod is recopied.
+    const auto* oldCopy = rig.onIpod(QStringLiteral("One"));
+    QVERIFY(oldCopy && !oldCopy->missing);
+    const quint64 oldCopyId = oldCopy->id;
+    QVERIFY(QFile::remove(oldCopy->filePath(ipodDir)));
+    rig.device.open(ipodDir);
+    const auto* missingCopy = rig.onIpod(QStringLiteral("One"));
+    QVERIFY(missingCopy && missingCopy->missing);
+    rig.planSync();
+    QCOMPARE(ids(rig.plan.updateFiles), QList<quint64>({one, oldCopyId}));
+    QCOMPARE(rig.plan.bytesToRemove, 0);
+    QVERIFY(rig.job.removeTracks.contains(oldCopyId));
+    r = rig.sync();
+    QVERIFY2(r.ok, qPrintable(r.message));
+    const auto* restored = rig.onIpod(QStringLiteral("One"));
+    QVERIFY(restored && !restored->missing && restored->id != oldCopyId);
+    rig.planSync();
+    QVERIFY(rig.plan.isEmpty());
 
     // A managed playlist keeps its iPod id when renamed and reordered.
     // A name match after the first sync leaves the iPod-only playlist alone.
@@ -1777,7 +1952,7 @@ void LibraryTest::evaluatesSmartRules() {
         check({field, Op::GreaterThan, {}, day}, true);
         check({field, Op::LessThan, {}, now.toMSecsSinceEpoch()}, true);
         check({field, Op::InRange, {}, day, now.toMSecsSinceEpoch()}, true);
-        check({field, Op::InTheLast, {}, 1, 0, SmartUnit::Months}, true);
+        check({field, Op::InTheLast, {}, 1, 0, SmartUnit::Months}, false);
         check({field, Op::NotInTheLast, {}, 4, 0, SmartUnit::Weeks}, true);
         check({field, Op::InTheLast, {}, 31}, true);
     }

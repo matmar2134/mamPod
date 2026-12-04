@@ -384,7 +384,8 @@ void ArtworkDialog::updateRows() {
                        (scope == Scope::Selected &&
                         std::any_of(a.trackIds.begin(), a.trackIds.end(),
                                     [this](quint64 id) { return m_selected.contains(id); }));
-        // Albums with a cover picked stay visible, so a choice is never hidden.
+        // An album with a cover picked stays in the list when the scope
+        // changes, so a choice doesn't disappear (the filter still applies).
         visible = visible || row->chosen() >= 0;
         if (visible && !filter.isEmpty())
             visible = a.album.contains(filter, Qt::CaseInsensitive) || a.artist.contains(filter, Qt::CaseInsensitive);

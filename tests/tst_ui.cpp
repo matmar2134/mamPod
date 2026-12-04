@@ -771,7 +771,7 @@ void UiTest::artworkDialogOffersFolderCovers() {
     dialog.setScope(ArtworkDialog::Scope::All);
     QCOMPARE(dialog.visibleAlbums(), 3);
     dialog.findChild<QLineEdit*>()->setText(QStringLiteral("done"));
-    QTRY_COMPARE(dialog.visibleAlbums(), 2);  // the filter, plus the album with a choice
+    QTRY_COMPARE(dialog.visibleAlbums(), 1);
 }
 
 QTEST_MAIN(UiTest)

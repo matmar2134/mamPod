@@ -31,7 +31,7 @@ QList<AlbumGroup> groupAlbums(const IpodSnapshot& library, const QSet<quint64>* 
             group.artist = artist;
             group.album = t.album.simplified();
             albums.append(group);
-            years.append({});
+            years.append(QHash<int, int>());
         }
         AlbumGroup& group = albums[*it];
         group.trackIds.append(t.id);

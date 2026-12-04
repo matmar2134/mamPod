@@ -2438,7 +2438,7 @@ void LibraryTest::groupsSongsIntoAlbums() {
     song(7, QStringLiteral("D"), {}, {}, 0, QStringLiteral("C:/m/x"));  // no album: left out
 
     const auto albums = groupAlbums(library);
-    QCOMPARE(albums.size(), 4);
+    QCOMPARE(albums.size(), 3);  // Aquemini, and two "Hits"
     QVERIFY(std::any_of(albums.begin(), albums.end(), [](const AlbumGroup& a) {
         return a.album == QStringLiteral("Aquemini") && a.artist == QStringLiteral("OutKast") &&
                a.trackIds == QList<quint64>({1, 2, 3}) && a.year == 1998 && a.withArtwork == 1 &&

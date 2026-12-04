@@ -27,6 +27,9 @@
 #include <QVBoxLayout>
 #include <QtConcurrent/QtConcurrentRun>
 
+#include <algorithm>
+#include <cmath>
+
 namespace mampod {
 
 namespace {
@@ -118,7 +121,19 @@ public:
     // Results of a search; a cover is picked for albums without artwork.
     void setCandidates(const QList<ArtworkCandidate>& found, const QString& error) {
         searched = true;
-        for (const ArtworkCandidate& c : found) addCandidate(c);
+        // Square covers first (within 2% counts as square), then the closest
+        // to square. Otherwise the order is kept: folder images, then the
+        // best online match.
+        auto offSquare = [](const ArtworkCandidate& c) {
+            const QSize s = c.originalSize;
+            if (s.isEmpty()) return 1.0;
+            const double off = std::abs(double(s.width()) / s.height() - 1.0);
+            return off <= 0.02 ? 0.0 : off;
+        };
+        QList<ArtworkCandidate> ordered = found;
+        std::stable_sort(ordered.begin(), ordered.end(),
+                         [&](const ArtworkCandidate& a, const ArtworkCandidate& b) { return offSquare(a) < offSquare(b); });
+        for (const ArtworkCandidate& c : ordered) addCandidate(c);
         if (!error.isEmpty()) setStatus(error);
         else if (m_candidates.isEmpty())
             setStatus(group.missingArtwork() ? tr("No artwork found") : currentStatus() + tr(" · no other covers found"));

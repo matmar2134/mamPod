@@ -9,6 +9,8 @@
 #                    `production` environment, which requires a maintainer's
 #                    approval in GitHub before it runs. The version comes from
 #                    project(VERSION ...) in CMakeLists.txt and must be new.
+#                    Merges that don't raise the version skip this job, so
+#                    they never wait for an approval or hold up the next run.
 name: Release
 
 on:
@@ -120,6 +122,8 @@ jobs:
     name: Deploy to staging
     needs: package
     runs-on: ubuntu-latest
+    outputs:
+      released: ${{ steps.released.outputs.released }}
     environment:
       name: staging
       url: ${{ github.server_url }}/${{ github.repository }}/releases/tag/staging
@@ -132,6 +136,16 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: mamPod-windows
+
+      - name: Check whether this version is already released
+        id: released
+        run: |
+          if gh release view "v${{ needs.package.outputs.version }}" > /dev/null 2>&1; then
+            echo "released=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::v${{ needs.package.outputs.version }} is already released, so this run stops after staging. Raise project(VERSION ...) in CMakeLists.txt to publish a new release."
+          else
+            echo "released=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Publish the "staging" pre-release
         run: |
@@ -152,6 +166,7 @@ jobs:
   production:
     name: Deploy to production
     needs: [package, staging]
+    if: needs.staging.outputs.released == 'false'
     runs-on: ubuntu-latest
     environment:
       name: production

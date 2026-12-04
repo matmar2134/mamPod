@@ -137,6 +137,6 @@ To publish a release:
 2. Merge it. The Release workflow tests, packages and updates the staging pre-release.
 3. Try the staging build. Then open the workflow run under **Actions** and choose **Review deployments → production → Approve**. This creates the release `v<version>` with the installer, the zip and generated release notes.
 
-If the version wasn't raised, the production step stops with a message instead of overwriting an existing release. Deployments that aren't approved expire after 30 days. Only one release run goes at a time, so a run waiting for approval holds up later ones. Cancel a stale run if a newer one should go out instead.
+If the version wasn't raised, the run stops after staging: production is skipped, so it neither asks for approval nor overwrites an existing release. Deployments that aren't approved expire after 30 days. Only one release run goes at a time, so a run waiting for approval holds up later ones. Cancel a stale run if a newer one should go out instead.
 
 The installer always replaces an older or same-version install and keeps the user's data. Installing an older version over a newer one is blocked.

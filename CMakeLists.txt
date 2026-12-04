@@ -98,6 +98,8 @@ add_library(mampod_core STATIC
   src/library/SyncPlan.cpp
   src/library/SyncPlan.h
   src/library/ArtworkLookup.cpp
+  src/library/AlbumInfoLookup.cpp
+  src/library/MusicBrainz.cpp
   src/library/LibrarySession.cpp
   src/library/LibrarySession.h
   src/library/LibraryImport.cpp

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <utility>
 
 namespace mampod {
 namespace {
@@ -66,7 +67,7 @@ void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapsh
                    const SyncSettings& settings, const QList<SyncPlaylistLink>& links, bool firstSync) {
     using Kind = SyncPlaylistChange::Kind;
     QHash<quint64, const Playlist*> syncableOnIpod;
-    QHash<QString, QList<quint64>> candidatesByName;
+    QHash<QString, QList<const Playlist*>> candidatesByName;
     for (const Playlist& playlist : ipod.playlists) {
         if (playlist.kind == Playlist::Kind::Normal || playlist.kind == Playlist::Kind::Smart)
             syncableOnIpod.insert(playlist.id, &playlist);
@@ -88,8 +89,8 @@ void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapsh
     }
     if (firstSync) {
         for (const Playlist& playlist : ipod.playlists) {
-            if (playlist.kind == Playlist::Kind::Normal && !managed.contains(playlist.id))
-                candidatesByName[playlist.name].append(playlist.id);
+            if (syncableOnIpod.contains(playlist.id) && !managed.contains(playlist.id))
+                candidatesByName[playlist.name].append(&playlist);
         }
     }
 
@@ -127,16 +128,54 @@ void planPlaylists(SyncPlan& plan, const IpodSnapshot& library, const IpodSnapsh
 
         const Playlist* current = managedByLibrary.value(playlist.id);
         Kind kind = current ? Kind::Update : Kind::Create;
-        if (!current && candidatesByName.value(playlist.name).size() == 1) {
-            current = syncableOnIpod.value(candidatesByName.take(playlist.name).front());
-            kind = Kind::Adopt;
+        if (!current && firstSync) {
+            QSet<quint64> memberIds;
+            for (int index : playlist.trackIndexes) {
+                if (const quint64 id = plan.ipodTracksByLibrary.value(library.tracks[index].id))
+                    memberIds.insert(id);
+            }
+            for (const Playlist* candidate : candidatesByName.value(playlist.name)) {
+                if (candidate->kind != playlist.kind || kept.contains(candidate->id)) continue;
+                qsizetype overlap = 0;
+                for (int index : candidate->trackIndexes)
+                    overlap += memberIds.contains(ipod.tracks[index].id);
+                if (candidate->trackIndexes.isEmpty() ? !playlist.trackIndexes.isEmpty()
+                                                     : overlap * 2 < candidate->trackIndexes.size())
+                    continue;
+                if (current) {
+                    current = nullptr;
+                    break;
+                }
+                current = candidate;
+            }
+            if (current) kind = Kind::Adopt;
         }
 
         SyncPlaylistChange change{kind, {current ? current->id : 0, playlist.id}, playlist.name, {}};
-        if (playlist.rules) {
+        // A limit picks from every song on the iPod. Unless the iPod holds
+        // exactly the library, it would pick different songs than here.
+        const bool sameSongs = settings.mode == SyncMode::Everything && plan.keepUnknown == 0;
+        if (playlist.rules && playlist.rules->limit && !sameSongs) {
+            change.smartFallbackReason = playlist.rules->limitSort == SmartLimitSort::Random
+                ? QCoreApplication::translate("SyncPlan", "A random selection would differ on the iPod")
+                : QCoreApplication::translate("SyncPlan",
+                      "Its limit would also pick from songs on the iPod that aren't synced from this library");
+        } else if (playlist.rules) {
             change.rules = playlist.rules;
             change.rules->liveUpdate = true;
-            for (const auto& rule : change.rules->rules) {
+            for (auto& rule : change.rules->rules) {
+                if (isDateField(rule.field) && rule.op == SmartOp::Is) {
+                    const QDate day = QDateTime::fromMSecsSinceEpoch(rule.value).date();
+                    rule.op = SmartOp::InRange;
+                    rule.value = day.startOfDay().toMSecsSinceEpoch();
+                    rule.to = day.addDays(1).startOfDay().addSecs(-1).toMSecsSinceEpoch();
+                }
+                if (isDateField(rule.field) && rule.op == SmartOp::IsNot) {
+                    change.smartFallbackReason = QCoreApplication::translate("SyncPlan",
+                        "The iPod cannot match a whole day with this date rule");
+                    change.rules.reset();
+                    break;
+                }
                 if (rule.field != SmartField::Playlist) continue;
                 const quint64 target = quint64(rule.value);
                 QSet<quint64> seen;
@@ -256,22 +295,34 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
     QHash<QString, QList<int>> unlinkedByTitle, unlinkedByTrack;
     for (int i = 0; i < ipod.tracks.size(); ++i) {
         const Track& t = ipod.tracks[i];
-        if (linkByIpod.contains(t.id)) continue;
+        if (t.missing || linkByIpod.contains(t.id)) continue;
         if (const QString key = titleKey(t); !key.isEmpty()) unlinkedByTitle[key].append(i);
         if (const QString key = trackKey(t); !key.isEmpty()) unlinkedByTrack[key].append(i);
     }
     QSet<quint64> adopted;  // iPod track ids
     auto findAdoptable = [&](const Track& lib) -> int {
+        const QString album = folded(lib.album);
         auto pick = [&](const QList<int>& candidates, qint64 tolerance) {
+            int best = -1;
+            int bestScore = -1;
             for (int i : candidates) {
                 const Track& t = ipod.tracks[i];
-                if (!adopted.contains(t.id) && std::abs(t.lengthMs - lib.lengthMs) <= tolerance) return i;
+                if (adopted.contains(t.id) || std::abs(t.lengthMs - lib.lengthMs) > tolerance) continue;
+                const int score = 4 * (!album.isEmpty() && album == folded(t.album))
+                                + 2 * (lib.discNumber > 0 && lib.discNumber == t.discNumber)
+                                + (lib.trackNumber > 0 && lib.trackNumber == t.trackNumber);
+                if (score > bestScore) {
+                    best = i;
+                    bestScore = score;
+                } else if (score == bestScore) {
+                    best = -1;
+                }
             }
-            return -1;
+            return std::pair{best, bestScore >= 0};
         };
-        int found = pick(unlinkedByTitle.value(titleKey(lib)), 3000);
-        if (found < 0) found = pick(unlinkedByTrack.value(trackKey(lib)), 2000);
-        return found;
+        const auto [byTitle, hasTitleMatch] = pick(unlinkedByTitle.value(titleKey(lib)), 3000);
+        if (hasTitleMatch) return byTitle;
+        return pick(unlinkedByTrack.value(trackKey(lib)), 2000).first;
     };
 
     auto planStats = [&](const Track& lib, const Track& onIpod, const SyncLink& link) {
@@ -292,8 +343,11 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             keptIpod.insert(ipodId);
             const SyncLink& link = linkByIpod[ipodId];
             const Track& onIpod = ipod.tracks[ipodIndex.value(ipodId)];
-            if (!lib.missing && (lib.sizeBytes != link.sourceSize || lib.sourceModifiedMs != link.sourceModifiedMs)) {
+            if (!lib.missing && (onIpod.missing || lib.sizeBytes != link.sourceSize
+                                 || lib.sourceModifiedMs != link.sourceModifiedMs)) {
                 plan.updateFiles.append(link);
+            } else if (onIpod.missing) {
+                plan.missing.append(lib.id);
             } else {
                 plan.ipodTracksByLibrary.insert(lib.id, ipodId);
                 planStats(lib, onIpod, link);
@@ -332,10 +386,10 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             // library stays on the iPod (the user put it there by hand).
             if (settings.mode == SyncMode::Manual) continue;
             plan.remove.append(t.id);
-            plan.bytesToRemove += t.sizeBytes;
+            if (!t.missing) plan.bytesToRemove += t.sizeBytes;
         } else if (settings.removeUnknown && settings.mode != SyncMode::Manual) {
             plan.removeUnknown.append(t.id);
-            plan.bytesToRemove += t.sizeBytes;
+            if (!t.missing) plan.bytesToRemove += t.sizeBytes;
         } else {
             ++plan.keepUnknown;
             plan.keptUnknownIds.append(t.id);
@@ -343,7 +397,8 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
     }
     // Replacing a file: the old copy goes, the new one comes.
     for (const SyncLink& link : std::as_const(plan.updateFiles)) {
-        plan.bytesToRemove += ipod.tracks[ipodIndex.value(link.ipodTrackId)].sizeBytes;
+        const Track& oldCopy = ipod.tracks[ipodIndex.value(link.ipodTrackId)];
+        if (!oldCopy.missing) plan.bytesToRemove += oldCopy.sizeBytes;
         plan.bytesToAdd += estimatedSizeOnIpod(library.tracks[libraryIndex.value(link.libraryTrackId)], options);
     }
     planPlaylists(plan, library, ipod, settings, playlistLinks, firstSync);
@@ -377,10 +432,13 @@ SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QSt
             job.additions.append({t->id, t->localPath, t->sizeBytes, t->sourceModifiedMs,
                                   t->playCount, t->skipCount, t->rating, t->added, t->lastPlayed, t->lastSkipped});
     };
-    // Changed files: the old copy goes, the new one comes.
-    for (const SyncLink& link : plan.updateFiles) {
-        job.removeTracks.append(link.ipodTrackId);
-        addition(link.libraryTrackId);
+    for (SyncLink link : plan.updateFiles) {
+        if (const Track* t = libraryTrack(library, link.libraryTrackId)) {
+            link.sourceSize = t->sizeBytes;
+            link.sourceModifiedMs = t->sourceModifiedMs;
+            job.replacements.append({t->localPath, link});
+            job.ipodTracksByLibrary.insert(t->id, link.ipodTrackId);
+        }
     }
     for (quint64 id : plan.add) addition(id);
     return job;

@@ -191,6 +191,7 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
     auto group = [&](const QString& label, const QList<quint64>& ids, const QHash<quint64, QString>& songs,
                      qsizetype count = -1) {
         if (count < 0) count = ids.size();
+        if (count == 0) return static_cast<QTreeWidgetItem*>(nullptr);  // nothing to say
         auto* item = new QTreeWidgetItem(tree, {tr("%1 (%2)").arg(label, locale.toString(count))});
         for (quint64 id : ids)
             new QTreeWidgetItem(item, {songs.value(id, tr("Untitled song"))});
@@ -230,8 +231,9 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
             auto* item = new QTreeWidgetItem(playlists, {label.arg(name)});
             if (!change.smartFallbackReason.isEmpty()) {
                 // The iPod gets the songs that match today, as a normal playlist.
-                item->setText(0, tr("%1, as a normal playlist: %2").arg(label.arg(change.name), change.smartFallbackReason));
-                item->setToolTip(0, item->text(0));
+                item->setText(0, tr("%1, as a normal playlist").arg(label.arg(change.name)));
+                new QTreeWidgetItem(item, {change.smartFallbackReason});
+                item->setExpanded(true);
             }
         }
         playlists->setExpanded(true);

@@ -14,6 +14,9 @@ struct ITunesTrack {
     qint64 id = 0;
     QString location;
     QString name;
+    QString artist;
+    QString album;
+    qint64 lengthMs = 0;
     bool nonMusic = false;
     int rating = 0;
     int plays = 0;

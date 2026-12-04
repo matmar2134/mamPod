@@ -100,6 +100,9 @@ ITunesTrack readTrack(PlistReader& reader, qint64 id) {
         if (key == u"Track ID") track.id = reader.scalar(u"integer").toLongLong();
         else if (key == u"Name") track.name = reader.scalar(u"string");
         else if (key == u"Location") track.location = reader.scalar(u"string");
+        else if (key == u"Artist") track.artist = reader.scalar(u"string");
+        else if (key == u"Album") track.album = reader.scalar(u"string");
+        else if (key == u"Total Time") track.lengthMs = reader.scalar(u"integer").toLongLong();
         else if (key == u"Rating") track.rating = std::min(reader.count(), 100);
         // iTunes fills in Rating from the album rating; that isn't the song's own rating.
         else if (key == u"Rating Computed") computedRating = reader.flag();

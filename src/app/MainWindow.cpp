@@ -820,6 +820,9 @@ void MainWindow::connectLibrary() {
                        .arg(result.missing.size()).arg(result.unmatched.size()).arg(result.skipped.size());
         if (result.smartPlaylistsImported)
             summary += tr("\nSmart playlists imported: %1").arg(result.smartPlaylistsImported);
+        if (result.matchedByDetails)
+            summary += tr("\nMoved or converted songs matched by artist, title and album: %1")
+                           .arg(result.matchedByDetails);
         QStringList details;
         const auto section = [&details](const QString& heading, const QStringList& items) {
             if (items.isEmpty()) return;
@@ -1657,7 +1660,7 @@ void MainWindow::editSmartPlaylist() {
 
 void MainWindow::renamePlaylist() {
     const Playlist* pl = currentPlaylist();
-    if (!pl || !pl->isEditable()) return;
+    if (!pl || (!pl->isEditable() && pl->kind != Playlist::Kind::Smart)) return;
     const SnapshotPtr target = m_snapshot;
     const QString name = askPlaylistName(target, tr("Rename Playlist"), pl->name, pl->id);
     if (name.isEmpty() || name == pl->name) return;
@@ -1672,14 +1675,28 @@ void MainWindow::renamePlaylist() {
 
 void MainWindow::deletePlaylist() {
     const Playlist* pl = currentPlaylist();
-    if (!pl || !pl->isEditable()) return;
+    if (!pl || (!pl->isEditable() && pl->kind != Playlist::Kind::Smart)) return;
     const SnapshotPtr target = m_snapshot;
-    const auto answer =
-        QMessageBox::question(this, tr("Delete Playlist"),
-                              (target->device.isLibrary ? tr("Delete the playlist “%1”? The songs stay in the library.")
-                                                        : tr("Delete the playlist “%1”?\n\nThe songs stay on the iPod."))
-                                  .arg(pl->name),
-                              QMessageBox::Yes | QMessageBox::Cancel, QMessageBox::Cancel);
+    QString text = (target->device.isLibrary ? tr("Delete the playlist “%1”? The songs stay in the library.")
+                                             : tr("Delete the playlist “%1”?\n\nThe songs stay on the iPod."))
+                       .arg(pl->name);
+    // Smart playlists whose rules use this one would quietly lose those songs.
+    QStringList dependents;
+    for (const Playlist& other : target->playlists) {
+        if (!other.rules || other.id == pl->id) continue;
+        for (const SmartRule& rule : other.rules->rules) {
+            if (rule.field == SmartField::Playlist && static_cast<quint64>(rule.value) == pl->id) {
+                dependents << QStringLiteral("“%1”").arg(other.name);
+                break;
+            }
+        }
+    }
+    if (!dependents.isEmpty()) {
+        text += QStringLiteral("\n\n") + tr("These smart playlists have a rule that uses it, and that rule will match no songs: %1")
+                                .arg(dependents.join(QStringLiteral(", ")));
+    }
+    const auto answer = QMessageBox::question(this, tr("Delete Playlist"), text, QMessageBox::Yes | QMessageBox::Cancel,
+                                              QMessageBox::Cancel);
     if (answer != QMessageBox::Yes) return;
     PlaylistChange change;
     change.kind = PlaylistChange::Kind::Delete;

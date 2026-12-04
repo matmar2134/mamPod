@@ -1,4 +1,5 @@
 #include "library/LibrarySession.h"
+#include "library/Plural.h"
 
 #include "library/LibraryDatabase.h"
 #include "library/LibraryImport.h"
@@ -17,6 +18,7 @@
 #include <QtConcurrent/QtConcurrentMap>
 
 #include <algorithm>
+#include <cstdlib>
 #include <functional>
 
 namespace mampod {
@@ -26,10 +28,6 @@ namespace {
 constexpr int kBatchSize = 64;
 // How often a long scan shows the songs read so far.
 constexpr qint64 kUpdateIntervalMs = 3000;
-
-QString plural(qsizetype n, const char* one, const char* many) {
-    return QStringLiteral("%1 %2").arg(n).arg(QString::fromLatin1(n == 1 ? one : many));
-}
 
 struct FileToRead {
     quint64 id = 0;  // 0 = new song
@@ -61,7 +59,9 @@ bool readAndSave(LibraryDatabase* db, const QVector<FileToRead>& files, const st
         const QVector<FileToRead> batch = files.mid(start, kBatchSize);
         const auto results = QtConcurrent::blockingMapped<QList<ReadResult>>(batch, [](const FileToRead& file) {
             auto result = readFile(file);
-            result.tags.artwork.clear();
+            // Don't hold every batch's images in memory; one byte still tells
+            // the database the song has artwork.
+            if (!result.tags.artwork.isEmpty()) result.tags.artwork = QByteArray(1, 'x');
             return result;
         });
         if (!db->transaction()) return false;
@@ -116,7 +116,22 @@ public:
         for (const Track& track : snapshot.tracks) {
             index(track.id, track.localPath, track.artist, track.title);
             if (track.missing) m_missing.insert(track.id);
+            if (!track.missing && !track.title.trimmed().isEmpty())
+                m_details[detailsKey(track.artist, track.title, track.album)].append({track.id, track.lengthMs});
         }
+    }
+
+    // The one library song with this artist, title and album (and about the
+    // same length), for an iTunes song whose file was moved or converted.
+    quint64 byDetails(const QString& artist, const QString& title, const QString& album, qint64 lengthMs) const {
+        if (title.trimmed().isEmpty()) return 0;
+        quint64 found = 0;
+        for (const auto& [id, length] : m_details.value(detailsKey(artist, title, album))) {
+            if (lengthMs > 0 && length > 0 && std::abs(length - lengthMs) > 3000) continue;
+            if (found) return 0;  // ambiguous
+            found = id;
+        }
+        return found;
     }
 
     quint64 byPath(const QString& path) const {
@@ -156,6 +171,10 @@ public:
     }
 
 private:
+    static QString detailsKey(const QString& artist, const QString& title, const QString& album) {
+        return QStringList{artist, title, album}.join(QChar(0x1f)).simplified().toCaseFolded();
+    }
+
     static QString fileNameKey(const QString& name) {
 #ifdef Q_OS_WIN
         return name.toCaseFolded();
@@ -185,6 +204,7 @@ private:
     QHash<QString, quint64> m_paths;
     QHash<QString, quint64> m_names;
     QHash<QString, quint64> m_titles;
+    QHash<QString, QList<QPair<quint64, qint64>>> m_details;
     QSet<quint64> m_missing;
 };
 
@@ -279,14 +299,24 @@ void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
                 return true;
             }
             const QFileInfo file(path);
+            quint64 id = 0;
+            bool existing = false;
             if (!file.isFile()) {
-                result.missing << QDir::toNativeSeparators(path);
-                return true;
+                // Moved or converted since (an M4A that's a FLAC now): the
+                // same song in the library still gets its plays and rating.
+                id = songs.byDetails(track.artist, track.name, track.album, track.lengthMs);
+                if (!id) {
+                    result.missing << QDir::toNativeSeparators(path);
+                    return true;
+                }
+                ++result.matchedByDetails;
+                existing = true;
+            } else {
+                id = songs.byPath(path);
+                existing = id != 0;
+                if (existing && !songs.markPresent(id)) return false;
+                if (!existing && !songs.add(file, id, track.addedMs)) return false;
             }
-            quint64 id = songs.byPath(path);
-            const bool existing = id != 0;
-            if (existing && !songs.markPresent(id)) return false;
-            if (!existing && !songs.add(file, id, track.addedMs)) return false;
             if (!id) return true;
             if (track.id) trackIds.insert(track.id, id);
             bool changed = false;
@@ -405,6 +435,9 @@ void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
                 else result.unmatched << QStringLiteral("%1: %2").arg(playlist.fileName(), entry.location);
                 if (i % kBatchSize == 0 || i + 1 == total) Q_EMIT progress(message, i + 1, total);
             }
+            // A playlist whose songs can't be found at all (moved drive, old
+            // file) would empty a playlist imported earlier: leave it alone.
+            if (ok && !m_cancel && ids.isEmpty() && total > 0) continue;
             if (ok && !m_cancel)
                 ok = savePlaylist(QStringLiteral("playlist/") + LibraryDatabase::pathKey(path), playlist.completeBaseName(),
                                   ids);
@@ -664,7 +697,7 @@ void LibrarySession::removeExtraCopies(const QList<DuplicateRemoval>& groups) {
         }, removed, failures, trashed);
     Q_EMIT progress(message, std::min(done, total), total);
     if (result.ok) {
-        result.message = tr("%n extra file(s) moved to the Recycle Bin.", nullptr, removed);
+        result.message = tr("%1 moved to the Recycle Bin.").arg(plural(removed, "extra file", "extra files"));
         if (m_cancel) result.message += u' ' + tr("Removal stopped.");
     } else {
         result.message = tr("The library changes could not be saved. %1").arg(m_db->lastError());
@@ -674,8 +707,8 @@ void LibrarySession::removeExtraCopies(const QList<DuplicateRemoval>& groups) {
         }
     }
     if (!failures.isEmpty()) {
-        result.message += u' ' + tr("%n file(s) could not be moved and stayed in the library.", nullptr,
-                                    static_cast<int>(failures.size()));
+        result.message += u' ' + tr("%1 could not be moved and stayed in the library.")
+                                    .arg(plural(failures.size(), "file", "files"));
         result.warnings += failures;
     }
     publish();

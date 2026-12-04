@@ -1,5 +1,7 @@
 #include "library/Track.h"
 
+#include <itdb.h>
+
 #include <QBitArray>
 #include <QHash>
 #include <QJsonArray>
@@ -88,8 +90,8 @@ struct Predicate {
             case Op::GreaterThan: return value > rule.value;
             case Op::LessThan: return value < rule.value;
             case Op::InRange: return value >= std::min(rule.value, rule.to) && value <= std::max(rule.value, rule.to);
-            case Op::InTheLast: return value >= cutoff && value <= end;
-            case Op::NotInTheLast: return value < cutoff || value > end;
+            case Op::InTheLast: return value > cutoff;
+            case Op::NotInTheLast: return value <= cutoff;
             default: return false;
         }
     }
@@ -157,11 +159,11 @@ public:
                 if (playlists.contains(target) && !reaches(target, owner, seen)) p.members = membership(target);
             } else if (p.date) {
                 if (rule.op == Op::InTheLast || rule.op == Op::NotInTheLast) {
-                    const int count = static_cast<int>(std::clamp<qint64>(rule.value, 0, 1000000));
-                    const auto cutoff = rule.unit == SmartUnit::Months ? now.addMonths(-count)
-                        : now.addDays(rule.unit == SmartUnit::Weeks ? -7 * count : -count);
-                    p.cutoff = dateValue(cutoff);
-                    p.end = dateValue(now);
+                    const qint64 count = std::clamp<qint64>(rule.value, 0, 1000000);
+                    const auto seconds = rule.unit == SmartUnit::Months ? ITDB_SPLACTION_LAST_MONTHS_VALUE
+                        : rule.unit == SmartUnit::Weeks ? ITDB_SPLACTION_LAST_WEEKS_VALUE
+                                                       : ITDB_SPLACTION_LAST_DAYS_VALUE;
+                    p.cutoff = (now.toSecsSinceEpoch() - count * seconds) * 1000;
                 } else if (rule.op == Op::Is || rule.op == Op::IsNot) {
                     const auto day = QDateTime::fromMSecsSinceEpoch(rule.value).date();
                     p.cutoff = day.startOfDay().toMSecsSinceEpoch();

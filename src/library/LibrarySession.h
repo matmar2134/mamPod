@@ -35,6 +35,7 @@ struct LibraryImportResult {
     int playlistsCreated = 0;
     int playlistsUpdated = 0;
     int smartPlaylistsImported = 0;
+    int matchedByDetails = 0;  // iTunes songs whose file moved, found by artist, title and album
     QStringList missing;
     QStringList unmatched;
     QStringList skipped;

@@ -185,8 +185,10 @@ Response search(QNetworkAccessManager& manager, QNetworkDiskCache& cache, const 
     if (!waitForMusicBrainz(cancel))
         return {};
     Response response = get(manager, url, true);
-    if (response.status == 503) {
-        const auto retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    // 503 means MusicBrainz is limiting requests from this address (other
+    // programs on the network may share it). Back off and try again.
+    for (int wait = 2; response.status == 503 && wait <= 8; wait *= 2) {
+        const auto retryAt = std::chrono::steady_clock::now() + std::chrono::seconds(wait);
         while (!cancel && std::chrono::steady_clock::now() < retryAt)
             QThread::msleep(20);
         if (!waitForMusicBrainz(cancel))
@@ -215,8 +217,19 @@ struct ReleaseGroup {
     int score;
 };
 
+// Letters and digits only, so "Don't" matches "Don’t" and "AM." matches "AM".
+QString titleKey(const QString& title) {
+    QString key;
+    for (QChar ch : title.toCaseFolded())
+        if (ch.isLetterOrNumber()) key += ch;
+    return key;
+}
+
 QList<ReleaseGroup> rankGroups(const QByteArray& json, const AlbumQuery& album, bool compilation) {
     QList<ReleaseGroup> groups;
+    QList<ReleaseGroup> similar;  // other titles, used only without an exact match
+    const QString wanted = titleKey(album.album);
+    const QString wantedArtist = titleKey(album.artist.section(u';', 0, 0));
     const auto results = QJsonDocument::fromJson(json).object().value("release-groups").toArray();
     static const QRegularExpression idPattern(
         QStringLiteral("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"));
@@ -228,7 +241,8 @@ QList<ReleaseGroup> rankGroups(const QByteArray& json, const AlbumQuery& album, 
         const QString title = group.value("title").toString();
         const QString year = group.value("first-release-date").toString().left(4);
         int score = group.value("score").toVariant().toInt();
-        if (title.toCaseFolded() == album.album.trimmed().toCaseFolded())
+        const bool exact = !wanted.isEmpty() && titleKey(title) == wanted;
+        if (exact)
             score += 15;
         if (group.value("primary-type").toString() == "Album")
             score += 5;
@@ -239,14 +253,24 @@ QList<ReleaseGroup> rankGroups(const QByteArray& json, const AlbumQuery& album, 
         if (score < 85)
             continue;
         QString artist;
+        bool sameArtist = compilation;
         const auto credits = group.value("artist-credit").toArray();
         for (const auto& credit : credits) {
             const auto item = credit.toObject();
-            artist += item.value("name").toString(item.value("artist").toObject().value("name").toString());
-            artist += item.value("joinphrase").toString();
+            const QString name = item.value("name").toString(item.value("artist").toObject().value("name").toString());
+            sameArtist = sameArtist || titleKey(name) == wantedArtist;
+            artist += name + item.value("joinphrase").toString();
         }
-        groups.append({id, title, artist, year, score});
+        sameArtist = sameArtist || titleKey(artist) == wantedArtist;
+        if (exact)
+            groups.append({id, title, artist, year, score});
+        else if (sameArtist)  // another title is only worth showing from the same artist
+            similar.append({id, title, artist, year, score});
     }
+    // A sampler or a single that shares words with the album has a different
+    // cover; offer those only when nothing has the album's own title.
+    if (groups.isEmpty())
+        groups = similar;
     std::stable_sort(groups.begin(), groups.end(), [](const ReleaseGroup& a, const ReleaseGroup& b) {
         return a.score > b.score;
     });
@@ -312,7 +336,8 @@ void ArtworkLookup::lookUp(const QList<AlbumQuery>& albums, bool online) {
             }
         }
         if (online && !m_cancel && candidates.size() < candidateLimit) {
-            const QString artist = album.artist.trimmed();
+            // "A;B" holds several album artists; search for the first.
+            const QString artist = album.artist.section(u';', 0, 0).trimmed();
             const bool compilation = artist.isEmpty()
                 || artist.compare(QStringLiteral("Various Artists"), Qt::CaseInsensitive) == 0;
             QString phrase = QStringLiteral("releasegroup:") + lucenePhrase(album.album.trimmed());
@@ -327,8 +352,10 @@ void ArtworkLookup::lookUp(const QList<AlbumQuery>& albums, bool online) {
             query.addQueryItem("limit", "10");
             url.setQuery(query);
             const auto response = search(manager, *cache, url, m_cancel);
-            if (!m_cancel && !response.error.isEmpty())
-                error = tr("Couldn't reach MusicBrainz: %1").arg(response.error);
+            if (!m_cancel && response.status == 503)
+                error = tr("MusicBrainz is busy. Try again in a minute.");
+            else if (!m_cancel && !response.error.isEmpty())
+                error = tr("Couldn't reach MusicBrainz. Check your internet connection.");
             for (const auto& group : rankGroups(response.body, album, compilation)) {
                 if (m_cancel || candidates.size() == candidateLimit)
                     break;
@@ -337,7 +364,7 @@ void ArtworkLookup::lookUp(const QList<AlbumQuery>& albums, bool online) {
                 if (cover.status == 404 && !m_cancel)
                     cover = get(manager, serviceUrl(d->coverArtArchive, path + "front-500"), false);
                 if (cover.status != 404 && !cover.error.isEmpty() && error.isEmpty())
-                    error = tr("Couldn't reach Cover Art Archive: %1").arg(cover.error);
+                    error = tr("Couldn't download some covers from the Cover Art Archive.");
                 QString description = group.title;
                 if (!group.artist.isEmpty())
                     description += QStringLiteral(" \u2014 ") + group.artist;

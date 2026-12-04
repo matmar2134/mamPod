@@ -2,10 +2,31 @@
 
 #include <QFileInfo>
 #include <QHash>
+#include <QSet>
 
 #include <algorithm>
 
 namespace mampod {
+
+namespace {
+
+// Taggers sometimes store several artists as "A;B", or the same one twice
+// ("A;A"). Show each artist once.
+QString uniqueArtists(const QString& value) {
+    if (!value.contains(u';')) return value.trimmed();
+    QStringList parts;
+    QSet<QString> seen;
+    for (const QString& part : value.split(u';', Qt::SkipEmptyParts)) {
+        const QString name = part.trimmed();
+        if (!name.isEmpty() && !seen.contains(name.toCaseFolded())) {
+            seen.insert(name.toCaseFolded());
+            parts << name;
+        }
+    }
+    return parts.join(QStringLiteral("; "));
+}
+
+}  // namespace
 
 QList<AlbumGroup> groupAlbums(const IpodSnapshot& library, const QSet<quint64>* only) {
     QList<AlbumGroup> albums;
@@ -14,13 +35,13 @@ QList<AlbumGroup> groupAlbums(const IpodSnapshot& library, const QSet<quint64>* 
     for (const Track& t : library.tracks) {
         if (t.missing || t.album.trimmed().isEmpty()) continue;
         const QString folder = QFileInfo(t.localPath).absolutePath();
-        QString artist = t.albumArtist.trimmed();
+        QString artist = uniqueArtists(t.albumArtist);
         QString key;
         if (artist.isEmpty() && t.compilation) {
             artist = QStringLiteral("Various Artists");
             key = folder.toCaseFolded();  // two compilations can share a name
         } else if (artist.isEmpty()) {
-            artist = t.artist.trimmed();
+            artist = uniqueArtists(t.artist);
         }
         key += QChar(0x1f) + artist.toCaseFolded() + QChar(0x1f) + t.album.simplified().toCaseFolded();
 

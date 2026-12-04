@@ -120,9 +120,13 @@ public:
         searched = true;
         for (const ArtworkCandidate& c : found) addCandidate(c);
         if (!error.isEmpty()) setStatus(error);
-        else if (m_candidates.isEmpty()) setStatus(tr("No artwork found"));
-        else setStatus(currentStatus());
-        if (m_chosen < 0 && !group.hasArtwork()) {
+        else if (m_candidates.isEmpty())
+            setStatus(group.missingArtwork() ? tr("No artwork found") : currentStatus() + tr(" · no other covers found"));
+        else setStatus(currentStatus() + QStringLiteral(" · ") +
+                       plural(m_candidates.size(), "cover found", "covers found"));
+        // Only albums with no artwork at all get a cover picked for them:
+        // replacing the artwork some songs already have is the person's call.
+        if (m_chosen < 0 && group.missingArtwork()) {
             // The first one that isn't blurry: folder images come first, then
             // the closest online match.
             for (int i = 0; i < m_candidates.size(); ++i) {
@@ -163,7 +167,11 @@ private:
         const QSize size = candidate.originalSize;
         QString caption = QStringLiteral("%1 × %2").arg(size.width()).arg(size.height());
         if (candidate.lowResolution()) caption += QStringLiteral(" ⚠");
-        caption += u'\n' + (candidate.source == ArtworkCandidate::Source::Folder ? candidate.description : tr("Online"));
+        // Online: the release title, so similar covers can be told apart.
+        const QString source = candidate.source == ArtworkCandidate::Source::Folder
+                                   ? candidate.description
+                                   : candidate.description.section(QStringLiteral(" — "), 0, 0);
+        caption += u'\n' + button->fontMetrics().elidedText(source, Qt::ElideRight, kTileImage + 16);
         button->setText(caption);
         QString tip = QStringLiteral("<b>%1</b><br>%2 × %3 pixels")
                           .arg(candidate.description.toHtmlEscaped())

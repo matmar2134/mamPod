@@ -2436,9 +2436,16 @@ void LibraryTest::groupsSongsIntoAlbums() {
     song(5, QStringLiteral("B"), {}, QStringLiteral("Hits"), 2001, QStringLiteral("C:/m/h1"), true);
     song(6, QStringLiteral("C"), {}, QStringLiteral("Hits"), 2005, QStringLiteral("C:/m/h2"), true);
     song(7, QStringLiteral("D"), {}, {}, 0, QStringLiteral("C:/m/x"));  // no album: left out
+    // Taggers can store the same album artist twice: "A;A".
+    song(8, QStringLiteral("Arctic Monkeys"), QStringLiteral("Arctic Monkeys;Arctic Monkeys"), QStringLiteral("AM"), 2013,
+         QStringLiteral("C:/m/am"));
+    song(9, QStringLiteral("Arctic Monkeys"), QStringLiteral("Arctic Monkeys"), QStringLiteral("AM"), 2013, QStringLiteral("C:/m/am"));
 
     const auto albums = groupAlbums(library);
-    QCOMPARE(albums.size(), 3);  // Aquemini, and two "Hits"
+    QCOMPARE(albums.size(), 4);  // Aquemini, two "Hits" and AM
+    QVERIFY(std::any_of(albums.begin(), albums.end(), [](const AlbumGroup& a) {
+        return a.album == QStringLiteral("AM") && a.artist == QStringLiteral("Arctic Monkeys") && a.trackIds.size() == 2;
+    }));
     QVERIFY(std::any_of(albums.begin(), albums.end(), [](const AlbumGroup& a) {
         return a.album == QStringLiteral("Aquemini") && a.artist == QStringLiteral("OutKast") &&
                a.trackIds == QList<quint64>({1, 2, 3}) && a.year == 1998 && a.withArtwork == 1 &&

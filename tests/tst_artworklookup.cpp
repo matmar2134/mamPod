@@ -138,6 +138,9 @@ private Q_SLOTS:
         QCOMPARE(finished.size(), 1);
         const auto candidates = found.at(0).at(1).value<QList<ArtworkCandidate>>();
         QCOMPARE(found.at(0).at(2).toString(), QString());
+        // "Second" has no exact title match, and the other titles are by
+        // other artists: nothing is offered rather than a wrong cover.
+        QVERIFY(found.at(1).at(1).value<QList<ArtworkCandidate>>().isEmpty());
         QCOMPARE(candidates.size(), 2);
         QCOMPARE(candidates.at(0).source, ArtworkCandidate::Source::Folder);
         QCOMPARE(candidates.at(0).description, QString("COVER.PNG"));

@@ -6,6 +6,9 @@ namespace mampod {
 
 TrackFilterProxy::TrackFilterProxy(QObject* parent) : QSortFilterProxyModel(parent) {
     setSortRole(TrackTableModel::SortRole);
+    // Qt compares plainly in the "C" locale (common on Linux with LANG=C),
+    // ignoring numeric mode. Use English rules there instead.
+    if (m_collator.locale().language() == QLocale::C) m_collator.setLocale(QLocale(QLocale::English));
     // Natural, case-insensitive ordering: "Album 2" sorts before "Album 10".
     m_collator.setNumericMode(true);
     m_collator.setCaseSensitivity(Qt::CaseInsensitive);

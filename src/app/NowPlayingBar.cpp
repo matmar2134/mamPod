@@ -1,6 +1,10 @@
 #include "app/NowPlayingBar.h"
 
+#include "app/LineIcons.h"
+
 #include <QAudioOutput>
+#include <QEvent>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMediaPlayer>
@@ -16,7 +20,8 @@ namespace mampod {
 
 namespace {
 
-constexpr int kCoverSize = 36;
+constexpr int kCoverSize = 48;
+constexpr int kPlaySize = 34;
 
 QPixmap placeholderCover(const QPalette& palette, qreal dpr) {
     QPixmap pixmap(QSize(kCoverSize, kCoverSize) * dpr);
@@ -61,22 +66,38 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
       m_prev(new QToolButton(this)),
       m_play(new QToolButton(this)),
       m_next(new QToolButton(this)),
-      m_cover(new QLabel(this)),
-      m_title(new QLabel(this)),
-      m_subtitle(new QLabel(this)),
+      m_card(new QFrame(this)),
+      m_cover(new QLabel(m_card)),
+      m_title(new QLabel(m_card)),
+      m_subtitle(new QLabel(m_card)),
       m_elapsed(new QLabel(this)),
       m_position(new QSlider(Qt::Horizontal, this)),
       m_remaining(new QLabel(this)),
       m_volume(new QSlider(Qt::Horizontal, this)) {
     m_player->setAudioOutput(m_audio);
 
-    m_prev->setIcon(style()->standardIcon(QStyle::SP_MediaSkipBackward));
-    m_next->setIcon(style()->standardIcon(QStyle::SP_MediaSkipForward));
     m_prev->setToolTip(tr("Previous"));
     m_next->setToolTip(tr("Next"));
     m_play->setToolTip(tr("Play/Pause (Space)"));
     for (QToolButton* b : {m_prev, m_play, m_next}) b->setAutoRaise(true);
+    for (QToolButton* b : {m_prev, m_next}) {
+        b->setIconSize(QSize(18, 18));
+        b->setFixedSize(32, 32);
+    }
+    // Play is the primary control: a filled accent circle.
+    m_play->setFixedSize(kPlaySize, kPlaySize);
+    m_play->setIconSize(QSize(16, 16));
+    m_play->setObjectName(QStringLiteral("playButton"));
+    m_play->setStyleSheet(QStringLiteral(
+        "QToolButton#playButton { background: palette(highlight); border: none; border-radius: %1px; }"
+        "QToolButton#playButton:hover { background: palette(highlight); border: 2px solid palette(midlight); }"
+        "QToolButton#playButton:disabled { background: palette(mid); }").arg(kPlaySize / 2));
 
+    // The now-playing card lives at the bottom of the sidebar (see infoCard()).
+    m_card->setObjectName(QStringLiteral("nowPlayingCard"));
+    m_card->setStyleSheet(QStringLiteral(
+        "QFrame#nowPlayingCard { border-top: 1px solid palette(mid); }"));
+    m_card->installEventFilter(this);
     m_cover->setFixedSize(kCoverSize, kCoverSize);
     QFont titleFont = m_title->font();
     titleFont.setBold(true);
@@ -98,29 +119,32 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     m_audio->setVolume(m_volume->value() / 100.0f);
 
     auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6, 4, 6, 4);
+    layout->setContentsMargins(10, 6, 12, 6);
+    layout->setSpacing(4);
     layout->addWidget(m_prev);
     layout->addWidget(m_play);
     layout->addWidget(m_next);
-    layout->addSpacing(8);
-    layout->addWidget(m_cover);
-    auto* info = new QWidget(this);
-    info->setMinimumWidth(220);
-    info->setMaximumWidth(420);
-    auto* infoLayout = new QVBoxLayout(info);
-    infoLayout->setContentsMargins(4, 0, 0, 0);
-    infoLayout->setSpacing(0);
-    infoLayout->addWidget(m_title);
-    infoLayout->addWidget(m_subtitle);
-    layout->addWidget(info, 2);
+    layout->addSpacing(16);
     layout->addWidget(m_elapsed);
     layout->addWidget(m_position, 3);
     layout->addWidget(m_remaining);
     layout->addSpacing(8);
-    auto* volumeIcon = new QLabel(this);
-    volumeIcon->setPixmap(style()->standardIcon(QStyle::SP_MediaVolume).pixmap(16, 16));
-    layout->addWidget(volumeIcon);
+    m_volumeIcon = new QLabel(this);
+    layout->addWidget(m_volumeIcon);
     layout->addWidget(m_volume);
+
+    auto* cardLayout = new QHBoxLayout(m_card);
+    cardLayout->setContentsMargins(10, 8, 10, 8);
+    cardLayout->setSpacing(10);
+    cardLayout->addWidget(m_cover);
+    auto* text = new QVBoxLayout;
+    text->setSpacing(1);
+    text->addStretch();
+    text->addWidget(m_title);
+    text->addWidget(m_subtitle);
+    text->addStretch();
+    cardLayout->addLayout(text, 1);
+    updateIcons();
 
     connect(m_prev, &QToolButton::clicked, this, &NowPlayingBar::previous);
     connect(m_play, &QToolButton::clicked, this, &NowPlayingBar::togglePlayPause);
@@ -147,7 +171,8 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
         if (status == QMediaPlayer::EndOfMedia) next();
     });
     connect(m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& message) {
-        m_title->setText(tr("Cannot play: %1").arg(message));
+        m_fullTitle = tr("Cannot play: %1").arg(message);
+        elideCardText();
     });
 
     showIdle();
@@ -175,28 +200,20 @@ void NowPlayingBar::playCurrent() {
     const Track& t = m_queue[m_index];
     if (t.missing) {
         m_player->setSource(QUrl());
-        m_title->setForegroundRole(QPalette::WindowText);
-        m_title->setText(tr("File missing: %1").arg(t.title));
-        m_subtitle->setText(t.artist);
-        m_subtitle->setVisible(!t.artist.isEmpty());
+        setCardText(tr("File missing: %1").arg(t.title), t.artist);
+        m_title->setToolTip(t.localPath);
         m_coverRequest = {};
         updateCover();
-        m_title->setToolTip(t.localPath);
         Q_EMIT currentTrackChanged(t.id);
         updateButtons();
         return;
     }
     m_player->setSource(QUrl::fromLocalFile(t.filePath(m_mountPoint)));
     m_player->play();
-    m_title->setForegroundRole(QPalette::WindowText);
-    m_title->setText(t.title);
     QStringList details;
     if (!t.artist.isEmpty()) details << t.artist;
     if (!t.album.isEmpty()) details << t.album;
-    m_subtitle->setText(details.join(QStringLiteral(" — ")));
-    m_title->setToolTip(t.title);
-    m_subtitle->setToolTip(m_subtitle->text());
-    m_subtitle->setVisible(!details.isEmpty());
+    setCardText(t.title, details.join(QStringLiteral(" — ")));
     m_coverRequest = {m_mountPoint.isEmpty(), t.hasArtwork ? t.id : 0, t.localPath, t.sourceModifiedMs};
     updateCover();
     Q_EMIT currentTrackChanged(t.id);
@@ -250,7 +267,11 @@ quint64 NowPlayingBar::currentTrackId() const {
 }
 
 void NowPlayingBar::updateButtons() {
-    m_play->setIcon(style()->standardIcon(isPlaying() ? QStyle::SP_MediaPause : QStyle::SP_MediaPlay));
+    const QColor glyph = palette().color(QPalette::HighlightedText);
+    const LineIcon state = isPlaying() ? LineIcon::Pause : LineIcon::Play;
+    QIcon play;
+    for (qreal dpr : {1.0, 2.0}) play.addPixmap(lineIconPixmap(state, glyph, 16, dpr));
+    m_play->setIcon(play);
     const bool active = m_index >= 0;
     m_prev->setEnabled(active);
     m_next->setEnabled(active);
@@ -270,13 +291,49 @@ void NowPlayingBar::setCoverCache(CoverCache* cache) {
 }
 
 void NowPlayingBar::showIdle() {
-    m_title->setForegroundRole(QPalette::PlaceholderText);
-    m_title->setText(tr("Not playing"));
-    m_title->setToolTip({});
-    m_subtitle->clear();
-    m_subtitle->setToolTip({});
-    m_subtitle->hide();  // centres "Not playing" next to the cover
+    setCardText({}, {});
+    m_card->hide();  // nothing playing: give the sidebar its space back
     m_coverRequest = {};
+    updateCover();
+}
+
+void NowPlayingBar::setCardText(const QString& title, const QString& subtitle) {
+    m_fullTitle = title;
+    m_fullSubtitle = subtitle;
+    m_title->setToolTip(title);
+    m_subtitle->setToolTip(subtitle);
+    m_subtitle->setVisible(!subtitle.isEmpty());
+    m_card->setVisible(!title.isEmpty());
+    elideCardText();
+}
+
+void NowPlayingBar::elideCardText() {
+    const int width = qMax(0, m_title->width());
+    m_title->setText(m_title->fontMetrics().elidedText(m_fullTitle, Qt::ElideRight, width));
+    m_subtitle->setText(m_subtitle->fontMetrics().elidedText(m_fullSubtitle, Qt::ElideRight, width));
+}
+
+bool NowPlayingBar::eventFilter(QObject* watched, QEvent* event) {
+    if (watched == m_card && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
+        QMetaObject::invokeMethod(this, &NowPlayingBar::elideCardText, Qt::QueuedConnection);
+    return QWidget::eventFilter(watched, event);
+}
+
+void NowPlayingBar::changeEvent(QEvent* event) {
+    QWidget::changeEvent(event);
+    if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) updateIcons();
+}
+
+QWidget* NowPlayingBar::infoCard() const {
+    return m_card;
+}
+
+void NowPlayingBar::updateIcons() {
+    if (!m_volumeIcon) return;  // still constructing
+    m_prev->setIcon(lineIcon(LineIcon::Previous, palette(), 18));
+    m_next->setIcon(lineIcon(LineIcon::Next, palette(), 18));
+    m_volumeIcon->setPixmap(lineIcon(LineIcon::Volume, palette(), 16).pixmap(16, 16));
+    updateButtons();
     updateCover();
 }
 

@@ -4,6 +4,7 @@
 
 #include "app/BackupsDialog.h"
 #include "app/DeviceSummaryPage.h"
+#include "app/LineIcons.h"
 #include "app/NowPlayingBar.h"
 #include "app/PlaylistSidebar.h"
 #include "app/SmartPlaylistDialog.h"
@@ -276,7 +277,35 @@ void MainWindow::changeEvent(QEvent* event) {
     if (m_table && (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange ||
                     event->type() == QEvent::ThemeChange)) {
         updateTablePalette();
+        updateToolbarStyle();
     }
+}
+
+void MainWindow::updateToolbarStyle() {
+    if (!m_toolbar) return;
+    const QPalette pal = palette();
+    m_reloadAction->setIcon(lineIcon(LineIcon::Reload, pal));
+    m_ejectAction->setIcon(lineIcon(LineIcon::Eject, pal));
+    m_addFilesAction->setIcon(lineIcon(LineIcon::Add, pal));
+    m_syncAction->setIcon(lineIcon(LineIcon::Sync, pal));
+    QPalette muted = pal;
+    muted.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+    if (m_searchIcon) m_searchIcon->setIcon(lineIcon(LineIcon::Search, muted));
+
+    const auto rgba = [](QColor color, qreal alpha) {
+        return QStringLiteral("rgba(%1, %2, %3, %4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(alpha);
+    };
+    const QColor text = pal.color(QPalette::WindowText);
+    // Flat, rounded buttons that only show a surface on hover, and a pill-shaped search field.
+    m_toolbar->setStyleSheet(QStringLiteral(
+        "QToolBar#mainToolbar { border: none; border-bottom: 1px solid %1; padding: 5px 8px; spacing: 4px; }"
+        "QToolBar#mainToolbar > QToolButton { border: none; border-radius: 6px; padding: 5px 9px; }"
+        "QToolBar#mainToolbar > QToolButton:hover { background: %2; }"
+        "QToolBar#mainToolbar > QToolButton:pressed { background: %3; }"
+        "QLineEdit#searchField { border: 1px solid %1; border-radius: 14px; padding: 4px 8px; background: %4; }"
+        "QLineEdit#searchField:focus { border-color: %5; }")
+        .arg(rgba(text, 0.14), rgba(text, 0.09), rgba(text, 0.16), pal.color(QPalette::Base).name(),
+             pal.color(QPalette::Highlight).name()));
 }
 
 MainWindow::~MainWindow() {
@@ -307,14 +336,11 @@ void MainWindow::buildActions() {
             loadDevice(m_deviceCombo->currentData().toString());
         }
     }, QKeySequence::Refresh);
-    m_reloadAction->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
     m_renameDeviceAction = make(tr("&Rename iPod…"), &MainWindow::renameDevice);
     m_syncAction = make(tr("Sync &iPod…"), &MainWindow::planSync);
-    m_syncAction->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
     m_syncSettingsAction = make(tr("&Sync Settings…"), &MainWindow::requestSyncSettings);
 
     m_addFilesAction = make(tr("&Add Songs…"), &MainWindow::chooseFilesToAdd, QKeySequence(tr("Ctrl+Shift+A")));
-    m_addFilesAction->setIcon(style()->standardIcon(QStyle::SP_FileDialogNewFolder));
     m_addFolderAction = make(tr("Add &Folder…"), &MainWindow::chooseFolderToAdd);
     m_addLibraryFolderAction = make(tr("Add Folder to Library…"), &MainWindow::chooseLibraryFolder);
     m_rescanLibraryAction = make(tr("Rescan Library"), [this] {
@@ -375,7 +401,6 @@ void MainWindow::buildActions() {
     m_backupsAction = make(tr("Back&ups…"), &MainWindow::showBackups);
     m_rebuildAction = make(tr("Rebuild &Database…"), &MainWindow::rebuildDatabase);
     m_ejectAction = make(tr("&Eject"), &MainWindow::ejectDevice, QKeySequence(tr("Ctrl+E")));
-    m_ejectAction->setIcon(style()->standardIcon(QStyle::SP_DialogCloseButton));
     m_preferencesAction = make(tr("Pre&ferences…"), &MainWindow::showPreferences, QKeySequence::Preferences);
     if (m_preferencesAction->shortcut().isEmpty()) m_preferencesAction->setShortcut(QKeySequence(tr("Ctrl+,")));
 }
@@ -457,9 +482,15 @@ void MainWindow::buildUi() {
 
     // --- Toolbar -----------------------------------------------------------
     QToolBar* toolbar = addToolBar(tr("Main"));
+    m_toolbar = toolbar;
+    toolbar->setObjectName(QStringLiteral("mainToolbar"));
     toolbar->setMovable(false);
     toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    toolbar->addWidget(new QLabel(tr(" Device: "), toolbar));
+    toolbar->setIconSize(QSize(16, 16));
+    auto* deviceLabel = new QLabel(tr("Device"), toolbar);
+    deviceLabel->setForegroundRole(QPalette::PlaceholderText);
+    deviceLabel->setContentsMargins(4, 0, 6, 0);
+    toolbar->addWidget(deviceLabel);
     m_deviceCombo = new QComboBox(toolbar);
     m_deviceCombo->setMinimumContentsLength(14);
     m_deviceCombo->setPlaceholderText(tr("No iPod connected"));
@@ -478,7 +509,11 @@ void MainWindow::buildUi() {
     m_search->setPlaceholderText(tr("Search songs, artists, albums…"));
     m_search->setClearButtonEnabled(true);
     m_search->setMaximumWidth(320);
+    m_search->setMinimumWidth(220);
+    m_search->setObjectName(QStringLiteral("searchField"));
+    m_searchIcon = m_search->addAction(QIcon(), QLineEdit::LeadingPosition);
     toolbar->addWidget(m_search);
+    updateToolbarStyle();
 
     auto* focusSearch = new QAction(this);
     focusSearch->setShortcut(QKeySequence::Find);
@@ -700,6 +735,9 @@ void MainWindow::buildUi() {
 
     m_player = new NowPlayingBar(this);
     m_player->setCoverCache(m_coverCache);
+    // The playing song's cover and title sit at the bottom of the sidebar.
+    if (auto* sidebarLayout = qobject_cast<QVBoxLayout*>(m_playlists->parentWidget()->layout()))
+        sidebarLayout->addWidget(m_player->infoCard());
     connect(playPause, &QAction::triggered, m_player, &NowPlayingBar::togglePlayPause);
     connect(m_player, &NowPlayingBar::currentTrackChanged, this, [this](quint64 id) {
         if (m_snapshot && m_player->mountPoint() == m_snapshot->device.mountPoint &&

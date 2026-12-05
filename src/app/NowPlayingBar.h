@@ -8,6 +8,7 @@
 #include <QWidget>
 
 class QAudioOutput;
+class QFrame;
 class QLabel;
 class QMediaPlayer;
 class QSlider;
@@ -24,6 +25,9 @@ public:
     // Plays `queue` starting at `start`. Files are read from `mountPoint`.
     // Shows the playing song's cover from `cache`.
     void setCoverCache(CoverCache* cache);
+    // The cover, title and artist of the playing song. Hidden when idle; the
+    // main window places it at the bottom of the sidebar.
+    QWidget* infoCard() const;
     void playQueue(const QVector<Track>& queue, int start, const QString& mountPoint);
     void togglePlayPause();
     void next();
@@ -38,10 +42,17 @@ public:
 Q_SIGNALS:
     void currentTrackChanged(quint64 trackId);  // 0 when stopped
 
+protected:
+    bool eventFilter(QObject* watched, QEvent* event) override;
+    void changeEvent(QEvent* event) override;
+
 private:
     void playCurrent();
     void updateButtons();
     void showIdle();
+    void setCardText(const QString& title, const QString& subtitle);
+    void elideCardText();
+    void updateIcons();
     void updateCover();
     static QString formatTime(qint64 ms);
 
@@ -50,6 +61,7 @@ private:
     QToolButton* m_prev;
     QToolButton* m_play;
     QToolButton* m_next;
+    QFrame* m_card;
     QLabel* m_cover;
     QLabel* m_title;
     QLabel* m_subtitle;
@@ -57,6 +69,9 @@ private:
     QSlider* m_position;
     QLabel* m_remaining;
     QSlider* m_volume;
+    QLabel* m_volumeIcon = nullptr;
+    QString m_fullTitle;
+    QString m_fullSubtitle;
 
     QVector<Track> m_queue;
     int m_index = -1;

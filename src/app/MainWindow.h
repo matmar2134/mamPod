@@ -20,6 +20,7 @@ class QAction;
 class QComboBox;
 class QImage;
 class QLabel;
+class QPushButton;
 class QLineEdit;
 class QMenu;
 class QProgressDialog;
@@ -108,6 +109,8 @@ private:
 
     // Actions
     void selectPlaylist(int row);
+    void playSidebarPlaylist(int row, bool shuffle);
+    void updatePlaylistHeader(const Playlist& playlist);
     void updateStatus();
     void updateActions();
     void showArtworkFor(quint64 trackId);
@@ -190,6 +193,11 @@ private:
     BrowseView m_libraryView = BrowseView::Albums;
     BrowseView m_deviceView = BrowseView::DeviceSummary;
     DeviceSummaryPage* m_summaryPage = nullptr;
+    QWidget* m_playlistHeader = nullptr;
+    QLabel* m_playlistTitle = nullptr;
+    QLabel* m_playlistCount = nullptr;
+    QPushButton* m_playlistPlay = nullptr;
+    QPushButton* m_playlistShuffle = nullptr;
     QStackedWidget* m_browseStack = nullptr;
     QTabBar* m_browseTabs = nullptr;
     QWidget* m_browsePages[2][5] = {};

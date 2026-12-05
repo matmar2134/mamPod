@@ -1,5 +1,4 @@
-#include "app/AlbumCategoryPage.h"
-#include <random>
+﻿#include "app/AlbumCategoryPage.h"
 #include "app/MainWindow.h"
 
 #include "app/BackupsDialog.h"
@@ -558,6 +557,7 @@ void MainWindow::buildUi() {
             selectPlaylist(m_playlists->row(item));
         }
     });
+    connect(m_playlists, &PlaylistSidebar::playRequested, this, [this](int row) { playSidebarPlaylist(row, false); });
     connect(m_playlists, &QWidget::customContextMenuRequested, this, &MainWindow::showPlaylistMenu);
     connect(m_playlists, &PlaylistSidebar::filesDropped, this,
             [this](bool library, quint64 playlistId, const QStringList& paths) {
@@ -691,6 +691,35 @@ void MainWindow::buildUi() {
         "QTabBar::tab:selected { background: palette(highlight); color: palette(highlighted-text); }"));
     m_browseTabs->hide();
     contentLayout->addWidget(m_browseTabs, 0, Qt::AlignHCenter);
+    m_playlistHeader = new QWidget(content);
+    m_playlistHeader->setObjectName(QStringLiteral("playlistHeader"));
+    auto* playlistLayout = new QHBoxLayout(m_playlistHeader);
+    playlistLayout->setContentsMargins(12, 5, 12, 5);
+    m_playlistTitle = new QLabel(m_playlistHeader);
+    m_playlistTitle->setTextFormat(Qt::PlainText);
+    auto titleFont = m_playlistTitle->font();
+    titleFont.setBold(true);
+    m_playlistTitle->setFont(titleFont);
+    m_playlistCount = new QLabel(m_playlistHeader);
+    m_playlistCount->setObjectName(QStringLiteral("playlistSongCount"));
+    playlistLayout->addWidget(m_playlistTitle);
+    playlistLayout->addWidget(m_playlistCount);
+    playlistLayout->addStretch();
+    m_playlistPlay = new QPushButton(tr("Play"), m_playlistHeader);
+    m_playlistPlay->setObjectName(QStringLiteral("playlistPlay"));
+    m_playlistShuffle = new QPushButton(tr("Shuffle"), m_playlistHeader);
+    for (auto* button : {m_playlistPlay, m_playlistShuffle}) {
+        button->setStyleSheet(QStringLiteral(
+            "QPushButton { background: palette(alternate-base); border: 1px solid palette(mid);"
+            " border-radius: 12px; padding: 4px 12px; }"
+            "QPushButton:hover { background: palette(midlight); }"));
+        playlistLayout->addWidget(button);
+        connect(button, &QPushButton::clicked, this, [this, button] {
+            playSidebarPlaylist(m_playlists->currentRow(), button == m_playlistShuffle);
+        });
+    }
+    m_playlistHeader->hide();
+    contentLayout->addWidget(m_playlistHeader);
     m_browseStack = new QStackedWidget(content);
     m_browseStack->setObjectName(QStringLiteral("browseStack"));
     m_browseStack->addWidget(m_table);
@@ -1364,6 +1393,7 @@ void MainWindow::showBrowseView(BrowseView view, bool playlist) {
         }
     }
     m_browseStack->setCurrentWidget(page);
+    m_playlistHeader->hide();
     if (page != m_table) m_artwork->hide();
     else if (m_artworkTrackId) m_artwork->show();
     filterBrowsePage(m_search->text());
@@ -1426,6 +1456,10 @@ void MainWindow::rebuildSidebar() {
             item->setData(PlaylistSidebar::PlaylistIndexRole, index);
             item->setData(PlaylistSidebar::PlaylistIdRole, QVariant::fromValue(playlist.id));
             item->setData(PlaylistSidebar::PlaylistKindRole, static_cast<int>(playlist.kind));
+            const bool deviceSongs = !source->device.isLibrary && !deviceRow && browse.isValid() &&
+                                     browse.toInt() == static_cast<int>(BrowseView::Songs);
+            item->setData(PlaylistSidebar::PlayableRole, deviceSongs || playlist.kind == Playlist::Kind::Normal ||
+                                                                       playlist.kind == Playlist::Kind::Smart);
             item->setData(PlaylistSidebar::EditableRole, playlist.isEditable());
             item->setData(PlaylistSidebar::LibraryRole, device.isLibrary);
             item->setData(PlaylistSidebar::MasterRole, master);
@@ -1594,12 +1628,7 @@ QVector<Track> MainWindow::tracksForIds(const QList<quint64>& trackIds) const {
 void MainWindow::playBrowseTracks(const QList<quint64>& trackIds, int start, bool shuffle) {
     auto tracks = tracksForIds(trackIds);
     if (tracks.isEmpty()) return;
-    if (shuffle) {
-        std::mt19937 generator(std::random_device{}());
-        std::shuffle(tracks.begin(), tracks.end(), generator);
-        start = 0;
-    }
-    m_player->playQueue(tracks, qBound(0, start, int(tracks.size()) - 1), m_snapshot->device.mountPoint);
+    m_player->playQueue(tracks, qBound(0, start, int(tracks.size()) - 1), m_snapshot->device.mountPoint, shuffle);
 }
 
 QVector<Track> MainWindow::visibleTracks() const {
@@ -1621,6 +1650,30 @@ QList<quint64> MainWindow::ids(const QVector<Track>& tracks) const {
 
 // --- Actions -----------------------------------------------------------------
 
+void MainWindow::playSidebarPlaylist(int row, bool shuffle) {
+    const auto* item = m_playlists->item(row);
+    if (!item || !item->data(PlaylistSidebar::PlaylistIndexRole).isValid()) return;
+    const auto source = item->data(PlaylistSidebar::LibraryRole).toBool() ? m_librarySnapshot : m_deviceSnapshot;
+    const int index = item->data(PlaylistSidebar::PlaylistIndexRole).toInt();
+    if (!source || index < 0 || index >= source->playlists.size()) return;
+    const auto& playlist = source->playlists.at(index);
+    QVector<Track> tracks;
+    tracks.reserve(playlist.trackIndexes.size());
+    for (int trackIndex : playlist.trackIndexes) tracks.append(source->tracks.at(trackIndex));
+    if (!tracks.isEmpty()) m_player->playQueue(tracks, 0, source->device.mountPoint, shuffle);
+}
+
+void MainWindow::updatePlaylistHeader(const Playlist& playlist) {
+    qint64 duration = 0;
+    for (int index : playlist.trackIndexes) duration += m_snapshot->tracks.at(index).lengthMs;
+    m_playlistTitle->setText(playlist.name);
+    m_playlistCount->setText(tr("%1, %2 min").arg(songs(int(playlist.trackIndexes.size())))
+                                             .arg(duration / 60000));
+    m_playlistPlay->setEnabled(!playlist.trackIndexes.isEmpty());
+    m_playlistShuffle->setEnabled(m_playlistPlay->isEnabled());
+    m_playlistHeader->show();
+}
+
 void MainWindow::selectPlaylist(int row) {
     const QListWidgetItem* item = m_playlists->item(row);
     if (!item || !item->data(PlaylistSidebar::PlaylistIndexRole).isValid()) return;
@@ -1637,6 +1690,7 @@ void MainWindow::selectPlaylist(int row) {
     if (deviceRoot && m_rebuildingSidebar && m_browseSettings.options().navigation == BrowseNavigation::Switcher)
         view = m_deviceView;
     showBrowseView(view, !browse.isValid());
+    if (songsViewActive() && !browse.isValid()) updatePlaylistHeader(pl);
     if (m_displayedSnapshot != m_snapshot || m_displayedPlaylist != index) {
         // A newer version of the list on screen (after an edit, an add or a
         // scan): keep the selection, the current song and the scroll position.
@@ -3043,7 +3097,14 @@ void MainWindow::showPlaylistMenu(const QPoint& pos) {
         m_playlists->setCurrentItem(item);
     }
     QMenu menu(this);
-    if (m_playlists->currentItem() && m_playlists->currentItem()->data(PlaylistSidebar::DeviceRowRole).toBool())
+    const auto* current = m_playlists->currentItem();
+    if (current && current->data(PlaylistSidebar::PlayableRole).toBool()) {
+        const int row = m_playlists->currentRow();
+        menu.addAction(tr("Play"), this, [this, row] { playSidebarPlaylist(row, false); });
+        menu.addAction(tr("Shuffle"), this, [this, row] { playSidebarPlaylist(row, true); });
+        menu.addSeparator();
+    }
+    if (current && current->data(PlaylistSidebar::DeviceRowRole).toBool())
         menu.addAction(m_ejectAction);
     menu.addAction(m_newPlaylistAction);
     menu.addAction(m_newSmartPlaylistAction);

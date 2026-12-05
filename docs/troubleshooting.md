@@ -29,6 +29,8 @@
 
 ## Data and uninstalling
 
+mamPod checks api.github.com for updates at most once every 24 hours after startup. Turn off **Check for updates automatically** under **Edit → Preferences…** if you prefer to check manually.
+
 mamPod keeps its data in `%LOCALAPPDATA%\mamPod`:
 
 | Folder or file | What it holds |

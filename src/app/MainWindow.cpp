@@ -21,6 +21,7 @@
 #include "library/Plural.h"
 #include "library/TrackFilterProxy.h"
 #include "library/TrackTableModel.h"
+#include "library/UpdateChecker.h"
 #include "media/TagReader.h"
 #include "media/Transcoder.h"
 
@@ -223,6 +224,8 @@ MainWindow::MainWindow(QWidget* parent)
     buildActions();
     buildMenus();
     buildUi();
+    m_updateChecker = new UpdateChecker(this);
+    QTimer::singleShot(4000, this, [this] { checkForUpdates(false); });
     connectSession();
     connectLibrary();
     m_library->moveToThread(m_libraryThread);
@@ -422,6 +425,7 @@ void MainWindow::buildMenus() {
         QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/matmar2134/mamPod/releases")));
     });
     help->addSeparator();
+    m_checkUpdatesAction = help->addAction(tr("Check for Updates…"), this, [this] { checkForUpdates(true); });
     help->addAction(tr("&About mamPod"), this, &MainWindow::showAbout);
     help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
 }
@@ -2270,6 +2274,73 @@ void MainWindow::showPreferences() {
         p.applyTheme();
     });
     dialog->show();
+}
+
+void MainWindow::checkForUpdates(bool manual) {
+    QSettings settings;
+    if (!manual && !UpdateChecker::automaticCheckDue(
+                       settings, Preferences::load().checkForUpdatesAutomatically,
+                       QDateTime::currentDateTimeUtc())) {
+        return;
+    }
+
+    if (manual) m_checkUpdatesAction->setEnabled(false);
+    m_updateChecker->check(settings, [this, manual](const UpdateChecker::Result& result) {
+        using Status = UpdateChecker::Status;
+        if (manual) {
+            m_checkUpdatesAction->setEnabled(true);
+            auto* message = new QMessageBox(this);
+            message->setAttribute(Qt::WA_DeleteOnClose);
+            message->setWindowTitle(tr("Check for Updates"));
+            message->setTextFormat(Qt::PlainText);
+            if (result.status == Status::Available) {
+                message->setText(tr("mamPod %1 is available").arg(result.release.version));
+                auto* download = message->addButton(tr("Download"), QMessageBox::ActionRole);
+                connect(download, &QPushButton::clicked, message, [url = result.release.url] {
+                    QDesktopServices::openUrl(url);
+                });
+                message->setStandardButtons(QMessageBox::Close);
+            } else if (result.status == Status::UpToDate) {
+                message->setText(tr("mamPod is up to date."));
+            } else {
+                message->setIcon(QMessageBox::Warning);
+                message->setText(tr("Couldn't check for updates."));
+                message->setInformativeText(result.reason);
+            }
+            message->open();
+            return;
+        }
+
+        if (result.status != Status::Available ||
+            !Preferences::load().checkForUpdatesAutomatically ||
+            UpdateChecker::isSkipped(QSettings(), result.release.version)) {
+            return;
+        }
+
+        auto* notice = new QWidget(statusBar());
+        auto* row = new QHBoxLayout(notice);
+        row->setContentsMargins(0, 0, 0, 0);
+        auto* label = new QLabel(tr("mamPod %1 is available").arg(result.release.version), notice);
+        label->setTextFormat(Qt::PlainText);
+        row->addWidget(label);
+
+        auto* download = new QPushButton(tr("Download"), notice);
+        auto* skip = new QPushButton(tr("Skip This Version"), notice);
+        auto* close = new QPushButton(tr("Close"), notice);
+        row->addWidget(download);
+        row->addWidget(skip);
+        row->addWidget(close);
+        connect(download, &QPushButton::clicked, notice, [url = result.release.url] {
+            QDesktopServices::openUrl(url);
+        });
+        connect(skip, &QPushButton::clicked, notice, [notice, version = result.release.version] {
+            QSettings settings;
+            UpdateChecker::skipVersion(settings, version);
+            notice->deleteLater();
+        });
+        connect(close, &QPushButton::clicked, notice, &QWidget::deleteLater);
+        statusBar()->addPermanentWidget(notice);
+    });
 }
 
 void MainWindow::showAbout() {

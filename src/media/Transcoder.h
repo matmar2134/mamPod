@@ -4,6 +4,8 @@
 
 #include <QString>
 
+#include <atomic>
+
 namespace mampod {
 
 // Converts audio the iPod cannot play (FLAC, Ogg Vorbis, Opus, WMA, APE,
@@ -19,6 +21,9 @@ public:
 
     // MAMPOD_FFMPEG, then ffmpeg next to mamPod.exe or on PATH. Empty if not found.
     static QString ffmpegPath();
+
+    static std::optional<double> analyzeVolume(const QString& input, const std::atomic<bool>& cancel,
+                                               QString* error);
 
     // Converts `input` into a new .m4a file in `outputDir`. Returns its path,
     // or an empty string with `error` set.

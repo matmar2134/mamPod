@@ -336,6 +336,15 @@ void MainWindow::buildActions() {
     m_playAction = make(tr("&Play"), &MainWindow::playSelected);
     m_editAction = make(tr("Song &Info…"), &MainWindow::editSelected, QKeySequence(tr("Ctrl+I")));
     m_removeExtraCopiesAction = make(tr("Remove E&xtra Copies\u2026"), &MainWindow::removeExtraCopies);
+    m_analyzeVolumeAction = make(tr("Analyze Volume\u2026"), [this] {
+        const auto selected = ids(selectedTracks());
+        const QString message = selected.isEmpty()
+            ? tr("Analyze all library songs that are missing volume information?")
+            : tr("Analyze the selected songs that are missing volume information?");
+        if (QMessageBox::question(this, tr("Analyze Volume"), message) != QMessageBox::Yes) return;
+        startLibraryJob(tr("Analyzing volume\u2026"));
+        QMetaObject::invokeMethod(m_library, [library = m_library, selected] { library->analyzeVolume(selected); });
+    });
     m_findArtworkAction = make(tr("Find Album &Artwork…"), [this] { findArtwork(false); });
     m_albumInfoAction = make(tr("Look Up Album I&nfo…"), [this] { showAlbumInfoDialog(false); });
     m_deleteAction = make(tr("&Delete from iPod…"), &MainWindow::deleteSelected);
@@ -389,6 +398,7 @@ void MainWindow::buildMenus() {
     edit->addAction(m_removeFromPlaylistAction);
     edit->addAction(m_deleteAction);
     edit->addAction(m_removeExtraCopiesAction);
+    edit->addAction(m_analyzeVolumeAction);
     edit->addAction(m_findArtworkAction);
     edit->addAction(m_albumInfoAction);
     edit->addSeparator();
@@ -786,7 +796,9 @@ void MainWindow::connectLibrary() {
         }
         // Check the folders for new, changed and missing files in the
         // background, without a progress window.
-        if (!folders.isEmpty() && !m_libraryBusy) {
+        const bool needsVolumeTags = std::any_of(snapshot->tracks.cbegin(), snapshot->tracks.cend(),
+                                               [](const Track& t) { return !t.volumeTagsChecked && !t.missing; });
+        if ((!folders.isEmpty() || needsVolumeTags) && !m_libraryBusy) {
             startLibraryJob(tr("Checking library folders…"), true, true);
             QMetaObject::invokeMethod(m_library, &LibrarySession::rescan);
         }
@@ -879,6 +891,15 @@ void MainWindow::connectLibrary() {
         if (!result.ok || !result.warnings.isEmpty()) {
             showResultDetails(this, tr("Library Changes"), result.message, result.warnings, QMessageBox::Warning);
         }
+        planSyncOnConnect();
+    });
+    connect(m_library, &LibrarySession::volumeAnalyzed, this, [this](const ChangeResult& result,
+                                                                    const SnapshotPtr& snapshot) {
+        if (snapshot) showSnapshot(snapshot);
+        finishLibraryJob();
+        statusBar()->showMessage(result.message, 10000);
+        if (!result.ok || !result.warnings.isEmpty())
+            showResultDetails(this, tr("Analyze Volume"), result.message, result.warnings, QMessageBox::Warning);
         planSyncOnConnect();
     });
     connect(m_library, &LibrarySession::artworkChecked, this, [this](int, const SnapshotPtr& snapshot) {
@@ -1191,6 +1212,8 @@ void MainWindow::updateActions() {
     const bool hasSelection = open && m_table->selectionModel()->hasSelection();
     const Playlist* pl = open ? currentPlaylist() : nullptr;
     m_removeExtraCopiesAction->setEnabled(writable && library && pl && pl->kind == Playlist::Kind::Duplicates);
+    m_analyzeVolumeAction->setEnabled(m_snapshot && m_snapshot == m_librarySnapshot &&
+                                      m_librarySnapshot->device.canWrite && !m_libraryBusy);
     m_findArtworkAction->setEnabled(m_librarySnapshot && m_librarySnapshot->device.canWrite && !m_libraryBusy);
     m_albumInfoAction->setEnabled(m_findArtworkAction->isEnabled());
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
@@ -1383,15 +1406,16 @@ void MainWindow::addLibrarySongsToIpod(const QList<quint64>& trackIds, quint64 p
     if (!m_librarySnapshot || !m_deviceSnapshot || !m_deviceSnapshot->device.canWrite ||
         m_busy || trackIds.isEmpty()) return;
     const QSet<quint64> wanted(trackIds.begin(), trackIds.end());
-    QHash<quint64, QString> files;
+    QHash<quint64, const Track*> files;
     for (const Track& track : m_librarySnapshot->tracks) {
-        if (!track.missing && !track.localPath.isEmpty() && wanted.contains(track.id)) files.insert(track.id, track.localPath);
+        if (!track.missing && !track.localPath.isEmpty() && wanted.contains(track.id)) files.insert(track.id, &track);
     }
     ChangeSet set;
     for (quint64 id : trackIds) {
         if (const auto file = files.constFind(id); file != files.cend()) {
-            set.addFiles << *file;
+            set.addFiles << (*file)->localPath;
             set.addLibraryIds << id;
+            set.addVolumeGains << (*file)->volumeGainDb;
         }
     }
     if (set.addFiles.isEmpty()) {

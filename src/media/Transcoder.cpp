@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QStandardPaths>
 #include <QUuid>
 
@@ -67,6 +68,54 @@ QString Transcoder::ffmpegPath() {
         if (QFileInfo(candidate).isExecutable()) return candidate;
     }
     return QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
+}
+
+std::optional<double> Transcoder::analyzeVolume(const QString& input, const std::atomic<bool>& cancel,
+                                                QString* error) {
+    if (cancel) return {};
+    const QString ffmpeg = ffmpegPath();
+    if (ffmpeg.isEmpty()) {
+        *error = QStringLiteral("ffmpeg was not found");
+        return {};
+    }
+    const QStringList args = {QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"), QStringLiteral("-nostats"),
+                              QStringLiteral("-xerror"), QStringLiteral("-v"), QStringLiteral("info"),
+                              QStringLiteral("-filter_threads"), QStringLiteral("1"),
+                              QStringLiteral("-threads"), QStringLiteral("1"),
+                              QStringLiteral("-protocol_whitelist"), QStringLiteral("file"),
+                              QStringLiteral("-i"), input,
+                              QStringLiteral("-map"), QStringLiteral("0:a:0"),
+                              QStringLiteral("-af"), QStringLiteral("ebur128=framelog=verbose"),
+                              QStringLiteral("-c:a"), QStringLiteral("pcm_s16le"),
+                              QStringLiteral("-f"), QStringLiteral("null"), QStringLiteral("-")};
+    QProcess process;
+    process.setStandardOutputFile(QProcess::nullDevice());
+    process.start(ffmpeg, args);
+    if (!process.waitForStarted(10000)) {
+        *error = QStringLiteral("could not start ffmpeg");
+        return {};
+    }
+    while (process.state() != QProcess::NotRunning) {
+        if (cancel) {
+            process.kill();
+            process.waitForFinished();
+            return {};
+        }
+        process.waitForFinished(100);
+    }
+
+    const QString log = QString::fromLocal8Bit(process.readAllStandardError());
+    if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0) {
+        *error = QStringLiteral("analysis failed: %1").arg(log.trimmed().section(u'\n', -1));
+        return {};
+    }
+    static const QRegularExpression integrated(QStringLiteral(R"(Integrated loudness:\s+I:\s+(-?\d+(?:\.\d+)?) LUFS)"));
+    const auto match = integrated.match(log);
+    if (!match.hasMatch() || match.captured(1).toDouble() <= -70.0) {
+        *error = QStringLiteral("could not measure loudness");
+        return {};
+    }
+    return -18.0 - match.captured(1).toDouble();
 }
 
 QString Transcoder::convert(const QString& input, const QString& outputDir, const AddOptions& options,

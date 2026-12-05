@@ -3,11 +3,18 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QRegularExpression>
 
+#include <algorithm>
+#include <cmath>
+
+#include <taglib/apetag.h>
 #include <taglib/audioproperties.h>
 #include <taglib/fileref.h>
 #include <taglib/mp4file.h>
 #include <taglib/mp4properties.h>
+#include <taglib/mp4tag.h>
+#include <taglib/mpegfile.h>
 #include <taglib/tag.h>
 #include <taglib/tpropertymap.h>
 #include <taglib/tvariant.h>
@@ -22,6 +29,51 @@ QString toQString(const TagLib::String& s) {
 QString property(const TagLib::PropertyMap& map, const char* key) {
     const auto it = map.find(key);
     return it == map.end() || it->second.isEmpty() ? QString() : toQString(it->second.front());
+}
+
+std::optional<double> replayGain(QString text) {
+    if (text.endsWith(QLatin1String("dB"), Qt::CaseInsensitive)) text.chop(2);
+    static const QRegularExpression decimal(QStringLiteral(R"(^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$)"));
+    text = text.trimmed();
+    if (!decimal.match(text).hasMatch()) return {};
+    bool ok = false;
+    const double gain = text.toDouble(&ok);
+    return ok && std::isfinite(gain) ? std::optional<double>(gain) : std::nullopt;
+}
+
+std::optional<double> iTunesGain(const QString& text) {
+    static const QRegularExpression whitespace(QStringLiteral(R"(\s+)"));
+    const auto words = text.split(whitespace, Qt::SkipEmptyParts);
+    if (words.size() != 10) return {};
+    static const QRegularExpression hexWord(QStringLiteral("^[0-9a-fA-F]{8}$"));
+    for (const auto& word : words) {
+        if (!hexWord.match(word).hasMatch()) return {};
+    }
+    // The first pair holds Sound Check's adjustment for the two channels.
+    const uint value = std::max(words[0].toUInt(nullptr, 16), words[1].toUInt(nullptr, 16));
+    if (value == 0) return {};
+    return -10.0 * std::log10(value / 1000.0);
+}
+
+QString mp4Freeform(const TagLib::MP4::Tag& tag, const char* key) {
+    const auto values = tag.item(key).toStringList();
+    return values.isEmpty() ? QString() : toQString(values.front());
+}
+
+std::optional<double> readGain(const TagLib::FileRef& file, const TagLib::PropertyMap& props) {
+    if (auto gain = replayGain(property(props, "REPLAYGAIN_TRACK_GAIN"))) return gain;
+    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file.file()); mpeg && mpeg->hasAPETag()) {
+        const auto ape = mpeg->APETag()->properties();
+        if (auto gain = replayGain(property(ape, "REPLAYGAIN_TRACK_GAIN"))) return gain;
+    }
+    if (const auto* mp4 = dynamic_cast<const TagLib::MP4::File*>(file.file())) {
+        if (const auto* tag = mp4->tag()) {
+            if (auto gain = replayGain(mp4Freeform(*tag, "----:com.apple.iTunes:replaygain_track_gain"))) return gain;
+            if (auto gain = iTunesGain(mp4Freeform(*tag, "----:com.apple.iTunes:iTunNORM"))) return gain;
+        }
+    }
+    if (auto gain = iTunesGain(property(props, "COMMENT:ITUNNORM"))) return gain;
+    return iTunesGain(property(props, "ITUNNORM"));
 }
 
 // Parses "3" or "3/12".
@@ -42,6 +94,12 @@ QString readMp4AudioType(const TagLib::AudioProperties* audio) {
 }
 
 }  // namespace
+
+quint32 soundCheckValue(std::optional<double> gainDb) {
+    if (!gainDb || !std::isfinite(*gainDb)) return 0;
+    // Cap the adjustment at +/-30 dB and reserve zero for missing data.
+    return static_cast<quint32>(std::lround(1000.0 * std::pow(10.0, -std::clamp(*gainDb, -30.0, 30.0) / 10.0)));
+}
 
 QString longPathSafe(const QString& path) {
 #ifdef _WIN32
@@ -89,6 +147,7 @@ bool TagReader::read(const QString& path, AudioTags* tags, QString* error) {
     }
 
     const TagLib::PropertyMap props = file.properties();
+    tags->volumeGainDb = readGain(file, props);
     tags->albumArtist = property(props, "ALBUMARTIST");
     tags->composer = property(props, "COMPOSER");
     tags->compilation = property(props, "COMPILATION") == QLatin1String("1");

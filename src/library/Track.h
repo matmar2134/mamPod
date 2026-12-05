@@ -26,6 +26,9 @@ struct Track {
     QString fileType;
     QString ipodPath;         // ":iPod_Control:Music:F00:ABCD.mp3"
     QString localPath;        // library songs: the file on the computer
+    bool volumeTagsChecked = false;
+    std::optional<double> volumeGainDb; // library only
+    quint32 soundCheck = 0;             // iPod only
     qint64 sourceModifiedMs = 0;  // library songs: the file's modification time
     int trackNumber = 0;
     int trackCount = 0;

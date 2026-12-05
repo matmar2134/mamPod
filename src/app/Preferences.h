@@ -40,6 +40,7 @@ private:
     QComboBox* m_bitrate;
     QComboBox* m_cache;
     QCheckBox* m_skipDuplicates;
+    QCheckBox* m_soundCheck;
     QSpinBox* m_threads;
 };
 

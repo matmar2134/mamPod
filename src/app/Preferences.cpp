@@ -53,6 +53,7 @@ Preferences Preferences::load() {
     p.addOptions.losslessTarget =
         static_cast<LosslessTarget>(s.value(QStringLiteral("add/losslessTarget"), 0).toInt());
     p.addOptions.aacBitrateKbps = s.value(QStringLiteral("add/aacBitrate"), 256).toInt();
+    p.addOptions.setSoundCheck = s.value(QStringLiteral("add/setSoundCheck"), true).toBool();
     p.addOptions.skipDuplicates = s.value(QStringLiteral("add/skipDuplicates"), true).toBool();
     p.addOptions.conversionCacheBytes =
         s.value(QStringLiteral("add/conversionCacheBytes"), kDefaultCacheBytes).toLongLong();
@@ -67,6 +68,7 @@ void Preferences::save() const {
     s.setValue(QStringLiteral("ui/accent"), accent);
     s.setValue(QStringLiteral("add/losslessTarget"), static_cast<int>(addOptions.losslessTarget));
     s.setValue(QStringLiteral("add/aacBitrate"), addOptions.aacBitrateKbps);
+    s.setValue(QStringLiteral("add/setSoundCheck"), addOptions.setSoundCheck);
     s.setValue(QStringLiteral("add/skipDuplicates"), addOptions.skipDuplicates);
     s.setValue(QStringLiteral("add/conversionCacheBytes"), addOptions.conversionCacheBytes);
     s.setValue(QStringLiteral("add/conversionThreads"), addOptions.conversionThreads);
@@ -106,6 +108,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
       m_bitrate(new QComboBox(this)),
       m_cache(new QComboBox(this)),
       m_skipDuplicates(new QCheckBox(tr("Skip songs that are already on the iPod"), this)),
+      m_soundCheck(new QCheckBox(tr("Set Sound Check values on the iPod"), this)),
       m_threads(new QSpinBox(this)) {
     setWindowTitle(tr("Preferences"));
     const Preferences p = Preferences::load();
@@ -132,6 +135,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     m_lossless->setCurrentIndex(static_cast<int>(p.addOptions.losslessTarget));
     for (int kbps : {128, 192, 256, 320}) m_bitrate->addItem(tr("%1 kbps").arg(kbps), kbps);
     m_bitrate->setCurrentIndex(std::max(0, m_bitrate->findData(p.addOptions.aacBitrateKbps)));
+    m_soundCheck->setChecked(p.addOptions.setSoundCheck);
     m_skipDuplicates->setChecked(p.addOptions.skipDuplicates);
     m_cache->addItem(tr("Don't keep them"), qint64(0));
     for (int gb : {2, 5, 10, 25}) m_cache->addItem(tr("Up to %1 GB").arg(gb), qint64(gb) * kGigabyte);
@@ -163,6 +167,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     addForm->addRow(tr("Convert lossless to"), m_lossless);
     addForm->addRow(tr("AAC quality"), m_bitrate);
     addForm->addRow(QString(), m_skipDuplicates);
+    addForm->addRow(QString(), m_soundCheck);
 
     // Converted files: kept so adding a song again (to another iPod, or after
     // deleting it) doesn't convert it again.
@@ -218,6 +223,7 @@ Preferences PreferencesDialog::preferences() const {
     p.accent = m_accent->currentData().toString();
     p.addOptions.losslessTarget = static_cast<LosslessTarget>(m_lossless->currentData().toInt());
     p.addOptions.aacBitrateKbps = m_bitrate->currentData().toInt();
+    p.addOptions.setSoundCheck = m_soundCheck->isChecked();
     p.addOptions.skipDuplicates = m_skipDuplicates->isChecked();
     p.addOptions.conversionCacheBytes = m_cache->currentData().toLongLong();
     p.addOptions.conversionThreads = m_threads->value();

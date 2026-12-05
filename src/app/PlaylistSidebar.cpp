@@ -6,6 +6,8 @@
 #include <QDragEnterEvent>
 #include <QMouseEvent>
 #include <QPainter>
+#include <QPixmap>
+#include <cmath>
 #include <QStyle>
 #include <QStyledItemDelegate>
 #include <QMimeData>
@@ -17,6 +19,68 @@ namespace {
 QRect ejectRect(const QRect& row, Qt::LayoutDirection direction) {
     const int width = 28;
     return QStyle::visualRect(direction, row, QRect(row.right() - width + 1, row.top(), width, row.height()));
+}
+
+QIcon sidebarIcon(PlaylistSidebar::Icon icon, const QColor& color, qreal scale) {
+    QPixmap pixmap(qRound(16 * scale), qRound(16 * scale));
+    pixmap.setDevicePixelRatio(scale);
+    pixmap.fill(Qt::transparent);
+    QPainter p(&pixmap);
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setPen(QPen(color, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    using Icon = PlaylistSidebar::Icon;
+    const auto note = [&p](int x, int y) {
+        p.drawEllipse(QRectF(x, y + 7, 4, 3));
+        p.drawPolyline(QPolygon{{x + 4, y + 8}, {x + 4, y}, {x + 7, y + 2}});
+    };
+    switch (icon) {
+    case Icon::Clock:
+        p.drawEllipse(QRectF(2, 2, 12, 12));
+        p.drawPolyline(QPolygon{{8, 4}, {8, 8}, {11, 9}});
+        break;
+    case Icon::Person:
+        p.drawEllipse(QRectF(5.5, 1.5, 5, 5));
+        p.drawArc(QRectF(2, 8, 12, 12), 0, 180 * 16);
+        break;
+    case Icon::Albums:
+        for (int x : {2, 9})
+            for (int y : {2, 9})
+                p.drawRoundedRect(QRectF(x, y, 5, 5), 0.8, 0.8);
+        break;
+    case Icon::Note:
+        note(4, 3);
+        break;
+    case Icon::Tag:
+        p.drawPolygon(QPolygon{{2, 2}, {8, 2}, {14, 8}, {8, 14}, {2, 8}});
+        p.drawEllipse(QRectF(4, 4, 1.5, 1.5));
+        break;
+    case Icon::Device:
+        p.drawRoundedRect(QRectF(4, 1, 8, 14), 1.5, 1.5);
+        p.drawRect(QRectF(6, 3, 4, 3));
+        p.drawEllipse(QRectF(6, 9, 4, 4));
+        break;
+    case Icon::Playlist:
+        for (int y : {4, 7, 10}) p.drawLine(2, y, 6, y);
+        note(7, 4);
+        break;
+    case Icon::Smart: {
+        QPolygonF gear;
+        for (int i = 0; i < 32; ++i) {
+            const qreal angle = i * 6.283185307 / 32;
+            const qreal radius = (i % 4 == 0 || i % 4 == 3) ? 5 : 6.5;
+            gear << QPointF(8 + radius * std::cos(angle), 8 + radius * std::sin(angle));
+        }
+        p.drawPolygon(gear);
+        p.drawEllipse(QRectF(6, 6, 4, 4));
+        break;
+    }
+    case Icon::Duplicates:
+        p.drawRoundedRect(QRectF(2, 5, 8, 9), 1, 1);
+        p.drawPolyline(QPolygon{{5, 3}, {5, 2}, {12, 2}, {14, 4}, {14, 11}, {12, 11}});
+        break;
+    }
+    p.end();
+    return QIcon(pixmap);
 }
 
 class SidebarDelegate : public QStyledItemDelegate {
@@ -31,17 +95,24 @@ public:
             option.widget->style()->drawControl(QStyle::CE_ItemViewItem, &heading, painter, option.widget);
             return;
         }
-        if (!index.data(PlaylistSidebar::DeviceRowRole).toBool()) {
-            QStyledItemDelegate::paint(painter, option, index);
-            return;
-        }
-        const QRect button = ejectRect(option.rect, option.direction);
+        const auto role = option.state.testFlag(QStyle::State_Selected) ? QPalette::HighlightedText : QPalette::Text;
         QStyleOptionViewItem label(option);
         initStyleOption(&label, index);
-        const int width = option.rect.width() - button.width() - label.decorationSize.width() - 12;
-        label.text = label.fontMetrics.elidedText(label.text, Qt::ElideRight, width);
+        const auto icon = index.data(PlaylistSidebar::IconRole);
+        if (icon.isValid()) {
+            label.features |= QStyleOptionViewItem::HasDecoration;
+            label.decorationSize = QSize(16, 16);
+            label.icon = sidebarIcon(static_cast<PlaylistSidebar::Icon>(icon.toInt()),
+                                     option.palette.color(role), painter->device()->devicePixelRatioF());
+        }
+        const bool device = index.data(PlaylistSidebar::DeviceRowRole).toBool();
+        const QRect button = ejectRect(option.rect, option.direction);
+        if (device) {
+            const int width = option.rect.width() - button.width() - label.decorationSize.width() - 12;
+            label.text = label.fontMetrics.elidedText(label.text, Qt::ElideRight, width);
+        }
         option.widget->style()->drawControl(QStyle::CE_ItemViewItem, &label, painter, option.widget);
-        const auto role = option.state.testFlag(QStyle::State_Selected) ? QPalette::HighlightedText : QPalette::Text;
+        if (!device) return;
         const auto group = m_eject->isEnabled() ? QPalette::Active : QPalette::Disabled;
         const QPoint center = button.center();
         painter->save();
@@ -76,6 +147,7 @@ bool acceptsDrop(const QListWidgetItem* target, const QMimeData* mime) {
 }  // namespace
 
 PlaylistSidebar::PlaylistSidebar(QWidget* parent) : QListWidget(parent) {
+    setIconSize(QSize(16, 16));
     setAcceptDrops(true);
     setDropIndicatorShown(true);
     setDragDropMode(QAbstractItemView::DropOnly);

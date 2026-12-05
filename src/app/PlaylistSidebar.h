@@ -24,6 +24,9 @@ public:
     static constexpr int DeviceRowRole = Qt::UserRole + 9;
     static constexpr int PlaylistKindRole = Qt::UserRole + 10;
 
+    enum class Icon { Clock, Person, Albums, Note, Tag, Device, Playlist, Smart, Duplicates };
+    static constexpr int IconRole = Qt::UserRole + 11;
+
     QListWidgetItem* addSection(const QString& title);
     void setEjectAction(QAction* action);
 

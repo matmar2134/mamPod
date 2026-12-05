@@ -1357,6 +1357,7 @@ void MainWindow::showBrowseView(BrowseView view, bool playlist) {
 }
 
 void MainWindow::rebuildSidebar() {
+    using Icon = PlaylistSidebar::Icon;
     const auto& options = m_browseSettings.options();
     const auto* previous = m_playlists->currentItem();
     const auto previousPlaylist = previous && !previous->data(PlaylistSidebar::BrowseViewRole).isValid() &&
@@ -1373,13 +1374,13 @@ void MainWindow::rebuildSidebar() {
         const QSignalBlocker block(m_playlists);
         m_playlists->clear();
         const auto add = [this, &selected, &playlistSelection, &options, &previousIdentity, &previousKind](
-                             const SnapshotPtr& source, int index, const QString& text, QStyle::StandardPixmap icon,
+                             const SnapshotPtr& source, int index, const QString& text, Icon icon,
                              bool indent, QVariant browse = {}, bool deviceRow = false) {
             const auto& playlist = source->playlists[index];
             const auto& device = source->device;
             const bool master = playlist.kind == Playlist::Kind::Master;
-            auto* item = new QListWidgetItem(style()->standardIcon(icon),
-                                            indent ? QStringLiteral("    ") + text : text, m_playlists);
+            auto* item = new QListWidgetItem(indent ? QStringLiteral("    ") + text : text, m_playlists);
+            item->setData(PlaylistSidebar::IconRole, static_cast<int>(icon));
             item->setData(PlaylistSidebar::PlaylistIndexRole, index);
             item->setData(PlaylistSidebar::PlaylistIdRole, QVariant::fromValue(playlist.id));
             item->setData(PlaylistSidebar::PlaylistKindRole, static_cast<int>(playlist.kind));
@@ -1391,7 +1392,9 @@ void MainWindow::rebuildSidebar() {
             item->setData(PlaylistSidebar::BrowseViewRole, browse);
             item->setData(PlaylistSidebar::DeviceRowRole, deviceRow);
             item->setToolTip(deviceRow ? tr("%1 · Eject using the button on this row").arg(text)
-                                       : songs(static_cast<int>(playlist.trackIndexes.size())));
+                                       : playlist.kind == Playlist::Kind::Smart
+                                             ? tr("Smart playlist ? %1").arg(songs(static_cast<int>(playlist.trackIndexes.size())))
+                                             : songs(static_cast<int>(playlist.trackIndexes.size())));
             auto font = item->font().resolve(m_playlists->font());
             font.setBold(deviceRow || (master && options.navigation == BrowseNavigation::Switcher));
             font.setItalic(playlist.kind == Playlist::Kind::Duplicates);
@@ -1419,12 +1422,12 @@ void MainWindow::rebuildSidebar() {
         };
         const auto addBrowse = [&add, &options](const SnapshotPtr& source, int index, BrowseView view, bool indent) {
             if (!options.visible(view)) return;
-            auto icon = QStyle::SP_FileIcon;
+            auto icon = Icon::Note;
             switch (view) {
-            case BrowseView::RecentlyAdded: icon = QStyle::SP_BrowserReload; break;
-            case BrowseView::Artists: icon = QStyle::SP_DirHomeIcon; break;
-            case BrowseView::Albums: icon = QStyle::SP_DriveCDIcon; break;
-            case BrowseView::Genres: icon = QStyle::SP_DirIcon; break;
+            case BrowseView::RecentlyAdded: icon = Icon::Clock; break;
+            case BrowseView::Artists: icon = Icon::Person; break;
+            case BrowseView::Albums: icon = Icon::Albums; break;
+            case BrowseView::Genres: icon = Icon::Tag; break;
             default: break;
             }
             add(source, index, browseViewName(view), icon, indent, static_cast<int>(view));
@@ -1440,7 +1443,7 @@ void MainWindow::rebuildSidebar() {
         if (libraryMaster >= 0) {
             m_playlists->addSection(tr("Library"));
             if (switcher) {
-                add(library, libraryMaster, tr("Library"), QStyle::SP_DirHomeIcon, false,
+                add(library, libraryMaster, tr("Library"), Icon::Note, false,
                     static_cast<int>(m_libraryView));
             } else {
                 for (const auto view : libraryBrowseViews) addBrowse(library, libraryMaster, view, false);
@@ -1448,7 +1451,7 @@ void MainWindow::rebuildSidebar() {
             for (int i = 0; i < library->playlists.size(); ++i) {
                 const auto& playlist = library->playlists[i];
                 if (playlist.kind == Playlist::Kind::Duplicates)
-                    add(library, i, playlist.name, QStyle::SP_MessageBoxWarning, false);
+                    add(library, i, playlist.name, Icon::Duplicates, false);
             }
         }
 
@@ -1459,7 +1462,7 @@ void MainWindow::rebuildSidebar() {
             const QString name = device->device.name.isEmpty() ? tr("iPod") : device->device.name;
             const auto root = options.deviceSummary ? BrowseView::DeviceSummary : BrowseView::Songs;
             const int rootRow = m_playlists->count();
-            add(device, deviceMaster, name, QStyle::SP_DriveHDIcon, false, static_cast<int>(root), true);
+            add(device, deviceMaster, name, Icon::Device, false, static_cast<int>(root), true);
             if (!switcher) {
                 for (const auto view : {BrowseView::Albums, BrowseView::Artists, BrowseView::Songs,
                                         BrowseView::Genres, BrowseView::RecentlyAdded})
@@ -1470,9 +1473,9 @@ void MainWindow::rebuildSidebar() {
             for (int i = 0; i < device->playlists.size(); ++i) {
                 const auto& playlist = device->playlists[i];
                 if (i == deviceMaster) continue;
-                add(device, i, playlist.kind == Playlist::Kind::Smart ? tr("%1 (smart)").arg(playlist.name)
-                                                                     : playlist.name,
-                    QStyle::SP_FileIcon, true);
+                const auto icon = playlist.kind == Playlist::Kind::Duplicates ? Icon::Duplicates
+                                : playlist.kind == Playlist::Kind::Smart ? Icon::Smart : Icon::Playlist;
+                add(device, i, playlist.name, icon, true);
             }
         }
 
@@ -1481,9 +1484,8 @@ void MainWindow::rebuildSidebar() {
             for (int i = 0; i < library->playlists.size(); ++i) {
                 const auto& playlist = library->playlists[i];
                 if (i == libraryMaster || playlist.kind == Playlist::Kind::Duplicates) continue;
-                add(library, i, playlist.kind == Playlist::Kind::Smart ? tr("%1 (smart)").arg(playlist.name)
-                                                                      : playlist.name,
-                    QStyle::SP_FileIcon, false);
+                add(library, i, playlist.name,
+                    playlist.kind == Playlist::Kind::Smart ? Icon::Smart : Icon::Playlist, false);
             }
         }
 

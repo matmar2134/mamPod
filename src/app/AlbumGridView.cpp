@@ -271,7 +271,9 @@ private:
         }
         painter.save();
         painter.setClipPath(clip);
-        painter.fillRect(cover, palette().alternateBase());
+        QColor placeholder = palette().color(QPalette::Text);
+        placeholder.setAlphaF(0.08);
+        painter.fillRect(cover, placeholder);
         QPixmap art;
         if (m_owner->m_cache && album.cover.trackId) art = m_owner->m_cache->cover(album.cover, coverSize());
         if (art.isNull()) {

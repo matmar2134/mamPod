@@ -504,6 +504,7 @@ void MainWindow::buildUi() {
     m_artwork->setMinimumWidth(1);
     m_artwork->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_artwork->setForegroundRole(QPalette::PlaceholderText);
+    m_artwork->hide();
     m_playlists = new PlaylistSidebar(sidebar);
     m_playlists->setFrameShape(QFrame::NoFrame);
     m_playlists->setContextMenuPolicy(Qt::CustomContextMenu);
@@ -698,6 +699,7 @@ void MainWindow::buildUi() {
     m_stack->addWidget(splitter);
 
     m_player = new NowPlayingBar(this);
+    m_player->setCoverCache(m_coverCache);
     connect(playPause, &QAction::triggered, m_player, &NowPlayingBar::togglePlayPause);
     connect(m_player, &NowPlayingBar::currentTrackChanged, this, [this](quint64 id) {
         if (m_snapshot && m_player->mountPoint() == m_snapshot->device.mountPoint &&
@@ -1324,6 +1326,8 @@ void MainWindow::showBrowseView(BrowseView view, bool playlist) {
         }
     }
     m_browseStack->setCurrentWidget(page);
+    if (page != m_table) m_artwork->hide();
+    else if (m_artworkTrackId) m_artwork->show();
     filterBrowsePage(m_search->text());
     updateActions();
 
@@ -1506,6 +1510,7 @@ void MainWindow::showEmptyState(const QString& message) {
     m_statusLabel->clear();
     m_modeLabel->clear();
     m_artwork->clear();
+    m_artwork->hide();
     setWindowTitle(QStringLiteral("mamPod"));
 }
 
@@ -1763,6 +1768,7 @@ void MainWindow::showArtworkFor(quint64 trackId) {
     m_artworkTrackId = trackId;
     if (!m_snapshot || trackId == 0) {
         m_artwork->clear();
+        m_artwork->hide();  // give the sidebar its space back
         return;
     }
     if (m_snapshot->device.isLibrary) {
@@ -1780,6 +1786,8 @@ void MainWindow::updateArtwork(bool library, quint64 trackId, const QImage& imag
     } else {
         m_artwork->setPixmap(QPixmap::fromImage(image));
     }
+    // The album views show covers themselves; the panel is for the song list.
+    m_artwork->setVisible(m_browseStack->currentWidget() == m_table);
 }
 
 void MainWindow::playSelected() {

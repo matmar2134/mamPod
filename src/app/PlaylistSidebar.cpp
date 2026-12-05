@@ -107,6 +107,14 @@ class SidebarDelegate : public QStyledItemDelegate {
 public:
     SidebarDelegate(QAction* eject, QObject* parent) : QStyledItemDelegate(parent), m_eject(eject) {}
 
+    QSize sizeHint(const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        QSize size = QStyledItemDelegate::sizeHint(option, index);
+        // Roomier rows: section headings get space above them, items a comfortable click target.
+        const bool section = index.data(PlaylistSidebar::SectionRole).toBool();
+        size.setHeight(qMax(size.height(), section ? 28 : 26));
+        return size;
+    }
+
     void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
         if (index.data(PlaylistSidebar::SectionRole).toBool()) {
             QStyleOptionViewItem heading(option);

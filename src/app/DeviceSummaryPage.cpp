@@ -87,7 +87,10 @@ private:
 QColor storageColor(const QPalette& palette, int segment) {
     if (segment == 0) return QColor(QStringLiteral("#4385cc"));
     if (segment == 1) return QColor(QStringLiteral("#c2813c"));
-    return palette.color(QPalette::Mid);
+    // Free space: a faint wash of the text colour, visible on any card background.
+    QColor free = palette.color(QPalette::Text);
+    free.setAlphaF(0.16);
+    return free;
 }
 
 class StorageSwatch : public QWidget {

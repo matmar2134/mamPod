@@ -1,6 +1,9 @@
 #pragma once
 
+#include "app/CoverCache.h"
 #include "library/Track.h"
+
+#include <QPointer>
 
 #include <QWidget>
 
@@ -19,6 +22,8 @@ public:
     explicit NowPlayingBar(QWidget* parent = nullptr);
 
     // Plays `queue` starting at `start`. Files are read from `mountPoint`.
+    // Shows the playing song's cover from `cache`.
+    void setCoverCache(CoverCache* cache);
     void playQueue(const QVector<Track>& queue, int start, const QString& mountPoint);
     void togglePlayPause();
     void next();
@@ -36,6 +41,8 @@ Q_SIGNALS:
 private:
     void playCurrent();
     void updateButtons();
+    void showIdle();
+    void updateCover();
     static QString formatTime(qint64 ms);
 
     QMediaPlayer* m_player;
@@ -43,7 +50,9 @@ private:
     QToolButton* m_prev;
     QToolButton* m_play;
     QToolButton* m_next;
+    QLabel* m_cover;
     QLabel* m_title;
+    QLabel* m_subtitle;
     QLabel* m_elapsed;
     QSlider* m_position;
     QLabel* m_remaining;
@@ -53,6 +62,8 @@ private:
     int m_index = -1;
     QString m_mountPoint;
     bool m_seeking = false;
+    QPointer<CoverCache> m_covers;
+    CoverRequest m_coverRequest;
 };
 
 }  // namespace mampod

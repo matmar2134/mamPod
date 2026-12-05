@@ -4,6 +4,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMediaPlayer>
+#include <QPainter>
+#include <QPainterPath>
 #include <QSettings>
 #include <QSlider>
 #include <QStyle>
@@ -12,6 +14,46 @@
 
 namespace mampod {
 
+namespace {
+
+constexpr int kCoverSize = 36;
+
+QPixmap placeholderCover(const QPalette& palette, qreal dpr) {
+    QPixmap pixmap(QSize(kCoverSize, kCoverSize) * dpr);
+    pixmap.setDevicePixelRatio(dpr);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHint(QPainter::Antialiasing);
+    QColor fill = palette.color(QPalette::Text);
+    fill.setAlphaF(0.08);
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(fill);
+    painter.drawRoundedRect(QRectF(0, 0, kCoverSize, kCoverSize), 4, 4);
+    QColor note = palette.color(QPalette::Text);
+    note.setAlphaF(0.35);
+    painter.setPen(note);
+    QFont font = painter.font();
+    font.setPixelSize(kCoverSize / 2);
+    painter.setFont(font);
+    painter.drawText(QRectF(0, 0, kCoverSize, kCoverSize), Qt::AlignCenter, QStringLiteral("♪"));
+    return pixmap;
+}
+
+QPixmap roundedCover(const QPixmap& source, qreal dpr) {
+    QPixmap pixmap(QSize(kCoverSize, kCoverSize) * dpr);
+    pixmap.setDevicePixelRatio(dpr);
+    pixmap.fill(Qt::transparent);
+    QPainter painter(&pixmap);
+    painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    QPainterPath clip;
+    clip.addRoundedRect(QRectF(0, 0, kCoverSize, kCoverSize), 4, 4);
+    painter.setClipPath(clip);
+    painter.drawPixmap(QRectF(0, 0, kCoverSize, kCoverSize), source, source.rect());
+    return pixmap;
+}
+
+}  // namespace
+
 NowPlayingBar::NowPlayingBar(QWidget* parent)
     : QWidget(parent),
       m_player(new QMediaPlayer(this)),
@@ -19,7 +61,9 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
       m_prev(new QToolButton(this)),
       m_play(new QToolButton(this)),
       m_next(new QToolButton(this)),
+      m_cover(new QLabel(this)),
       m_title(new QLabel(this)),
+      m_subtitle(new QLabel(this)),
       m_elapsed(new QLabel(this)),
       m_position(new QSlider(Qt::Horizontal, this)),
       m_remaining(new QLabel(this)),
@@ -33,9 +77,15 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     m_play->setToolTip(tr("Play/Pause (Space)"));
     for (QToolButton* b : {m_prev, m_play, m_next}) b->setAutoRaise(true);
 
-    m_title->setMinimumWidth(220);
-    m_title->setMaximumWidth(420);
-    m_title->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_cover->setFixedSize(kCoverSize, kCoverSize);
+    QFont titleFont = m_title->font();
+    titleFont.setBold(true);
+    m_title->setFont(titleFont);
+    QFont subtitleFont = m_subtitle->font();
+    subtitleFont.setPointSizeF(subtitleFont.pointSizeF() * 0.92);
+    m_subtitle->setFont(subtitleFont);
+    m_subtitle->setForegroundRole(QPalette::PlaceholderText);
+    for (QLabel* label : {m_title, m_subtitle}) label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_elapsed->setMinimumWidth(m_elapsed->fontMetrics().horizontalAdvance(QStringLiteral("00:00:00")));
     m_remaining->setMinimumWidth(m_elapsed->minimumWidth());
     m_elapsed->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -48,12 +98,21 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     m_audio->setVolume(m_volume->value() / 100.0f);
 
     auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(6, 2, 6, 2);
+    layout->setContentsMargins(6, 4, 6, 4);
     layout->addWidget(m_prev);
     layout->addWidget(m_play);
     layout->addWidget(m_next);
     layout->addSpacing(8);
-    layout->addWidget(m_title, 2);
+    layout->addWidget(m_cover);
+    auto* info = new QWidget(this);
+    info->setMinimumWidth(220);
+    info->setMaximumWidth(420);
+    auto* infoLayout = new QVBoxLayout(info);
+    infoLayout->setContentsMargins(4, 0, 0, 0);
+    infoLayout->setSpacing(0);
+    infoLayout->addWidget(m_title);
+    infoLayout->addWidget(m_subtitle);
+    layout->addWidget(info, 2);
     layout->addWidget(m_elapsed);
     layout->addWidget(m_position, 3);
     layout->addWidget(m_remaining);
@@ -91,6 +150,7 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
         m_title->setText(tr("Cannot play: %1").arg(message));
     });
 
+    showIdle();
     updateButtons();
 }
 
@@ -115,7 +175,12 @@ void NowPlayingBar::playCurrent() {
     const Track& t = m_queue[m_index];
     if (t.missing) {
         m_player->setSource(QUrl());
+        m_title->setForegroundRole(QPalette::WindowText);
         m_title->setText(tr("File missing: %1").arg(t.title));
+        m_subtitle->setText(t.artist);
+        m_subtitle->setVisible(!t.artist.isEmpty());
+        m_coverRequest = {};
+        updateCover();
         m_title->setToolTip(t.localPath);
         Q_EMIT currentTrackChanged(t.id);
         updateButtons();
@@ -123,8 +188,17 @@ void NowPlayingBar::playCurrent() {
     }
     m_player->setSource(QUrl::fromLocalFile(t.filePath(m_mountPoint)));
     m_player->play();
-    m_title->setText(t.artist.isEmpty() ? t.title : QStringLiteral("%1 — %2").arg(t.title, t.artist));
-    m_title->setToolTip(t.album);
+    m_title->setForegroundRole(QPalette::WindowText);
+    m_title->setText(t.title);
+    QStringList details;
+    if (!t.artist.isEmpty()) details << t.artist;
+    if (!t.album.isEmpty()) details << t.album;
+    m_subtitle->setText(details.join(QStringLiteral(" — ")));
+    m_title->setToolTip(t.title);
+    m_subtitle->setToolTip(m_subtitle->text());
+    m_subtitle->setVisible(!details.isEmpty());
+    m_coverRequest = {m_mountPoint.isEmpty(), t.hasArtwork ? t.id : 0, t.localPath, t.sourceModifiedMs};
+    updateCover();
     Q_EMIT currentTrackChanged(t.id);
     updateButtons();
 }
@@ -159,7 +233,7 @@ void NowPlayingBar::stop() {
     m_player->setSource(QUrl());
     m_index = -1;
     m_queue.clear();
-    m_title->clear();
+    showIdle();
     m_elapsed->clear();
     m_remaining->clear();
     m_position->setValue(0);
@@ -182,6 +256,35 @@ void NowPlayingBar::updateButtons() {
     m_next->setEnabled(active);
     m_play->setEnabled(active && !m_queue[m_index].missing);
     m_position->setEnabled(active);
+}
+
+void NowPlayingBar::setCoverCache(CoverCache* cache) {
+    if (m_covers) disconnect(m_covers, nullptr, this, nullptr);
+    m_covers = cache;
+    if (cache) {
+        connect(cache, &CoverCache::coverReady, this, [this](bool library, quint64 trackId) {
+            if (trackId && trackId == m_coverRequest.trackId && library == m_coverRequest.library) updateCover();
+        });
+    }
+    updateCover();
+}
+
+void NowPlayingBar::showIdle() {
+    m_title->setForegroundRole(QPalette::PlaceholderText);
+    m_title->setText(tr("Not playing"));
+    m_title->setToolTip({});
+    m_subtitle->clear();
+    m_subtitle->setToolTip({});
+    m_subtitle->hide();  // centres "Not playing" next to the cover
+    m_coverRequest = {};
+    updateCover();
+}
+
+void NowPlayingBar::updateCover() {
+    const qreal dpr = devicePixelRatioF();
+    QPixmap art;
+    if (m_covers && m_coverRequest.trackId) art = m_covers->cover(m_coverRequest, kCoverSize);
+    m_cover->setPixmap(art.isNull() ? placeholderCover(palette(), dpr) : roundedCover(art, dpr));
 }
 
 }  // namespace mampod

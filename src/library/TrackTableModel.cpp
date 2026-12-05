@@ -129,9 +129,13 @@ QMimeData* TrackTableModel::mimeData(const QModelIndexList& indexes) const {
         rows.insert(index.row());
         if (const Track* t = trackAt(index.row())) ids.append(t->id);
     }
+    return trackIdsMime(m_snapshot ? m_snapshot->device.mountPoint : QString(), ids);
+}
+
+QMimeData* TrackTableModel::trackIdsMime(const QString& mountPoint, const QList<quint64>& ids) {
     QByteArray data;
     QDataStream stream(&data, QIODevice::WriteOnly);
-    stream << (m_snapshot ? m_snapshot->device.mountPoint : QString()) << ids;
+    stream << mountPoint << ids;
     auto* mime = new QMimeData;
     mime->setData(QString::fromLatin1(kTrackIdsMime), data);
     return mime;

@@ -62,6 +62,7 @@ public:
     QStringList mimeTypes() const override;
     QMimeData* mimeData(const QModelIndexList& indexes) const override;
 
+    static QMimeData* trackIdsMime(const QString& mountPoint, const QList<quint64>& ids);
     static QString dragMountPoint(const QMimeData* mime);
     static QList<quint64> decodeTrackIds(const QMimeData* mime);
 

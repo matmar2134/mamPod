@@ -18,9 +18,9 @@ namespace {
 // Raise when the conversion itself changes, so old results are not reused.
 constexpr int kFormatVersion = 1;
 
-QString keyFor(const QString& source, const AddOptions& options) {
+QString keyFor(const QString& source, const AudioConversion& conversion) {
     const QFileInfo info(source);
-    const bool alac = Transcoder::isLossless(source) && options.losslessTarget == LosslessTarget::Alac;
+    const bool alac = conversion.target == AudioTarget::Alac;
     QString path = QDir::cleanPath(info.absoluteFilePath());
 #ifdef Q_OS_WIN
     path = path.toCaseFolded();  // the same file, however it was spelled
@@ -30,7 +30,7 @@ QString keyFor(const QString& source, const AddOptions& options) {
                                  .arg(path)
                                  .arg(info.size())
                                  .arg(info.lastModified().toMSecsSinceEpoch())
-                                 .arg(alac ? QStringLiteral("alac") : QStringLiteral("aac%1").arg(options.aacBitrateKbps));
+                                 .arg(alac ? QStringLiteral("alac") : QStringLiteral("aac%1").arg(conversion.bitrateKbps));
     return QString::fromLatin1(QCryptographicHash::hash(identity.toUtf8(), QCryptographicHash::Sha1).toHex());
 }
 
@@ -50,16 +50,17 @@ QString ConversionCache::directory() {
     return QDir(base).filePath(QStringLiteral("conversions"));
 }
 
-QString ConversionCache::convert(const QString& source, const AddOptions& options, const QString& workDir,
+QString ConversionCache::convert(const QString& source, const AudioConversion& conversion, int sampleRate,
+                                 qint64 limitBytes, const QString& workDir,
                                  bool* temporary, bool* fromCache, QString* error) {
     *temporary = true;
     *fromCache = false;
     const QString dir = directory();
-    if (options.conversionCacheBytes <= 0 || !QDir().mkpath(dir)) {
-        return Transcoder::convert(source, workDir, options, error);
+    if (limitBytes <= 0 || !QDir().mkpath(dir)) {
+        return Transcoder::convert(source, workDir, conversion, sampleRate, error);
     }
 
-    const QString cached = QDir(dir).filePath(keyFor(source, options) + QStringLiteral(".m4a"));
+    const QString cached = QDir(dir).filePath(keyFor(source, conversion) + QStringLiteral(".m4a"));
     if (QFileInfo(cached).size() > 0) {
         // Mark it as recently used.
         QFile file(cached);
@@ -73,13 +74,13 @@ QString ConversionCache::convert(const QString& source, const AddOptions& option
 
     // Convert next to its final name, then rename: an interrupted conversion
     // never leaves a half-written file under a cache name.
-    const QString converted = Transcoder::convert(source, dir, options, error);
+    const QString converted = Transcoder::convert(source, dir, conversion, sampleRate, error);
     if (converted.isEmpty()) return {};
-    if (QFileInfo(converted).size() > options.conversionCacheBytes || !QFile::rename(converted, cached)) {
+    if (QFileInfo(converted).size() > limitBytes || !QFile::rename(converted, cached)) {
         return converted;  // not kept
     }
     *temporary = false;
-    trim(options.conversionCacheBytes, cached);
+    trim(limitBytes, cached);
     return cached;
 }
 

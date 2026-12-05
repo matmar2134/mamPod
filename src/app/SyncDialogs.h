@@ -5,6 +5,7 @@
 #include <QDialog>
 
 class QCheckBox;
+class QComboBox;
 class QListWidget;
 class QRadioButton;
 
@@ -22,6 +23,8 @@ private:
     QRadioButton* m_selected;
     QCheckBox* m_removeUnknown;
     QCheckBox* m_syncOnConnect;
+    QCheckBox* m_convertLosslessToAac;
+    QComboBox* m_losslessAacBitrate;
     QListWidget* m_playlists;
     QListWidget* m_artists;
     QListWidget* m_albums;

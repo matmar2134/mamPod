@@ -669,6 +669,10 @@ void LibrarySession::readSyncSettings(const QString& deviceKey) {
     Q_EMIT syncSettingsRead(deviceKey, m_db ? m_db->syncSettings(deviceKey) : SyncSettings{});
 }
 
+AddOptions LibrarySession::deviceAddOptions(const QString& deviceKey, const AddOptions& options) const {
+    return (m_db ? m_db->syncSettings(deviceKey) : SyncSettings{}).addOptions(options);
+}
+
 bool LibrarySession::importDeviceStats(const SnapshotPtr& ipod) {
     if (!m_db || !ipod) return false;
     LibraryDatabase::StatsImport imported;
@@ -698,7 +702,7 @@ void LibrarySession::planSync(const SnapshotPtr& ipod, const AddOptions& options
     }
     const SyncPlan plan = buildSyncPlan(*m_snapshot, *ipod, settings, m_db->syncLinks(key), options,
                                         m_db->syncPlaylistLinks(key), !m_db->hasSynced(key));
-    Q_EMIT syncPlanned(settings, plan, makeSyncJob(plan, *m_snapshot, key, options), plan.adopt);
+    Q_EMIT syncPlanned(settings, plan, makeSyncJob(plan, *m_snapshot, key, settings.addOptions(options)), plan.adopt);
 }
 
 void LibrarySession::finishSync(const QString& deviceKey, const QList<SyncPlaylistLink>& playlistLinks) {

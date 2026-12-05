@@ -28,6 +28,10 @@ struct SyncSettings {
     // Remove iPod songs that didn't come from the library. Off by default.
     bool removeUnknown = false;
     bool syncOnConnect = false;
+    bool convertLosslessToAac = false;
+    int losslessAacBitrateKbps = 256;
+
+    AddOptions addOptions(AddOptions defaults) const;
 
     static QString albumKey(const QString& artist, const QString& album);
     bool operator==(const SyncSettings&) const = default;
@@ -44,6 +48,7 @@ struct SyncLink {
     int skipCount = 0;
     int rating = 0;
     bool artworkChanged = false;
+    int losslessAacBitrateKbps = 0;  // Per-iPod policy used to make this copy, if any.
     bool operator==(const SyncLink&) const = default;
 };
 
@@ -71,9 +76,11 @@ struct SyncPlan {
     // iPod songs that match a wanted library song (copied by iTunes or before
     // the library existed): linked instead of copied again.
     QList<SyncLink> adopt;
-    // Linked songs whose library file changed since it was copied: the iPod
-    // copy is replaced.
+    // The iPod copies to replace because the file or conversion setting changed.
     QList<SyncLink> updateFiles;
+    // Format changes by library ID. True means AAC, false means lossless.
+    QHash<quint64, bool> conversionUpdates;
+    qint64 conversionBytesSaved = 0;
     // Tag changes to bring iPod songs in line with the library (iPod track ids).
     QList<TrackEdit> updateInfo;
     // Stats edits and the links to refresh after saving stats or artwork.

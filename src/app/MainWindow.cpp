@@ -341,10 +341,6 @@ void MainWindow::buildActions() {
     m_removeExtraCopiesAction = make(tr("Remove E&xtra Copies\u2026"), &MainWindow::removeExtraCopies);
     m_analyzeVolumeAction = make(tr("Analyze Volume\u2026"), [this] {
         const auto selected = ids(selectedTracks());
-        const QString message = selected.isEmpty()
-            ? tr("Analyze all library songs that are missing volume information?")
-            : tr("Analyze the selected songs that are missing volume information?");
-        if (QMessageBox::question(this, tr("Analyze Volume"), message) != QMessageBox::Yes) return;
         startLibraryJob(tr("Analyzing volume\u2026"));
         QMetaObject::invokeMethod(m_library, [library = m_library, selected] { library->analyzeVolume(selected); });
     });
@@ -2156,7 +2152,7 @@ void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan,
     const auto library = m_librarySnapshot;
     int answer = QDialog::Rejected;
     bool review = true;
-    if (onConnect && plan.removeUnknown.isEmpty() && plan.conversionUpdates.isEmpty() &&
+    if (onConnect && plan.removeUnknown.isEmpty() && plan.conversionUpdates.isEmpty() && plan.addAsAac.isEmpty() &&
         !plan.conversionBytesSaved) {
         QString summary = tr("%1 to add, %2 to remove")
                               .arg(plan.add.size()).arg(plan.remove.size());

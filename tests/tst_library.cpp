@@ -183,6 +183,7 @@ private Q_SLOTS:
     void readsVolumeTags();
     void convertsSoundCheck();
     void addsTaggedSoundCheck();
+    void migratesVolumeGain_data();
     void migratesVolumeGain();
     void syncsVolumeInPlace();
     void syncsToAnIpod();
@@ -1654,6 +1655,16 @@ void LibraryTest::syncReplacesLosslessCopiesInManualMode() {
     QVERIFY2(rig.result.ok && rig.result.warnings.isEmpty(), qPrintable(rig.result.message));
 
     SyncSettings settings;
+    QSignalSpy analyzed(&lib.session, &LibrarySession::volumeAnalyzed);
+    lib.session.analyzeVolume({lib.find(first)->id});
+    QCOMPARE(analyzed.size(), 1);
+    const auto analysis = qvariant_cast<ChangeResult>(analyzed.first().at(0));
+    QVERIFY2(analysis.ok && analysis.warnings.isEmpty(), qPrintable(analysis.warnings.join(u'\n')));
+    lib.snapshot = qvariant_cast<SnapshotPtr>(analyzed.first().at(1));
+    QVERIFY(lib.snapshot);
+    const auto gain = lib.find(first)->volumeGainDb;
+    QVERIFY(gain);
+
     settings.convertLosslessToAac = true;
     settings.losslessAacBitrateKbps = 128;
     lib.session.setSyncSettings(key, rig.ipod->device.name, settings);
@@ -1668,6 +1679,16 @@ void LibraryTest::syncReplacesLosslessCopiesInManualMode() {
     QCOMPARE(rig.plan.conversionUpdates.size(), 2);
     QVERIFY(rig.plan.conversionBytesSaved > 0);
     QVERIFY(rig.job.additions.isEmpty() && rig.job.removeTracks.isEmpty());
+
+    const auto actualIpod = rig.ipod;
+    auto nearlyFull = std::make_shared<IpodSnapshot>(*actualIpod);
+    nearlyFull->device.freeBytes = kTransferFreeSpaceMargin;
+    rig.ipod = nearlyFull;
+    rig.planSync();
+    QVERIFY(!rig.plan.fits());
+    QVERIFY(rig.plan.bytesToAdd < rig.plan.bytesToRemove);
+    rig.ipod = actualIpod;
+    rig.planSync();
 
     int replacements = 0;
     const auto stop = QObject::connect(&rig.device, &DeviceSession::progress, [&](const QString& message, int, int) {
@@ -1684,6 +1705,9 @@ void LibraryTest::syncReplacesLosslessCopiesInManualMode() {
     QCOMPARE(rig.onIpod(first)->id, firstIpodId);
     QCOMPARE(rig.onIpod(first)->rating, 4);
     QCOMPARE(rig.onIpod(first)->playCount, 7);
+    rig.device.open(ipodDir);
+    QVERIFY(rig.onIpod(first));
+    QCOMPARE(rig.onIpod(first)->soundCheck, soundCheckValue(gain));
     QCOMPARE(TagReader::mp4AudioType(rig.onIpod(first)->filePath(ipodDir)), QStringLiteral("AAC audio file"));
     QCOMPARE(TagReader::mp4AudioType(rig.onIpod(second)->filePath(ipodDir)), QStringLiteral("AAC audio file"));
     QVERIFY(!QFileInfo::exists(firstOldFile));
@@ -1697,6 +1721,21 @@ void LibraryTest::syncReplacesLosslessCopiesInManualMode() {
     lib.session.setSyncSettings(key, rig.ipod->device.name, settings);
     rig.planSync();
     QCOMPARE(rig.plan.conversionUpdates.size(), 3);
+    // The source can disappear after the preview. Keep its existing iPod
+    // copy, commit the other replacements, and retry it on the next sync.
+    const QString source = lib.find(first)->localPath;
+    const QString unavailable = source + QStringLiteral(".unavailable");
+    const QString currentCopy = rig.onIpod(first)->filePath(ipodDir);
+    QVERIFY(QFile::rename(source, unavailable));
+    result = rig.sync();
+    QVERIFY(QFile::rename(unavailable, source));
+    QVERIFY2(result.ok && !result.warnings.isEmpty(), qPrintable(result.message));
+    QCOMPARE(rig.onIpod(first)->filePath(ipodDir), currentCopy);
+    QVERIFY(QFileInfo::exists(currentCopy));
+    QCOMPARE(rig.onIpod(first)->soundCheck, soundCheckValue(gain));
+    rig.planSync();
+    QCOMPARE(rig.plan.conversionUpdates.size(), 1);
+    QVERIFY(rig.plan.conversionUpdates.contains(lib.find(first)->id));
     result = rig.sync();
     QVERIFY2(result.ok && result.warnings.isEmpty(), qPrintable(result.message));
     rig.planSync();
@@ -1711,6 +1750,7 @@ void LibraryTest::syncReplacesLosslessCopiesInManualMode() {
     QVERIFY2(result.ok && result.warnings.isEmpty(), qPrintable(result.message));
     QCOMPARE(rig.onIpod(first)->id, firstIpodId);
     QCOMPARE(rig.onIpod(first)->fileType, QStringLiteral("WAV audio file"));
+    QCOMPARE(rig.onIpod(first)->soundCheck, soundCheckValue(gain));
     QCOMPARE(TagReader::mp4AudioType(rig.onIpod(appleLossless)->filePath(ipodDir)),
              QStringLiteral("Apple Lossless audio file"));
     QCOMPARE(TagReader::mp4AudioType(lib.find(appleLossless)->localPath), QStringLiteral("Apple Lossless audio file"));
@@ -1836,8 +1876,16 @@ void LibraryTest::addsTaggedSoundCheck() {
     QCOMPARE(tagged, 1);
 }
 
+void LibraryTest::migratesVolumeGain_data() {
+    QTest::addColumn<int>("version");
+    QTest::newRow("before-volume-gain") << 7;
+    QTest::newRow("before-lossless-aac") << 8;
+}
+
 void LibraryTest::migratesVolumeGain() {
-    const QString path = m_tmp.filePath(QStringLiteral("volume-schema.sqlite"));
+    QFETCH(int, version);
+    const QString path = m_tmp.filePath(QStringLiteral("volume-schema-%1.sqlite").arg(version));
+    const QString deviceKey = QStringLiteral("legacy-device");
     quint64 id = 0;
     QString error;
     {
@@ -1847,19 +1895,25 @@ void LibraryTest::migratesVolumeGain() {
         tags.title = QStringLiteral("Existing Song");
         id = db.insertTrack(m_tmp.filePath(QStringLiteral("existing.mp3")), 100, 1, tags);
         QVERIFY(id > 0);
+        SyncSettings settings;
+        settings.mode = SyncMode::Everything;
+        QVERIFY(db.setSyncSettings(deviceKey, QStringLiteral("Legacy iPod"), settings));
+        if (version == 8) QVERIFY(db.setVolumeGain(id, -3.5));
     }
-    const QString connection = QStringLiteral("volume-v7");
+    const QString connection = QStringLiteral("volume-migration");
     {
         auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
         db.setDatabaseName(path);
         QVERIFY(db.open());
         QSqlQuery q(db);
-        QVERIFY(q.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_gain_db")));
-        QVERIFY(q.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_tags_checked")));
+        if (version == 7) {
+            QVERIFY(q.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_gain_db")));
+            QVERIFY(q.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_tags_checked")));
+        }
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN convert_lossless_to_aac")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN lossless_aac_bitrate")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE device_tracks DROP COLUMN lossless_aac_bitrate")));
-        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=7")));
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=%1").arg(version)));
     }
     QSqlDatabase::removeDatabase(connection);
     {
@@ -1869,8 +1923,13 @@ void LibraryTest::migratesVolumeGain() {
         QCOMPARE(snapshot.tracks.size(), 1);
         QCOMPARE(snapshot.tracks.front().id, id);
         QCOMPARE(snapshot.tracks.front().title, QStringLiteral("Existing Song"));
-        QVERIFY(!snapshot.tracks.front().volumeGainDb);
-        QVERIFY(!snapshot.tracks.front().volumeTagsChecked);
+        const auto priorGain = version == 8 ? std::optional<double>(-3.5) : std::nullopt;
+        QCOMPARE(snapshot.tracks.front().volumeGainDb, priorGain);
+        QCOMPARE(snapshot.tracks.front().volumeTagsChecked, version == 8);
+        const auto settings = db.syncSettings(deviceKey);
+        QCOMPARE(settings.mode, SyncMode::Everything);
+        QVERIFY(!settings.convertLosslessToAac);
+        QCOMPARE(settings.losslessAacBitrateKbps, 256);
         QVERIFY(db.setVolumeGain(id, 0.0));
     }
     LibraryDatabase db;

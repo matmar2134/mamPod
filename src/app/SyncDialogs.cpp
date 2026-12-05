@@ -9,7 +9,6 @@
 #include <QListWidget>
 #include <QLocale>
 #include <QMap>
-#include <QProgressBar>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QTabWidget>
@@ -223,7 +222,7 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
     if (!plan.removeUnknown.isEmpty()) {
         group(tr("Not from your library — will be removed"), plan.removeUnknown, ipodSongs)->setExpanded(true);
     }
-    QList<quint64> alreadyOnIpod, changedFiles, toAac, toLossless, tagUpdates;
+    QList<quint64> alreadyOnIpod, changedFiles, toAac, toLossless, infoUpdates;
     for (const auto& adoption : plan.adopt) {
         if (!plan.conversionUpdates.contains(adoption.libraryTrackId)) alreadyOnIpod.append(adoption.ipodTrackId);
     }
@@ -233,15 +232,21 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
         else if (*conversion) toAac.append(link.libraryTrackId);
         else toLossless.append(link.libraryTrackId);
     }
-    for (const auto& edit : plan.updateInfo) tagUpdates.append(edit.trackIds);
-    group(tr("To add"), plan.add, librarySongs);
+    for (const auto& edit : plan.updateInfo) infoUpdates.append(edit.trackIds);
+    const QSet<quint64> aacAdditions(plan.addAsAac.begin(), plan.addAsAac.end());
+    QList<quint64> otherAdditions;
+    for (quint64 id : plan.add) {
+        if (!aacAdditions.contains(id)) otherAdditions.append(id);
+    }
+    group(tr("To add"), otherAdditions, librarySongs);
+    group(tr("To add as AAC"), plan.addAsAac, librarySongs);
     group(tr("Already on the iPod — won't be copied again"), alreadyOnIpod, ipodSongs);
     group(tr("Changed files to replace"), changedFiles, librarySongs);
     if (auto* groupItem = group(tr("Will be converted to AAC"), toAac, librarySongs))
         groupItem->setExpanded(true);
     if (auto* groupItem = group(tr("Will be copied as lossless"), toLossless, librarySongs))
         groupItem->setExpanded(true);
-    group(tr("Tag and artwork updates"), tagUpdates, ipodSongs);
+    group(tr("Song info updates"), infoUpdates, ipodSongs);
     QList<quint64> statsUpdates;
     for (const auto& edit : plan.updateStats) statsUpdates.append(edit.trackIds);
     group(tr("Play counts and ratings to update"), statsUpdates, ipodSongs);
@@ -274,22 +279,19 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
     }
 
     const qint64 needed = std::max<qint64>(0, plan.bytesNeeded());
-    const QString space = tr("%1 needed · %2 free")
+    const QString space = tr("About %1 needed · %2 free")
         .arg(locale.formattedDataSize(needed), locale.formattedDataSize(plan.freeBytes));
     layout->addWidget(new QLabel(space, this));
-    if (plan.conversionBytesSaved != 0) {
+    const QString formatSpace = locale.formattedDataSize(qAbs(plan.conversionBytesSaved));
+    const bool repeatsSpace = plan.conversionBytesSaved < 0 &&
+        formatSpace == locale.formattedDataSize(needed);
+    if (plan.conversionBytesSaved != 0 && !repeatsSpace) {
         const QString estimate = plan.conversionBytesSaved > 0
             ? tr("Format changes save about %1") : tr("Format changes need about %1 more");
-        layout->addWidget(new QLabel(estimate.arg(locale.formattedDataSize(qAbs(plan.conversionBytesSaved))), this));
+        layout->addWidget(new QLabel(estimate.arg(formatSpace), this));
     }
-    auto* bar = new QProgressBar(this);
-    bar->setAccessibleName(space);
-    bar->setTextVisible(false);
-    bar->setRange(0, 1000);
-    bar->setValue(!plan.fits() ? 1000 : (needed > 0 ? int(1000.0 * needed / plan.freeBytes) : 0));
-    layout->addWidget(bar);
     if (!plan.fits()) {
-        auto* warning = new QLabel(tr("There isn't enough space on the iPod. Choose fewer songs in Sync Settings."), this);
+        auto* warning = new QLabel(tr("There isn't enough space to complete this sync. Free up space on the iPod or change Sync Settings."), this);
         warning->setWordWrap(true);
         layout->addWidget(warning);
     }

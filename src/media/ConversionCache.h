@@ -24,7 +24,7 @@ public:
     // deleted. `fromCache` tells whether an earlier conversion was reused.
     static QString convert(const QString& source, const AudioConversion& conversion, int sampleRate,
                            qint64 limitBytes, const QString& workDir,
-                           bool* temporary, bool* fromCache, QString* error);
+                           bool* temporary, bool* fromCache, QString* error, const std::atomic<bool>* cancel = nullptr);
 
     static qint64 sizeBytes();
     static void clear();

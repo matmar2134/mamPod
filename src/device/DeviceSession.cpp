@@ -31,7 +31,6 @@
 namespace mampod {
 namespace {
 
-constexpr qint64 kFreeSpaceMargin = 64LL * 1024 * 1024;  // never fill the disk completely
 
 QString fromUtf8(const gchar* s) {
     return s ? QString::fromUtf8(s) : QString();
@@ -212,8 +211,9 @@ struct PreparedFile {
 };
 
 PreparedFile prepareFile(const QString& source, const AddOptions& options, const QString& workDir,
-                         const QSet<QString>* onIpod) {
+                         const QSet<QString>* onIpod, const std::atomic<bool>* cancel) {
     PreparedFile p;
+    if (*cancel) return p;
     if (!Transcoder::isSupportedInput(source)) {
         p.error = DeviceSession::tr("not an audio format mamPod can add");
         return p;
@@ -238,7 +238,7 @@ PreparedFile prepareFile(const QString& source, const AddOptions& options, const
         bool fromCache = false;
         p.fileToCopy = ConversionCache::convert(source, p.conversion, p.sourceSampleRate,
                                                options.conversionCacheBytes, workDir,
-                                               &p.temporaryCopy, &fromCache, &p.error);
+                                               &p.temporaryCopy, &fromCache, &p.error, cancel);
         if (p.fileToCopy.isEmpty()) {
             if (p.error.isEmpty()) p.error = DeviceSession::tr("conversion failed");
             return p;
@@ -624,7 +624,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
     int submitted = 0;
     auto submitUpTo = [&](int limit) {
         for (; submitted < total && submitted < limit && !m_cancel; ++submitted) {
-            prepared[submitted] = QtConcurrent::run(&pool, prepareFile, files[submitted], options, workPath, skip);
+            prepared[submitted] = QtConcurrent::run(&pool, prepareFile, files[submitted], options, workPath, skip, &m_cancel);
         }
     };
     const int lookAhead = threads * 2;
@@ -643,6 +643,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
                             next, total);
         }
         PreparedFile p = prepared[next].result();
+        if (m_cancel) break;
         const quint64 replacementId = replacementIds.value(next);
         Itdb_Track* replacement = replacementId ? trackById(replacementId) : nullptr;
         Q_EMIT progress(replacementId ? tr("Replacing %1").arg(name) : tr("Adding %1").arg(name), next, total);
@@ -672,8 +673,8 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
             QString error;
             bool fromCache = false;
             p.fileToCopy = ConversionCache::convert(source, p.conversion, p.sourceSampleRate,
-                                                   options.conversionCacheBytes, workPath,
-                                                   &p.temporaryCopy, &fromCache, &error);
+                                                   0, workPath, &p.temporaryCopy, &fromCache, &error, &m_cancel);
+            if (m_cancel) break;
             if (p.fileToCopy.isEmpty()) {
                 result->warnings << tr("%1: %2").arg(name, error);
                 continue;
@@ -683,7 +684,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
         const qint64 size = QFileInfo(p.fileToCopy).size();
         QStorageInfo storage(m_mountPoint);
         storage.refresh();
-        if (storage.bytesAvailable() < size + kFreeSpaceMargin) {
+        if (storage.bytesAvailable() < size + kTransferFreeSpaceMargin) {
             result->warnings << tr("%1: not enough free space on the iPod").arg(name);
             if (p.temporaryCopy) QFile::remove(p.fileToCopy);
             run.outOfSpace = true;

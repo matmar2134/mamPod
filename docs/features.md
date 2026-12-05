@@ -1,6 +1,6 @@
 # Features
 
-[Back to the README](../README.md) · What's coming next is in [Planned](#planned).
+[Back to the README](../README.md) · What's coming next is in the [roadmap](../README.md#roadmap).
 
 ## Music library
 
@@ -37,6 +37,7 @@
 ## Browsing and playback
 
 - A fast, sortable, searchable song table that handles libraries of 20,000+ songs. Sorting by artist keeps albums together in track order, with natural number ordering.
+- **Smart playlists** in the library, with match-any or match-all rules, sorting and limits. Supported iTunes smart playlists can be imported and synced as live smart playlists on the iPod.
 - Playlists, smart playlists and the podcasts list in a sidebar. On-The-Go playlists are shown, and saved as regular playlists on the next database write.
 - Album art for the selected or playing song.
 - Plays songs directly from the iPod, with play/pause, previous/next, seeking and volume.
@@ -69,15 +70,6 @@
 - Light, dark or system theme, with a choice of accent color.
 - Windows installer (MSI) of about 35 MB, with an FFmpeg built just for mamPod's formats.
 
-- Library smart playlists with match-any or match-all rules and sorting and limits. Supported iTunes smart playlists can be imported and synced as live smart playlists on the iPod.
-
 ## Planned
 
-The [library and sync design](library-and-sync.md#building-it-in-stages) describes the remaining library stages.
-
-- **Scrobbling:** direct Last.fm and ListenBrainz scrobbling (today there's a `.scrobbler.log` export).
-- **Devices:** writing to the iPod nano 5G/6G/7G and iPod shuffle (read-only for now).
-- **Identify untagged songs:** AcoustID fingerprinting for songs with no usable tags.
-- **Formats:** convert ReplayGain to Sound Check, keep gapless playback data, and convert video for iPods that play video.
-- **Media types:** audiobooks, podcasts and video, with bookmarks and chapters for audiobooks, and podcast subscriptions via RSS.
-- **Platforms:** macOS and Linux. Correct paths on every OS, including case-sensitive file systems and libraries on network drives (SMB/NFS).
+The [roadmap in the README](../README.md#roadmap) lists what's coming, roughly in order. The [library and sync design](library-and-sync.md#building-it-in-stages) describes how the library stages were built.

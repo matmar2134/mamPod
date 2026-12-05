@@ -14,6 +14,7 @@
 #include <QFileInfo>
 #include <QSet>
 #include <QStandardPaths>
+#include <QThread>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentMap>
 
@@ -34,6 +35,7 @@ struct FileToRead {
     QString path;
     qint64 size = 0;
     qint64 modifiedMs = 0;
+    bool volumeTagsOnly = false;
 };
 
 struct ReadResult {
@@ -81,11 +83,14 @@ bool readAndSave(LibraryDatabase* db, const QVector<FileToRead>& files, const st
                 }
                 if (inserted) inserted->append(id);
             } else {
-                if (!db->updateFromFile(f.id, f.size, f.modifiedMs, r.tags)) {
+                // Fill in gain tags for pre-v8 rows without changing the file baseline.
+                const bool saved = f.volumeTagsOnly ? db->setVolumeGain(f.id, r.tags.volumeGainDb)
+                                                   : db->updateFromFile(f.id, f.size, f.modifiedMs, r.tags);
+                if (!saved) {
                     db->rollback();
                     return false;
                 }
-                if (updated) ++*updated;
+                if (updated && !f.volumeTagsOnly) ++*updated;
             }
         }
         if (!db->commit()) return false;
@@ -499,6 +504,71 @@ void LibrarySession::removeFolder(const QString& folder) {
     Q_EMIT scanFinished(result, m_snapshot, m_db->folders());
 }
 
+void LibrarySession::analyzeVolume(const QList<quint64>& trackIds) {
+    m_cancel = false;
+    ChangeResult result;
+    if (!m_snapshot || !m_db) {
+        result.message = tr("The library is unavailable.");
+        Q_EMIT volumeAnalyzed(result, m_snapshot);
+        return;
+    }
+
+    const QSet<quint64> selected(trackIds.begin(), trackIds.end());
+    QList<const Track*> tracks;
+    for (const Track& track : m_snapshot->tracks) {
+        if (!track.missing && !track.volumeGainDb && (selected.isEmpty() || selected.contains(track.id)))
+            tracks.append(&track);
+    }
+    struct Measurement {
+        std::optional<double> gain;
+        QString error;
+    };
+
+    // Keep a few decoders running at once, saving completed songs after each batch.
+    const int parallel = std::clamp(QThread::idealThreadCount(), 1, 4);
+    const int total = static_cast<int>(tracks.size());
+    int saved = 0;
+    result.ok = true;
+    const QString message = tr("Analyzing volume\u2026");
+    Q_EMIT progress(message, 0, total);
+    for (int start = 0; start < total && !m_cancel; start += parallel) {
+        const auto batch = tracks.mid(start, parallel);
+        const auto measurements = QtConcurrent::blockingMapped<QList<Measurement>>(batch, [this](const Track* track) {
+            Measurement measurement;
+            if (m_cancel) return measurement;
+            AudioTags tags;
+            // New library entries already had their gain tags checked.
+            if (!track->volumeTagsChecked) TagReader::read(track->localPath, &tags);
+            measurement.gain = tags.volumeGainDb;
+            if (!measurement.gain)
+                measurement.gain = Transcoder::analyzeVolume(track->localPath, m_cancel, &measurement.error);
+            return measurement;
+        });
+        for (qsizetype i = 0; i < batch.size(); ++i) {
+            const Track& track = *batch[i];
+            const auto& measurement = measurements[i];
+            if (measurement.gain) {
+                if (!m_db->setVolumeGain(track.id, measurement.gain)) {
+                    result.ok = false;
+                    result.warnings << m_db->lastError();
+                    break;
+                }
+                ++saved;
+            } else if (!measurement.error.isEmpty()) {
+                result.warnings << tr("%1: %2").arg(track.title, measurement.error);
+            }
+        }
+        if (!result.ok) break;
+        Q_EMIT progress(message, std::min(start + parallel, total), total);
+    }
+
+    if (saved) publish();
+    result.message = total == 0 ? tr("No songs need volume analysis.")
+                                : tr("Saved volume for %n song(s).", nullptr, saved);
+    if (m_cancel) result.message += u' ' + tr("Analysis stopped.");
+    Q_EMIT volumeAnalyzed(result, m_snapshot);
+}
+
 void LibrarySession::checkArtwork() {
     m_cancel = false;
     QVector<FileToRead> files;
@@ -596,8 +666,14 @@ void LibrarySession::rescan() {
         if (it->missing) ++result.found;
         if (info.size() != it->size || info.lastModified().toMSecsSinceEpoch() != it->modifiedMs)
             files << toRead(it->id, info);
-        else if (it->missing)
-            ok = m_db->setMissing(it->id, false);
+        else {
+            if (it->missing) ok = m_db->setMissing(it->id, false);
+            if (!it->volumeTagsChecked) {
+                auto file = toRead(it->id, info);
+                file.volumeTagsOnly = true;
+                files << file;
+            }
+        }
     }
     if (ok) ok = m_db->commit();
     else m_db->rollback();

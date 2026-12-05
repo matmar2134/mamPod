@@ -88,6 +88,7 @@ void UiTest::initTestCase() {
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_tmp.filePath(QStringLiteral("settings")));
     QSettings().setValue(QStringLiteral("confirmedWrites"), true);
+    QSettings().setValue(QStringLiteral("updates/automatic"), false);
     qRegisterMetaType<SnapshotPtr>();
     qRegisterMetaType<ChangeSet>();
     qRegisterMetaType<ChangeResult>();

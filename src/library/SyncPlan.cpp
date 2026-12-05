@@ -1,5 +1,7 @@
 #include "library/SyncPlan.h"
 
+#include "media/TagReader.h"
+
 #include "media/Transcoder.h"
 
 #include <QCoreApplication>
@@ -342,6 +344,16 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
         if (!fields.isEmpty() || refreshArtwork) plan.statsLinks.append(link);
     };
 
+    auto planInfo = [&](const Track& lib, const Track& onIpod, bool refreshArtwork) {
+        auto fields = differingFields(lib, onIpod);
+        const quint32 soundCheck = soundCheckValue(lib.volumeGainDb);
+        // A song with no library gain can retain its existing iPod adjustment.
+        if (options.setSoundCheck && soundCheck != 0 && soundCheck != onIpod.soundCheck)
+            fields.insert(TrackField::SoundCheck, soundCheck);
+        if (!fields.isEmpty() || refreshArtwork)
+            plan.updateInfo.append({{onIpod.id}, fields, {}, false, refreshArtwork ? lib.localPath : QString()});
+    };
+
     // 3. Each wanted song: already there, adoptable, or to add.
     QSet<quint64> keptIpod;  // iPod songs that stay
     for (int li : std::as_const(wanted)) {
@@ -365,9 +377,7 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
                 plan.ipodTracksByLibrary.insert(lib.id, ipodId);
                 const bool refreshArtwork = link.artworkChanged && !lib.missing;
                 planStats(lib, onIpod, link, refreshArtwork);
-                if (auto fields = differingFields(lib, onIpod); !fields.isEmpty() || refreshArtwork)
-                    plan.updateInfo.append(TrackEdit{{ipodId}, fields, {}, false,
-                                                     refreshArtwork ? lib.localPath : QString()});
+                planInfo(lib, onIpod, refreshArtwork);
             }
             continue;
         }
@@ -386,8 +396,7 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
                 continue;
             }
             plan.ipodTracksByLibrary.insert(lib.id, onIpod.id);
-            if (auto fields = differingFields(lib, onIpod); !fields.isEmpty())
-                plan.updateInfo.append(TrackEdit{{onIpod.id}, fields, {}, false, {}});
+            planInfo(lib, onIpod, false);
             continue;
         }
         if (lib.missing) {
@@ -457,13 +466,14 @@ SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QSt
     auto addition = [&](quint64 libraryId) {
         if (const Track* t = libraryTrack(library, libraryId))
             job.additions.append({t->id, t->localPath, t->sizeBytes, t->sourceModifiedMs,
-                                  t->playCount, t->skipCount, t->rating, t->added, t->lastPlayed, t->lastSkipped});
+                                  t->playCount, t->skipCount, t->rating, t->added, t->lastPlayed, t->lastSkipped,
+                                  t->volumeGainDb});
     };
     for (SyncLink link : plan.updateFiles) {
         if (const Track* t = libraryTrack(library, link.libraryTrackId)) {
             link.sourceSize = t->sizeBytes;
             link.sourceModifiedMs = t->sourceModifiedMs;
-            job.replacements.append({t->localPath, link});
+            job.replacements.append({t->localPath, link, t->volumeGainDb});
             job.ipodTracksByLibrary.insert(t->id, link.ipodTrackId);
         }
     }

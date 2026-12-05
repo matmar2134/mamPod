@@ -113,7 +113,8 @@ private:
         bool outOfSpace = false;
     };
     QList<quint64> addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result,
-                            AddRun& run, const QList<quint64>& replacementIds = {});
+                            AddRun& run, const QList<quint64>& replacementIds = {},
+                            const QList<std::optional<double>>& volumeGains = {});
     bool writeDatabase(ChangeResult* result, const QStringList& copiedFiles = {},
                        const QStringList& retiredFiles = {});
     QList<quint64> changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result);

@@ -18,6 +18,7 @@ struct Preferences {
     ThemeMode theme = ThemeMode::System;
     QString accent;                // color name, empty = system default
     AddOptions addOptions;
+    bool checkForUpdatesAutomatically = true;
 
     static Preferences load();
     void save() const;
@@ -40,7 +41,9 @@ private:
     QComboBox* m_bitrate;
     QComboBox* m_cache;
     QCheckBox* m_skipDuplicates;
+    QCheckBox* m_soundCheck;
     QSpinBox* m_threads;
+    QCheckBox* m_checkForUpdates;
 };
 
 }  // namespace mampod

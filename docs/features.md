@@ -70,6 +70,14 @@
 - Clickable stars in the Rating column. The song list keeps its selection and scroll position after edits.
 - Light, dark or system theme, with a choice of accent color.
 - Windows installer (MSI) of about 35 MB, with an FFmpeg built just for mamPod's formats.
+- **Update notices.** mamPod can tell you when a new stable release is available. Open **Help → Check for Updates…** to check anytime. **Download** opens the release page in your browser.
+
+## Sound Check
+
+- mamPod reads track volume from ReplayGain or iTunes tags when you add songs.
+- Use **Edit → Analyze Volume…** in the library to measure songs without volume information. Select songs to analyze them, or clear the selection to analyze all songs that need it. mamPod saves the results in the library.
+- Sync sends the values to the iPod without copying the songs again. Turn on **Sound Check** in the iPod's settings to use them.
+- **Edit → Preferences…** lets you turn off **Set Sound Check values on the iPod**.
 
 ## Planned
 

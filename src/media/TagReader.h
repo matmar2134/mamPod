@@ -3,9 +3,12 @@
 #include <QByteArray>
 #include <QString>
 
+#include <optional>
+
 namespace mampod {
 
 struct AudioTags {
+    std::optional<double> volumeGainDb;
     QString title;
     QString artist;
     QString albumArtist;
@@ -30,6 +33,9 @@ struct AudioTags {
 // The path to hand to TagLib: on Windows, paths longer than the old 260
 // character limit get the \?\ prefix so they can still be opened.
 QString longPathSafe(const QString& path);
+
+// Converts track gain to the iPod database value. Zero means no gain data.
+quint32 soundCheckValue(std::optional<double> gainDb);
 
 // Reads tags and audio properties with TagLib.
 class TagReader {

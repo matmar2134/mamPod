@@ -415,7 +415,8 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
     const int edited = editTracks(changes.edits, &result);
     const bool linking = !changes.addLibraryIds.isEmpty() && changes.addLibraryIds.size() == changes.addFiles.size();
     AddRun run;
-    const QList<quint64> added = addFiles(changes.addFiles, changes.addOptions, &result, run);
+    const QList<quint64> added = addFiles(changes.addFiles, changes.addOptions, &result, run, {},
+                                          changes.addVolumeGains);
     lap("changes");
 
     // Into the playlist, in the order given: the new copies, and songs that
@@ -550,6 +551,7 @@ int DeviceSession::editTracks(const QList<TrackEdit>& edits, ChangeResult* resul
                         t->rating = static_cast<guint32>(std::clamp(v.toInt(), 0, 5)) * ITDB_RATING_STEP;
                         break;
                     case TrackField::PlayCount: t->playcount = v.toUInt(); break;
+                    case TrackField::SoundCheck: t->soundcheck = v.toUInt(); break;
                     case TrackField::SkipCount: t->skipcount = v.toUInt(); break;
                     case TrackField::Compilation: t->compilation = v.toBool() ? 1 : 0; break;
                 }
@@ -584,7 +586,8 @@ int DeviceSession::editTracks(const QList<TrackEdit>& edits, ChangeResult* resul
 }
 
 QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result,
-                                       AddRun& run, const QList<quint64>& replacementIds) {
+                                       AddRun& run, const QList<quint64>& replacementIds,
+                                       const QList<std::optional<double>>& volumeGains) {
     QList<quint64> added;
     run.idsByFile.resize(files.size());
     run.losslessAacBitrates.resize(files.size());
@@ -736,6 +739,11 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
             if (!existingIds.contains(p.key)) existingIds.insert(p.key, t->dbid);
             added.append(t->dbid);
         }
+        if (options.setSoundCheck) {
+            auto gain = volumeGains.value(next);
+            if (!gain) gain = p.tags.volumeGainDb;
+            if (const auto value = soundCheckValue(gain)) t->soundcheck = value;
+        }
         if (!p.tags.artwork.isEmpty() &&
             !itdb_track_set_thumbnails_from_data(t, reinterpret_cast<const guchar*>(p.tags.artwork.constData()),
                                                  static_cast<gsize>(p.tags.artwork.size())) && replacement)
@@ -837,18 +845,22 @@ void DeviceSession::sync(const SyncJob& job) {
     for (int start = 0; start < total && !m_cancel && !outOfSpace;) {
         QStringList files;
         QList<quint64> replacementIds;
+        QList<std::optional<double>> volumeGains;
         for (int i = start; i < total && i - start < batchSize; ++i) {
             if (i < replacementCount) {
                 const auto& replacement = job.replacements[i];
                 files.append(replacement.path);
                 replacementIds.append(replacement.link.ipodTrackId);
+                volumeGains.append(replacement.volumeGainDb);
             } else {
-                files.append(job.additions[i - replacementCount].path);
+                const auto& addition = job.additions[i - replacementCount];
+                files.append(addition.path);
+                volumeGains.append(addition.volumeGainDb);
             }
         }
         AddRun run;
         run.deadline = QDeadlineTimer(std::max<qint64>(1, job.batchMs));
-        addFiles(files, job.options, &result, run, replacementIds);
+        addFiles(files, job.options, &result, run, replacementIds, volumeGains);
         QList<SyncLink> linked;
         for (int i = 0; i < run.processed; ++i) {
             if (run.idsByFile[i] == 0) continue;

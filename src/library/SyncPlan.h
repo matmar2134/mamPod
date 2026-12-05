@@ -132,11 +132,13 @@ struct SyncAddition {
     QDateTime added;
     QDateTime lastPlayed;
     QDateTime lastSkipped;
+    std::optional<double> volumeGainDb = {};
 };
 
 struct SyncReplacement {
     QString path;
     SyncLink link;
+    std::optional<double> volumeGainDb = {};
 };
 
 struct SyncJob {

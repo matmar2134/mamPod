@@ -25,6 +25,10 @@ add_executable(tst_ui tst_ui.cpp)
 set_target_properties(tst_ui PROPERTIES AUTOMOC ON)
 target_link_libraries(tst_ui PRIVATE mampod_testsupport mampod_ui)
 
+add_executable(tst_covercache tst_covercache.cpp)
+set_target_properties(tst_covercache PROPERTIES AUTOMOC ON)
+target_link_libraries(tst_covercache PRIVATE mampod_testsupport mampod_ui)
+
 add_executable(tst_updatechecker tst_updatechecker.cpp)
 set_target_properties(tst_updatechecker PROPERTIES AUTOMOC ON)
 target_link_libraries(tst_updatechecker PRIVATE Qt6::Test mampod_ui)
@@ -36,14 +40,17 @@ add_test(NAME library COMMAND tst_library -o ${CMAKE_CURRENT_BINARY_DIR}/results
 add_test(NAME artworklookup COMMAND tst_artworklookup -o ${CMAKE_CURRENT_BINARY_DIR}/results-artworklookup.txt,txt -o -,txt)
 add_test(NAME albuminfo COMMAND tst_albuminfo -o ${CMAKE_CURRENT_BINARY_DIR}/results-albuminfo.txt,txt -o -,txt)
 add_test(NAME ui COMMAND tst_ui -o ${CMAKE_CURRENT_BINARY_DIR}/results-ui.txt,txt -o -,txt)
+add_test(NAME covercache COMMAND tst_covercache -o ${CMAKE_CURRENT_BINARY_DIR}/results-covercache.txt,txt -o -,txt)
 add_test(NAME updatechecker COMMAND tst_updatechecker -o ${CMAKE_CURRENT_BINARY_DIR}/results-updatechecker.txt,txt -o -,txt)
 
 # libgpod is a DLL in the build tree; tests must find it. Backups and settings
 # stay inside the build directory, and real iPods are never used.
-foreach(test core library artworklookup albuminfo ui updatechecker)
+foreach(test core library artworklookup albuminfo ui covercache updatechecker)
   set_tests_properties(${test} PROPERTIES
     TIMEOUT 300
     ENVIRONMENT_MODIFICATION
       "PATH=path_list_prepend:$<TARGET_FILE_DIR:gpod>;QT_QPA_PLATFORM=set:offscreen;MAMPOD_NO_DEVICE_WATCH=set:1;MAMPOD_DATA_DIR=set:${CMAKE_CURRENT_BINARY_DIR}/test-data"
   )
 endforeach()
+
+set_property(TEST covercache APPEND PROPERTY ENVIRONMENT_MODIFICATION "QT_SCALE_FACTOR=set:1.5")

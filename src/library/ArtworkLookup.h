@@ -50,7 +50,7 @@ bool saveArtworkJpeg(const QImage& image, const QString& path, QString* error = 
 
 // Image files in `folder` that are likely the album cover: cover, folder,
 // front, album, albumart* (jpg/jpeg/png, any case). Best guess first.
-QStringList folderArtworkFiles(const QString& folder);
+QStringList folderArtworkFiles(const QString& folder, int minimumSide = 50);
 
 // Finds artwork for albums: images in the album's folders first, then
 // online (MusicBrainz release groups and their Cover Art Archive front

@@ -39,6 +39,7 @@ mamPod keeps its data in `%LOCALAPPDATA%\mamPod`:
 | `library-backups` | The last five copies of the library database. mamPod makes one copy a day when it opens the library, and another before each database upgrade. |
 | `backups` | iPod database backups, one folder per iPod |
 | `devices` | Each iPod's device details (model and artwork formats), so it is recognized over Remote Desktop |
+| `covers` | Cached library album thumbnails. mamPod removes older thumbnails as the cache fills. You can delete this folder to rebuild the thumbnails. |
 | `conversions` | Converted copies of songs. **Clear** beside **Keep converted files** in Preferences frees this space. |
 
 Uninstall from **Settings → Apps**. Installing a newer version replaces the old one and keeps this data. To remove the saved data and preferences too, delete `%LOCALAPPDATA%\mamPod` and the registry key `HKEY_CURRENT_USER\Software\mamPod`.

@@ -56,6 +56,7 @@ public Q_SLOTS:
     void open(const QString& mountPoint);
     void close();
     void requestArtwork(quint64 trackId, int size);
+    void requestCovers(const QList<quint64>& trackIds, int pixelSize);
     void applyChanges(const mampod::ChangeSet& changes, const QString& description);
     void createBackup(const QString& label);
     void restoreBackup(const QString& backupPath, const QString& description);
@@ -80,6 +81,7 @@ Q_SIGNALS:
     void opened(const mampod::SnapshotPtr& snapshot);
     void openFailed(const QString& mountPoint, const QString& error);
     void artworkReady(quint64 trackId, const QImage& image);
+    void coversReady(const QHash<quint64, QImage>& covers, int pixelSize);
     void progress(const QString& message, int done, int total);
     void changesApplied(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void backupFinished(bool ok, const QString& message);

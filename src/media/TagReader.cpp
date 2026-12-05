@@ -93,6 +93,22 @@ QString readMp4AudioType(const TagLib::AudioProperties* audio) {
     }
 }
 
+QByteArray embeddedArtwork(const TagLib::FileRef& file) {
+    // Embedded artwork, format-independent (TagLib 2 "complex properties").
+    const auto pictures = file.complexProperties("PICTURE");
+    TagLib::ByteVector best;
+    for (const auto& picture : pictures) {
+        const auto data = picture.find("data");
+        if (data == picture.end()) continue;
+        const TagLib::ByteVector bytes = data->second.toByteVector();
+        const auto type = picture.find("pictureType");
+        const bool front = type != picture.end() && type->second.toString() == "Front Cover";
+        if (best.isEmpty() || front) best = bytes;
+        if (front) break;
+    }
+    return QByteArray(best.data(), static_cast<qsizetype>(best.size()));
+}
+
 }  // namespace
 
 quint32 soundCheckValue(std::optional<double> gainDb) {
@@ -122,6 +138,16 @@ QString TagReader::mp4AudioType(const QString& path) {
     TagLib::MP4::File file(QFile::encodeName(path).constData());
 #endif
     return readMp4AudioType(file.audioProperties());
+}
+
+QByteArray TagReader::readArtwork(const QString& path) {
+#ifdef _WIN32
+    const QString safePath = longPathSafe(path);
+    const TagLib::FileRef file(reinterpret_cast<const wchar_t*>(safePath.utf16()), false);
+#else
+    const TagLib::FileRef file(QFile::encodeName(path).constData(), false);
+#endif
+    return file.isNull() ? QByteArray() : embeddedArtwork(file);
 }
 
 bool TagReader::read(const QString& path, AudioTags* tags, QString* error) {
@@ -165,19 +191,7 @@ bool TagReader::read(const QString& path, AudioTags* tags, QString* error) {
         tags->mp4AudioType = readMp4AudioType(audio);
     }
 
-    // Embedded artwork, format-independent (TagLib 2 "complex properties").
-    const auto pictures = file.complexProperties("PICTURE");
-    TagLib::ByteVector best;
-    for (const auto& picture : pictures) {
-        const auto data = picture.find("data");
-        if (data == picture.end()) continue;
-        const TagLib::ByteVector bytes = data->second.toByteVector();
-        const auto type = picture.find("pictureType");
-        const bool front = type != picture.end() && type->second.toString() == "Front Cover";
-        if (best.isEmpty() || front) best = bytes;
-        if (front) break;
-    }
-    if (!best.isEmpty()) tags->artwork = QByteArray(best.data(), static_cast<qsizetype>(best.size()));
+    if (const auto artwork = embeddedArtwork(file); !artwork.isEmpty()) tags->artwork = artwork;
     return true;
 }
 

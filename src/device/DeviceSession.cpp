@@ -301,8 +301,9 @@ Itdb_Track* DeviceSession::trackById(quint64 id) const {
     return m_tracks.value(id, nullptr);
 }
 
-void DeviceSession::requestArtwork(quint64 trackId, int size) {
-    Itdb_Track* track = m_db ? trackById(trackId) : nullptr;
+namespace {
+
+QImage trackArtwork(Itdb_Track* track, int size) {
     QImage image;
     if (track && track->has_artwork == 0x01) {
         if (auto* pixbuf = static_cast<GdkPixbuf*>(itdb_track_get_thumbnail(track, -1, -1))) {
@@ -314,7 +315,21 @@ void DeviceSession::requestArtwork(quint64 trackId, int size) {
             g_object_unref(pixbuf);
         }
     }
-    Q_EMIT artworkReady(trackId, image);
+    return image;
+}
+
+}  // namespace
+
+void DeviceSession::requestArtwork(quint64 trackId, int size) {
+    Q_EMIT artworkReady(trackId, trackArtwork(m_db ? trackById(trackId) : nullptr, size));
+}
+
+void DeviceSession::requestCovers(const QList<quint64>& trackIds, int pixelSize) {
+    QHash<quint64, QImage> covers;
+    covers.reserve(trackIds.size());
+    for (const auto id : trackIds)
+        covers.insert(id, trackArtwork(m_db ? trackById(id) : nullptr, pixelSize));
+    Q_EMIT coversReady(covers, pixelSize);
 }
 
 bool DeviceSession::backupBeforeWrite(const QString& label, ChangeResult* result) {

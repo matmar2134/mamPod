@@ -341,6 +341,35 @@ void CoreTest::transcoderKnowsFormats() {
     QVERIFY(!Transcoder::isSupportedInput(QStringLiteral("a.txt")));
     QVERIFY(Transcoder::isLossless(QStringLiteral("a.flac")));
     QVERIFY(!Transcoder::isLossless(QStringLiteral("a.ogg")));
+
+    AddOptions options;
+    const QString alac = QStringLiteral("Apple Lossless audio file");
+    const QString aac = QStringLiteral("AAC audio file");
+    auto decision = [&](const QString& path, const QString& audioType = {}) {
+        return Transcoder::conversionFor(path, audioType, 44100, options);
+    };
+    QCOMPARE(decision(QStringLiteral("a.m4a"), alac).target, AudioTarget::Copy);
+    QCOMPARE(decision(QStringLiteral("a.wav")).target, AudioTarget::Copy);
+    QCOMPARE(decision(QStringLiteral("a.flac")).target, AudioTarget::Alac);
+    options.losslessTarget = LosslessTarget::Aac;
+    QCOMPARE(decision(QStringLiteral("a.flac")).bitrateKbps, 256);
+    QCOMPARE(decision(QStringLiteral("a.m4a"), alac).target, AudioTarget::Copy);
+    options.losslessTarget = LosslessTarget::Alac;
+    options.losslessAacBitrateKbps = 192;
+    QCOMPARE(decision(QStringLiteral("a.m4a"), alac).bitrateKbps, 192);
+    for (const QString& path : {QStringLiteral("a.wav"), QStringLiteral("a.aiff"), QStringLiteral("a.flac")}) {
+        const auto conversion = decision(path);
+        QCOMPARE(conversion.target, AudioTarget::Aac);
+        QCOMPARE(conversion.bitrateKbps, 192);
+        QCOMPARE(conversion.losslessAacBitrateKbps, 192);
+    }
+    QCOMPARE(decision(QStringLiteral("a.m4a"), aac).target, AudioTarget::Copy);
+    QCOMPARE(decision(QStringLiteral("a.m4b"), aac).target, AudioTarget::Copy);
+    QCOMPARE(decision(QStringLiteral("a.mp3")).target, AudioTarget::Copy);
+    // Unsupported lossy formats still use the ordinary compatibility conversion.
+    QCOMPARE(decision(QStringLiteral("a.ogg")).target, AudioTarget::Aac);
+    QCOMPARE(decision(QStringLiteral("a.ogg")).bitrateKbps, 256);
+    QCOMPARE(decision(QStringLiteral("a.ogg")).losslessAacBitrateKbps, 0);
 }
 
 void CoreTest::mediaFilesSurviveFailedDatabaseWrite() {
@@ -1394,29 +1423,44 @@ void CoreTest::conversionsAreCached() {
 
     bool temporary = true;
     bool fromCache = true;
-    const QString first = ConversionCache::convert(source, options, work.path(), &temporary, &fromCache, &error);
+    const auto convert = [&](const AddOptions& settings) {
+        const auto conversion = Transcoder::conversionFor(source, {}, 44100, settings);
+        return ConversionCache::convert(source, conversion, 44100, settings.conversionCacheBytes,
+                                        work.path(), &temporary, &fromCache, &error);
+    };
+    const QString first = convert(options);
     QVERIFY2(!first.isEmpty(), qPrintable(error));
     QVERIFY(!temporary);
     QVERIFY(!fromCache);
     QVERIFY(first.startsWith(ConversionCache::directory()));
 
     // The same file again: reused.
-    const QString second = ConversionCache::convert(source, options, work.path(), &temporary, &fromCache, &error);
+    const QString second = convert(options);
     QCOMPARE(second, first);
     QVERIFY(fromCache);
 
     // Other settings, or a changed source file: converted anew.
     AddOptions aac = options;
-    aac.losslessTarget = LosslessTarget::Aac;
-    const QString third = ConversionCache::convert(source, aac, work.path(), &temporary, &fromCache, &error);
+    aac.losslessAacBitrateKbps = 192;
+    const QString third = convert(aac);
+    QVERIFY2(!third.isEmpty(), qPrintable(error));
     QVERIFY(!fromCache);
     QVERIFY(third != first);
+    QCOMPARE(TagReader::mp4AudioType(first), QStringLiteral("Apple Lossless audio file"));
+    QCOMPARE(TagReader::mp4AudioType(third), QStringLiteral("AAC audio file"));
+    QCOMPARE(convert(aac), third);
+    QVERIFY(fromCache);
+    aac.losslessAacBitrateKbps = 320;
+    const QString fourth = convert(aac);
+    QVERIFY2(!fourth.isEmpty(), qPrintable(error));
+    QVERIFY(fourth != third);
+    QVERIFY(!fromCache);
     {
         QFile f(source);
         QVERIFY(f.open(QIODevice::ReadWrite));
         QVERIFY(f.setFileTime(QDateTime::currentDateTime().addSecs(60), QFileDevice::FileModificationTime));
     }
-    ConversionCache::convert(source, options, work.path(), &temporary, &fromCache, &error);
+    convert(options);
     QVERIFY(!fromCache);
     const qint64 used = ConversionCache::sizeBytes();
     QVERIFY(used > 0);
@@ -1428,7 +1472,7 @@ void CoreTest::conversionsAreCached() {
     // Turned off: the converted file is temporary and goes to the work folder.
     AddOptions off = options;
     off.conversionCacheBytes = 0;
-    const QString uncached = ConversionCache::convert(source, off, work.path(), &temporary, &fromCache, &error);
+    const QString uncached = convert(off);
     QVERIFY(temporary);
     QVERIFY(uncached.startsWith(work.path()));
 

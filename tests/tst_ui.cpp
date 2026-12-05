@@ -88,6 +88,7 @@ void UiTest::initTestCase() {
     QSettings::setDefaultFormat(QSettings::IniFormat);
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_tmp.filePath(QStringLiteral("settings")));
     QSettings().setValue(QStringLiteral("confirmedWrites"), true);
+    QSettings().setValue(QStringLiteral("updates/automatic"), false);
     qRegisterMetaType<SnapshotPtr>();
     qRegisterMetaType<ChangeSet>();
     qRegisterMetaType<ChangeResult>();
@@ -248,10 +249,16 @@ void UiTest::syncSettingsRoundTrip() {
     QVERIFY(onConnect && onConnect->isChecked());
     onConnect->click();
     expected.syncOnConnect = false;
-    for (auto* check : dialog.findChildren<QCheckBox*>()) {
-        if (check != onConnect) check->click();
-    }
-    expected.removeUnknown = false;
+    auto* convert = dialog.findChild<QCheckBox*>(QStringLiteral("convertLosslessToAac"));
+    auto* bitrate = dialog.findChild<QComboBox*>(QStringLiteral("losslessAacBitrate"));
+    QVERIFY(convert && convert->isEnabled() && !convert->isChecked());
+    QVERIFY(bitrate && !bitrate->isEnabled());
+    QCOMPARE(bitrate->currentData().toInt(), 256);
+    convert->click();
+    QVERIFY(bitrate->isEnabled());
+    bitrate->setCurrentIndex(bitrate->findData(192));
+    expected.convertLosslessToAac = true;
+    expected.losslessAacBitrateKbps = 192;
     QCOMPARE(dialog.settings(), expected);
 }
 
@@ -318,6 +325,18 @@ void UiTest::syncPreviewCountsAndSpace() {
     ++plan.freeBytes;
     SyncPreviewDialog fits(library, ipod, plan);
     QVERIFY(syncButton(fits) && syncButton(fits)->isEnabled());
+
+    plan.conversionUpdates.insert(1, true);
+    plan.conversionBytesSaved = 512 * 1024;
+    SyncPreviewDialog converts(library, ipod, plan);
+    const auto* formatRow = converts.findChild<QTreeWidget*>()->topLevelItem(2);
+    QCOMPARE(formatRow->text(0), QStringLiteral("Will be converted to AAC (1)"));
+    QCOMPARE(formatRow->child(0)->text(0), QStringLiteral("Library song"));
+    QVERIFY(formatRow->isExpanded());
+    bool showsSavedSpace = false;
+    for (auto* label : converts.findChildren<QLabel*>())
+        showsSavedSpace |= label->text().startsWith(QStringLiteral("Format changes save about "));
+    QVERIFY(showsSavedSpace);
 }
 
 void UiTest::syncsWithFakeIpod() {

@@ -1,5 +1,7 @@
 #include "library/SyncPlan.h"
 
+#include "media/TagReader.h"
+
 #include "media/Transcoder.h"
 
 #include <QCoreApplication>
@@ -229,13 +231,15 @@ QString SyncSettings::albumKey(const QString& artist, const QString& album) {
     return folded(artist) + u'\x1f' + folded(album);
 }
 
+AddOptions SyncSettings::addOptions(AddOptions defaults) const {
+    defaults.losslessAacBitrateKbps = convertLosslessToAac ? losslessAacBitrateKbps : 0;
+    return defaults;
+}
+
 qint64 estimatedSizeOnIpod(const Track& t, const AddOptions& options) {
-    const QString& path = t.localPath;
-    if (path.isEmpty() || Transcoder::isNativeFormat(path)) return t.sizeBytes;
-    // Lossless files become ALAC (about the same size as FLAC); everything
-    // else, and lossless with the AAC setting, becomes AAC.
-    if (Transcoder::isLossless(path) && options.losslessTarget == LosslessTarget::Alac) return t.sizeBytes;
-    const qint64 aac = qint64(options.aacBitrateKbps) * 1000 / 8 * t.lengthMs / 1000;
+    const auto conversion = Transcoder::conversionFor(t.localPath, t.fileType, t.sampleRate, options);
+    if (conversion.target != AudioTarget::Aac) return t.sizeBytes;
+    const qint64 aac = qint64(conversion.bitrateKbps) * t.lengthMs / 8;
     return aac > 0 ? aac + 64 * 1024 : t.sizeBytes;  // plus artwork and headers
 }
 
@@ -244,6 +248,12 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
                        const QList<SyncPlaylistLink>& playlistLinks, bool firstSync) {
     SyncPlan plan;
     plan.freeBytes = ipod.device.freeBytes;
+    const AddOptions transferOptions = settings.addOptions(options);
+    const auto losslessAacBitrate = [&](const Track& track) {
+        if (transferOptions.losslessAacBitrateKbps && Transcoder::isLossless(track.localPath, track.fileType))
+            return transferOptions.losslessAacBitrateKbps;
+        return 0;
+    };
 
     QHash<quint64, int> libraryIndex;
     for (int i = 0; i < library.tracks.size(); ++i) libraryIndex.insert(library.tracks[i].id, i);
@@ -334,6 +344,16 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
         if (!fields.isEmpty() || refreshArtwork) plan.statsLinks.append(link);
     };
 
+    auto planInfo = [&](const Track& lib, const Track& onIpod, bool refreshArtwork) {
+        auto fields = differingFields(lib, onIpod);
+        const quint32 soundCheck = soundCheckValue(lib.volumeGainDb);
+        // A song with no library gain can retain its existing iPod adjustment.
+        if (options.setSoundCheck && soundCheck != 0 && soundCheck != onIpod.soundCheck)
+            fields.insert(TrackField::SoundCheck, soundCheck);
+        if (!fields.isEmpty() || refreshArtwork)
+            plan.updateInfo.append({{onIpod.id}, fields, {}, false, refreshArtwork ? lib.localPath : QString()});
+    };
+
     // 3. Each wanted song: already there, adoptable, or to add.
     QSet<quint64> keptIpod;  // iPod songs that stay
     for (int li : std::as_const(wanted)) {
@@ -342,18 +362,22 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             keptIpod.insert(ipodId);
             const SyncLink& link = linkByIpod[ipodId];
             const Track& onIpod = ipod.tracks[ipodIndex.value(ipodId)];
-            if (!lib.missing && (onIpod.missing || lib.sizeBytes != link.sourceSize
-                                 || lib.sourceModifiedMs != link.sourceModifiedMs)) {
+            const bool policyChanged = losslessAacBitrate(lib) != link.losslessAacBitrateKbps;
+            if (!lib.missing && (policyChanged || onIpod.missing || lib.sizeBytes != link.sourceSize ||
+                                 lib.sourceModifiedMs != link.sourceModifiedMs)) {
                 plan.updateFiles.append(link);
+                if (policyChanged && Transcoder::isLossless(lib.localPath, lib.fileType)) {
+                    const auto conversion = Transcoder::conversionFor(lib.localPath, lib.fileType, lib.sampleRate,
+                                                                      transferOptions);
+                    plan.conversionUpdates.insert(lib.id, conversion.target == AudioTarget::Aac);
+                }
             } else if (onIpod.missing) {
                 plan.missing.append(lib.id);
             } else {
                 plan.ipodTracksByLibrary.insert(lib.id, ipodId);
                 const bool refreshArtwork = link.artworkChanged && !lib.missing;
                 planStats(lib, onIpod, link, refreshArtwork);
-                if (auto fields = differingFields(lib, onIpod); !fields.isEmpty() || refreshArtwork)
-                    plan.updateInfo.append(TrackEdit{{ipodId}, fields, {}, false,
-                                                     refreshArtwork ? lib.localPath : QString()});
+                planInfo(lib, onIpod, refreshArtwork);
             }
             continue;
         }
@@ -366,9 +390,13 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             // overwriting them. The rating baseline is the library's, so a
             // different rating on the iPod counts as changed there and wins.
             plan.adopt.append({onIpod.id, lib.id, lib.sizeBytes, lib.sourceModifiedMs, 0, 0, lib.rating});
+            if (!lib.missing && losslessAacBitrate(lib) > 0) {
+                plan.updateFiles.append(plan.adopt.last());
+                plan.conversionUpdates.insert(lib.id, true);
+                continue;
+            }
             plan.ipodTracksByLibrary.insert(lib.id, onIpod.id);
-            if (auto fields = differingFields(lib, onIpod); !fields.isEmpty())
-                plan.updateInfo.append(TrackEdit{{onIpod.id}, fields, {}, false, {}});
+            planInfo(lib, onIpod, false);
             continue;
         }
         if (lib.missing) {
@@ -376,7 +404,10 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             continue;
         }
         plan.add.append(lib.id);
-        plan.bytesToAdd += estimatedSizeOnIpod(lib, options);
+        const qint64 size = estimatedSizeOnIpod(lib, transferOptions);
+        plan.bytesToAdd += size;
+        if (losslessAacBitrate(lib) > 0)
+            plan.conversionBytesSaved += estimatedSizeOnIpod(lib, options) - size;
     }
 
     // 4. iPod songs that aren't wanted.
@@ -400,7 +431,11 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
     for (const SyncLink& link : std::as_const(plan.updateFiles)) {
         const Track& oldCopy = ipod.tracks[ipodIndex.value(link.ipodTrackId)];
         if (!oldCopy.missing) plan.bytesToRemove += oldCopy.sizeBytes;
-        plan.bytesToAdd += estimatedSizeOnIpod(library.tracks[libraryIndex.value(link.libraryTrackId)], options);
+        const qint64 size = estimatedSizeOnIpod(library.tracks[libraryIndex.value(link.libraryTrackId)],
+                                                transferOptions);
+        plan.bytesToAdd += size;
+        if (plan.conversionUpdates.contains(link.libraryTrackId))
+            plan.conversionBytesSaved += (oldCopy.missing ? 0 : oldCopy.sizeBytes) - size;
     }
     planPlaylists(plan, library, ipod, settings, playlistLinks, firstSync);
     return plan;
@@ -431,13 +466,14 @@ SyncJob makeSyncJob(const SyncPlan& plan, const IpodSnapshot& library, const QSt
     auto addition = [&](quint64 libraryId) {
         if (const Track* t = libraryTrack(library, libraryId))
             job.additions.append({t->id, t->localPath, t->sizeBytes, t->sourceModifiedMs,
-                                  t->playCount, t->skipCount, t->rating, t->added, t->lastPlayed, t->lastSkipped});
+                                  t->playCount, t->skipCount, t->rating, t->added, t->lastPlayed, t->lastSkipped,
+                                  t->volumeGainDb});
     };
     for (SyncLink link : plan.updateFiles) {
         if (const Track* t = libraryTrack(library, link.libraryTrackId)) {
             link.sourceSize = t->sizeBytes;
             link.sourceModifiedMs = t->sourceModifiedMs;
-            job.replacements.append({t->localPath, link});
+            job.replacements.append({t->localPath, link, t->volumeGainDb});
             job.ipodTracksByLibrary.insert(t->id, link.ipodTrackId);
         }
     }

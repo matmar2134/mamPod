@@ -103,6 +103,7 @@ private:
     // after the deadline, and how far it got.
     struct AddRun {
         QVector<quint64> idsByFile;
+        QVector<int> losslessAacBitrates;
         QStringList copiedFiles;
         QStringList retiredFiles;
         // Files skipped because the song is already on the iPod: that song.
@@ -112,7 +113,8 @@ private:
         bool outOfSpace = false;
     };
     QList<quint64> addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result,
-                            AddRun& run, const QList<quint64>& replacementIds = {});
+                            AddRun& run, const QList<quint64>& replacementIds = {},
+                            const QList<std::optional<double>>& volumeGains = {});
     bool writeDatabase(ChangeResult* result, const QStringList& copiedFiles = {},
                        const QStringList& retiredFiles = {});
     QList<quint64> changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result);

@@ -21,6 +21,7 @@
 #include "library/Plural.h"
 #include "library/TrackFilterProxy.h"
 #include "library/TrackTableModel.h"
+#include "library/UpdateChecker.h"
 #include "media/TagReader.h"
 #include "media/Transcoder.h"
 
@@ -223,6 +224,8 @@ MainWindow::MainWindow(QWidget* parent)
     buildActions();
     buildMenus();
     buildUi();
+    m_updateChecker = new UpdateChecker(this);
+    QTimer::singleShot(4000, this, [this] { checkForUpdates(false); });
     connectSession();
     connectLibrary();
     m_library->moveToThread(m_libraryThread);
@@ -336,6 +339,15 @@ void MainWindow::buildActions() {
     m_playAction = make(tr("&Play"), &MainWindow::playSelected);
     m_editAction = make(tr("Song &Info…"), &MainWindow::editSelected, QKeySequence(tr("Ctrl+I")));
     m_removeExtraCopiesAction = make(tr("Remove E&xtra Copies\u2026"), &MainWindow::removeExtraCopies);
+    m_analyzeVolumeAction = make(tr("Analyze Volume\u2026"), [this] {
+        const auto selected = ids(selectedTracks());
+        const QString message = selected.isEmpty()
+            ? tr("Analyze all library songs that are missing volume information?")
+            : tr("Analyze the selected songs that are missing volume information?");
+        if (QMessageBox::question(this, tr("Analyze Volume"), message) != QMessageBox::Yes) return;
+        startLibraryJob(tr("Analyzing volume\u2026"));
+        QMetaObject::invokeMethod(m_library, [library = m_library, selected] { library->analyzeVolume(selected); });
+    });
     m_findArtworkAction = make(tr("Find Album &Artwork…"), [this] { findArtwork(false); });
     m_albumInfoAction = make(tr("Look Up Album I&nfo…"), [this] { showAlbumInfoDialog(false); });
     m_deleteAction = make(tr("&Delete from iPod…"), &MainWindow::deleteSelected);
@@ -389,6 +401,7 @@ void MainWindow::buildMenus() {
     edit->addAction(m_removeFromPlaylistAction);
     edit->addAction(m_deleteAction);
     edit->addAction(m_removeExtraCopiesAction);
+    edit->addAction(m_analyzeVolumeAction);
     edit->addAction(m_findArtworkAction);
     edit->addAction(m_albumInfoAction);
     edit->addSeparator();
@@ -422,6 +435,7 @@ void MainWindow::buildMenus() {
         QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/matmar2134/mamPod/releases")));
     });
     help->addSeparator();
+    m_checkUpdatesAction = help->addAction(tr("Check for Updates…"), this, [this] { checkForUpdates(true); });
     help->addAction(tr("&About mamPod"), this, &MainWindow::showAbout);
     help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
 }
@@ -786,7 +800,9 @@ void MainWindow::connectLibrary() {
         }
         // Check the folders for new, changed and missing files in the
         // background, without a progress window.
-        if (!folders.isEmpty() && !m_libraryBusy) {
+        const bool needsVolumeTags = std::any_of(snapshot->tracks.cbegin(), snapshot->tracks.cend(),
+                                               [](const Track& t) { return !t.volumeTagsChecked && !t.missing; });
+        if ((!folders.isEmpty() || needsVolumeTags) && !m_libraryBusy) {
             startLibraryJob(tr("Checking library folders…"), true, true);
             QMetaObject::invokeMethod(m_library, &LibrarySession::rescan);
         }
@@ -879,6 +895,15 @@ void MainWindow::connectLibrary() {
         if (!result.ok || !result.warnings.isEmpty()) {
             showResultDetails(this, tr("Library Changes"), result.message, result.warnings, QMessageBox::Warning);
         }
+        planSyncOnConnect();
+    });
+    connect(m_library, &LibrarySession::volumeAnalyzed, this, [this](const ChangeResult& result,
+                                                                    const SnapshotPtr& snapshot) {
+        if (snapshot) showSnapshot(snapshot);
+        finishLibraryJob();
+        statusBar()->showMessage(result.message, 10000);
+        if (!result.ok || !result.warnings.isEmpty())
+            showResultDetails(this, tr("Analyze Volume"), result.message, result.warnings, QMessageBox::Warning);
         planSyncOnConnect();
     });
     connect(m_library, &LibrarySession::artworkChecked, this, [this](int, const SnapshotPtr& snapshot) {
@@ -1191,6 +1216,8 @@ void MainWindow::updateActions() {
     const bool hasSelection = open && m_table->selectionModel()->hasSelection();
     const Playlist* pl = open ? currentPlaylist() : nullptr;
     m_removeExtraCopiesAction->setEnabled(writable && library && pl && pl->kind == Playlist::Kind::Duplicates);
+    m_analyzeVolumeAction->setEnabled(m_snapshot && m_snapshot == m_librarySnapshot &&
+                                      m_librarySnapshot->device.canWrite && !m_libraryBusy);
     m_findArtworkAction->setEnabled(m_librarySnapshot && m_librarySnapshot->device.canWrite && !m_libraryBusy);
     m_albumInfoAction->setEnabled(m_findArtworkAction->isEnabled());
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
@@ -1335,7 +1362,18 @@ void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, co
 
     beginBusy(description, !changes.addFiles.isEmpty());
     m_saveTimer.start();
-    QMetaObject::invokeMethod(m_session, [s = m_session, changes, description] { s->applyChanges(changes, description); });
+    if (!changes.addFiles.isEmpty()) {
+        QMetaObject::invokeMethod(m_library, [library = m_library, session = m_session,
+                                              key = snapshot->device.backupKey,
+                                              transfer = ChangeSet(changes), description]() mutable {
+            transfer.addOptions = library->deviceAddOptions(key, transfer.addOptions);
+            QMetaObject::invokeMethod(session, [session, transfer = std::move(transfer), description] {
+                session->applyChanges(transfer, description);
+            });
+        });
+    } else {
+        QMetaObject::invokeMethod(m_session, [s = m_session, changes, description] { s->applyChanges(changes, description); });
+    }
 }
 
 void MainWindow::beginBusy(const QString& message, bool cancellable) {
@@ -1383,15 +1421,16 @@ void MainWindow::addLibrarySongsToIpod(const QList<quint64>& trackIds, quint64 p
     if (!m_librarySnapshot || !m_deviceSnapshot || !m_deviceSnapshot->device.canWrite ||
         m_busy || trackIds.isEmpty()) return;
     const QSet<quint64> wanted(trackIds.begin(), trackIds.end());
-    QHash<quint64, QString> files;
+    QHash<quint64, const Track*> files;
     for (const Track& track : m_librarySnapshot->tracks) {
-        if (!track.missing && !track.localPath.isEmpty() && wanted.contains(track.id)) files.insert(track.id, track.localPath);
+        if (!track.missing && !track.localPath.isEmpty() && wanted.contains(track.id)) files.insert(track.id, &track);
     }
     ChangeSet set;
     for (quint64 id : trackIds) {
         if (const auto file = files.constFind(id); file != files.cend()) {
-            set.addFiles << *file;
+            set.addFiles << (*file)->localPath;
             set.addLibraryIds << id;
+            set.addVolumeGains << (*file)->volumeGainDb;
         }
     }
     if (set.addFiles.isEmpty()) {
@@ -2117,7 +2156,8 @@ void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan,
     const auto library = m_librarySnapshot;
     int answer = QDialog::Rejected;
     bool review = true;
-    if (onConnect && plan.removeUnknown.isEmpty()) {
+    if (onConnect && plan.removeUnknown.isEmpty() && plan.conversionUpdates.isEmpty() &&
+        !plan.conversionBytesSaved) {
         QString summary = tr("%1 to add, %2 to remove")
                               .arg(plan.add.size()).arg(plan.remove.size());
         if (!plan.updateFiles.isEmpty() || !plan.updateInfo.isEmpty())
@@ -2153,8 +2193,12 @@ void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan,
     if (!job.isEmpty() && !confirmFirstWrite()) return;
     if (ipod != m_deviceSnapshot || library != m_librarySnapshot || !m_syncAction->isEnabled()) return;
 
+    const quint64 playing = m_player->currentTrackId();
     if (m_player->mountPoint() == ipod->device.mountPoint &&
-        job.removeTracks.contains(m_player->currentTrackId())) m_player->stop();
+        (job.removeTracks.contains(playing) ||
+         std::any_of(job.replacements.begin(), job.replacements.end(), [playing](const SyncReplacement& replacement) {
+             return replacement.link.ipodTrackId == playing;
+         }))) m_player->stop();
     m_syncRunning = true;
     const QString message = tr("Syncing iPod…");
     beginBusy(message, true);
@@ -2270,6 +2314,73 @@ void MainWindow::showPreferences() {
         p.applyTheme();
     });
     dialog->show();
+}
+
+void MainWindow::checkForUpdates(bool manual) {
+    QSettings settings;
+    if (!manual && !UpdateChecker::automaticCheckDue(
+                       settings, Preferences::load().checkForUpdatesAutomatically,
+                       QDateTime::currentDateTimeUtc())) {
+        return;
+    }
+
+    if (manual) m_checkUpdatesAction->setEnabled(false);
+    m_updateChecker->check(settings, [this, manual](const UpdateChecker::Result& result) {
+        using Status = UpdateChecker::Status;
+        if (manual) {
+            m_checkUpdatesAction->setEnabled(true);
+            auto* message = new QMessageBox(this);
+            message->setAttribute(Qt::WA_DeleteOnClose);
+            message->setWindowTitle(tr("Check for Updates"));
+            message->setTextFormat(Qt::PlainText);
+            if (result.status == Status::Available) {
+                message->setText(tr("mamPod %1 is available").arg(result.release.version));
+                auto* download = message->addButton(tr("Download"), QMessageBox::ActionRole);
+                connect(download, &QPushButton::clicked, message, [url = result.release.url] {
+                    QDesktopServices::openUrl(url);
+                });
+                message->setStandardButtons(QMessageBox::Close);
+            } else if (result.status == Status::UpToDate) {
+                message->setText(tr("mamPod is up to date."));
+            } else {
+                message->setIcon(QMessageBox::Warning);
+                message->setText(tr("Couldn't check for updates."));
+                message->setInformativeText(result.reason);
+            }
+            message->open();
+            return;
+        }
+
+        if (result.status != Status::Available ||
+            !Preferences::load().checkForUpdatesAutomatically ||
+            UpdateChecker::isSkipped(QSettings(), result.release.version)) {
+            return;
+        }
+
+        auto* notice = new QWidget(statusBar());
+        auto* row = new QHBoxLayout(notice);
+        row->setContentsMargins(0, 0, 0, 0);
+        auto* label = new QLabel(tr("mamPod %1 is available").arg(result.release.version), notice);
+        label->setTextFormat(Qt::PlainText);
+        row->addWidget(label);
+
+        auto* download = new QPushButton(tr("Download"), notice);
+        auto* skip = new QPushButton(tr("Skip This Version"), notice);
+        auto* close = new QPushButton(tr("Close"), notice);
+        row->addWidget(download);
+        row->addWidget(skip);
+        row->addWidget(close);
+        connect(download, &QPushButton::clicked, notice, [url = result.release.url] {
+            QDesktopServices::openUrl(url);
+        });
+        connect(skip, &QPushButton::clicked, notice, [notice, version = result.release.version] {
+            QSettings settings;
+            UpdateChecker::skipVersion(settings, version);
+            notice->deleteLater();
+        });
+        connect(close, &QPushButton::clicked, notice, &QWidget::deleteLater);
+        statusBar()->addPermanentWidget(notice);
+    });
 }
 
 void MainWindow::showAbout() {

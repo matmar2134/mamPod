@@ -31,6 +31,7 @@ enum class TrackField {
     Compilation,  // bool
     PlayCount,
     SkipCount,
+    SoundCheck,
 };
 
 inline size_t qHash(TrackField field, size_t seed = 0) noexcept {
@@ -68,6 +69,9 @@ struct AddOptions {
     qint64 conversionCacheBytes = 0;
     // Songs converted at the same time (0 = CpuInfo::defaultConversionThreads()).
     int conversionThreads = 0;
+    // Per-iPod AAC bitrate for lossless sources. Zero uses the usual add policy.
+    int losslessAacBitrateKbps = 0;
+    bool setSoundCheck = true;
 };
 
 // One batch of modifications, applied in a single database write:
@@ -79,6 +83,7 @@ struct ChangeSet {
     // Library songs being copied, in the same order as addFiles. Their copies
     // are linked to them for sync (DeviceSession::syncSaved).
     QList<quint64> addLibraryIds;
+    QList<std::optional<double>> addVolumeGains; // parallel to addFiles when copying library songs
     AddOptions addOptions;
     QList<PlaylistChange> playlists;
     QString deviceName;           // non-empty: rename the master playlist

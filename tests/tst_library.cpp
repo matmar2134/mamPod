@@ -15,6 +15,16 @@
 #include "media/TagReader.h"
 
 #include <itdb.h>
+#include <taglib/commentsframe.h>
+#include <taglib/fileref.h>
+#include <taglib/id3v2tag.h>
+#include <taglib/mp4file.h>
+#include <taglib/mp4tag.h>
+#include <taglib/mpegfile.h>
+#include <taglib/tpropertymap.h>
+
+#include <cmath>
+#include <limits>
 
 #include <memory>
 
@@ -109,9 +119,14 @@ public:
     QImage artwork;
 };
 
-bool dropArtworkColumns(QSqlQuery& query) {
-    return query.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN artwork_checked")) &&
-           query.exec(QStringLiteral("ALTER TABLE device_tracks DROP COLUMN artwork_changed"));
+bool dropRecentColumns(QSqlQuery& query) {
+    return query.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_gain_db")) &&
+           query.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_tags_checked")) &&
+           query.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN artwork_checked")) &&
+           query.exec(QStringLiteral("ALTER TABLE device_tracks DROP COLUMN artwork_changed")) &&
+           query.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN convert_lossless_to_aac")) &&
+           query.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN lossless_aac_bitrate")) &&
+           query.exec(QStringLiteral("ALTER TABLE device_tracks DROP COLUMN lossless_aac_bitrate"));
 }
 
 bool makeSong(const QString& path, const QString& codec, const QString& title, QString* error) {
@@ -164,7 +179,14 @@ private Q_SLOTS:
     void importsITunesLibrary();
     void importsPlaylistFiles();
     void cancelsImport();
+    void readsVolumeTags_data();
+    void readsVolumeTags();
+    void convertsSoundCheck();
+    void addsTaggedSoundCheck();
+    void migratesVolumeGain();
+    void syncsVolumeInPlace();
     void syncsToAnIpod();
+    void syncReplacesLosslessCopiesInManualMode();
     void evaluatesSmartRules();
     void limitsSmartPlaylists();
     void migratesSmartPlaylistsFromV5();
@@ -404,7 +426,7 @@ void LibraryTest::migratesAndChecksArtworkFromV6() {
         db.setDatabaseName(path);
         QVERIFY(db.open());
         QSqlQuery q(db);
-        QVERIFY(dropArtworkColumns(q));
+        QVERIFY(dropRecentColumns(q));
         QVERIFY(q.exec(QStringLiteral("UPDATE tracks SET has_artwork = 0")));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=6")));
     }
@@ -842,6 +864,8 @@ void LibraryTest::syncSettingsAndLinksAreStored() {
         settings.genres = {QStringLiteral("Hip-Hop")};
         settings.removeUnknown = true;
         settings.syncOnConnect = true;
+        settings.convertLosslessToAac = true;
+        settings.losslessAacBitrateKbps = 192;
         QVERIFY2(db.setSyncSettings(QStringLiteral("SERIAL1"), QStringLiteral("polgePod"), settings),
                  qPrintable(db.lastError()));
         QCOMPARE(db.syncSettings(QStringLiteral("SERIAL1")), settings);
@@ -849,7 +873,7 @@ void LibraryTest::syncSettingsAndLinksAreStored() {
 
         // iPod ids use all 64 bits.
         const QList<SyncLink> links = {{1001, trackIds[0], 100, 5}, {1002, trackIds[1], 200, 6},
-                                       {0xF234567890ABCDEFull, trackIds[0], 1, 1}};
+                                       {0xF234567890ABCDEFull, trackIds[0], 1, 1, 0, 0, 0, false, 192}};
         QVERIFY2(db.setSyncLinks(QStringLiteral("SERIAL1"), links), qPrintable(db.lastError()));
         QCOMPARE(db.syncLinks(QStringLiteral("SERIAL1")), links);
         QVERIFY(db.syncLinks(QStringLiteral("SERIAL2")).isEmpty());
@@ -865,7 +889,10 @@ void LibraryTest::syncSettingsAndLinksAreStored() {
     LibraryDatabase reopened;
     QString error;
     QVERIFY2(reopened.open(path, &error), qPrintable(error));
-    QCOMPARE(reopened.syncSettings(QStringLiteral("SERIAL1")).mode, SyncMode::Selected);
+    const auto settings = reopened.syncSettings(QStringLiteral("SERIAL1"));
+    QCOMPARE(settings.mode, SyncMode::Selected);
+    QVERIFY(settings.convertLosslessToAac);
+    QCOMPARE(settings.losslessAacBitrateKbps, 192);
     QCOMPARE(reopened.syncLinks(QStringLiteral("SERIAL1")).size(), 1);
     const IpodSnapshot snapshot = reopened.snapshot();
     QCOMPARE(snapshot.tracks.size(), 1);
@@ -904,7 +931,7 @@ void LibraryTest::migratesSyncSettingsFromV2() {
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN sync_on_connect")));
         QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
-        QVERIFY(dropArtworkColumns(q));
+        QVERIFY(dropRecentColumns(q));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=2")));
     }
 
@@ -954,7 +981,7 @@ void LibraryTest::migratesPlaylistProvenanceFromV3() {
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists DROP COLUMN import_key")));
         QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
-        QVERIFY(dropArtworkColumns(q));
+        QVERIFY(dropRecentColumns(q));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=3")));
     }
 
@@ -987,7 +1014,7 @@ void LibraryTest::migratesPlaylistProvenanceFromV3() {
     db.setDatabaseName(path);
     QVERIFY(db.open());
     QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
-    QCOMPARE(q.value(0).toInt(), 7);
+    QCOMPARE(q.value(0).toInt(), 9);
 }
 
 void LibraryTest::detectsDuplicateGroups() {
@@ -1226,7 +1253,7 @@ void LibraryTest::migratesExcludedPathsFromV4() {
         QSqlQuery q(db);
         QVERIFY(q.exec(QStringLiteral("DROP TABLE excluded_paths")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
-        QVERIFY(dropArtworkColumns(q));
+        QVERIFY(dropRecentColumns(q));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=4")));
     }
     db.close();
@@ -1572,6 +1599,362 @@ struct SyncRig {
 };
 
 }  // namespace
+
+void LibraryTest::syncReplacesLosslessCopiesInManualMode() {
+    const QString root = m_tmp.filePath(QStringLiteral("lossless-sync"));
+    const QString songs = root + QStringLiteral("/Music");
+    const QString ipodDir = root + QStringLiteral("/iPod");
+    QVERIFY(QDir().mkpath(songs));
+    QVERIFY(QDir().mkpath(ipodDir));
+    QString error;
+    const QString first = QStringLiteral("First");
+    const QString second = QStringLiteral("Second");
+    const QString alreadyAac = QStringLiteral("AAC");
+    const QString appleLossless = QStringLiteral("ALAC");
+    for (const QString& title : {first, second}) {
+        QVERIFY2(makeSong(songs + u'/' + title + QStringLiteral(".wav"), QStringLiteral("pcm_s16le"), title,
+                          &error), qPrintable(error));
+    }
+    QVERIFY2(makeSong(songs + QStringLiteral("/AAC.m4a"), QStringLiteral("aac"), alreadyAac, &error), qPrintable(error));
+    QVERIFY2(makeSong(songs + QStringLiteral("/ALAC.m4a"), QStringLiteral("alac"), appleLossless, &error),
+             qPrintable(error));
+
+    Library lib(root + QStringLiteral("/library.sqlite"));
+    QVERIFY2(lib.error.isEmpty(), qPrintable(lib.error));
+    QVERIFY2(lib.addFolder(songs).ok, qPrintable(lib.scan.message));
+    QCOMPARE(lib.snapshot->tracks.size(), 4);
+    QVERIFY2(test::createVideoIpod(ipodDir, 0, &error), qPrintable(error));
+    SyncRig rig(lib, ipodDir);
+    QVERIFY(rig.ipod);
+    const QString key = rig.ipod->device.backupKey;
+    const auto manualAdd = [&](const QStringList& titles) {
+        ChangeSet change;
+        change.addOptions = lib.session.deviceAddOptions(key, {});
+        for (const QString& title : titles) {
+            const Track* track = lib.find(title);
+            change.addFiles.append(track->localPath);
+            change.addLibraryIds.append(track->id);
+        }
+        rig.device.applyChanges(change, QStringLiteral("Add library songs"));
+        return rig.result;
+    };
+
+    auto result = manualAdd({first, second, alreadyAac});
+    QVERIFY2(result.ok && result.warnings.isEmpty(), qPrintable(result.message));
+    QVERIFY(rig.onIpod(first) && rig.onIpod(second) && rig.onIpod(alreadyAac));
+    const quint64 firstIpodId = rig.onIpod(first)->id;
+    const QString firstOldFile = rig.onIpod(first)->filePath(ipodDir);
+    const QString unchangedAac = rig.onIpod(alreadyAac)->filePath(ipodDir);
+
+    const QString playlistName = QStringLiteral("Favourites");
+    ChangeSet deviceEdits;
+    deviceEdits.playlists = {{PlaylistChange::Kind::Create, 0, playlistName, {firstIpodId}}};
+    deviceEdits.edits = {{{firstIpodId}, {{TrackField::Rating, 4}, {TrackField::PlayCount, 7}}, {}, false}};
+    rig.device.applyChanges(deviceEdits, QStringLiteral("Set stats and create playlist"));
+    QVERIFY2(rig.result.ok && rig.result.warnings.isEmpty(), qPrintable(rig.result.message));
+
+    SyncSettings settings;
+    settings.convertLosslessToAac = true;
+    settings.losslessAacBitrateKbps = 128;
+    lib.session.setSyncSettings(key, rig.ipod->device.name, settings);
+    result = manualAdd({appleLossless});
+    QVERIFY2(result.ok && result.warnings.isEmpty(), qPrintable(result.message));
+    QVERIFY(rig.onIpod(appleLossless));
+    QCOMPARE(TagReader::mp4AudioType(rig.onIpod(appleLossless)->filePath(ipodDir)), QStringLiteral("AAC audio file"));
+
+    rig.planSync();
+    QCOMPARE(rig.settings.mode, SyncMode::Manual);
+    QCOMPARE(rig.plan.updateFiles.size(), 2);
+    QCOMPARE(rig.plan.conversionUpdates.size(), 2);
+    QVERIFY(rig.plan.conversionBytesSaved > 0);
+    QVERIFY(rig.job.additions.isEmpty() && rig.job.removeTracks.isEmpty());
+
+    int replacements = 0;
+    const auto stop = QObject::connect(&rig.device, &DeviceSession::progress, [&](const QString& message, int, int) {
+        if (message.startsWith(QStringLiteral("Replacing")) && ++replacements == 2) rig.device.requestCancel();
+    });
+    result = rig.sync(1);
+    QObject::disconnect(stop);
+    QVERIFY2(result.ok, qPrintable(result.message));
+    rig.planSync();
+    QCOMPARE(rig.plan.updateFiles.size(), 1);
+    result = rig.sync();
+    QVERIFY2(result.ok && result.warnings.isEmpty(), qPrintable(result.message));
+    QVERIFY(rig.onIpod(first) && rig.onIpod(second));
+    QCOMPARE(rig.onIpod(first)->id, firstIpodId);
+    QCOMPARE(rig.onIpod(first)->rating, 4);
+    QCOMPARE(rig.onIpod(first)->playCount, 7);
+    QCOMPARE(TagReader::mp4AudioType(rig.onIpod(first)->filePath(ipodDir)), QStringLiteral("AAC audio file"));
+    QCOMPARE(TagReader::mp4AudioType(rig.onIpod(second)->filePath(ipodDir)), QStringLiteral("AAC audio file"));
+    QVERIFY(!QFileInfo::exists(firstOldFile));
+    QVERIFY(rig.playlist(playlistName));
+    QCOMPARE(rig.titles(*rig.playlist(playlistName)), QStringList{first});
+    QCOMPARE(rig.onIpod(alreadyAac)->filePath(ipodDir), unchangedAac);
+    rig.planSync();
+    QVERIFY(rig.plan.isEmpty());
+
+    settings.losslessAacBitrateKbps = 192;
+    lib.session.setSyncSettings(key, rig.ipod->device.name, settings);
+    rig.planSync();
+    QCOMPARE(rig.plan.conversionUpdates.size(), 3);
+    result = rig.sync();
+    QVERIFY2(result.ok && result.warnings.isEmpty(), qPrintable(result.message));
+    rig.planSync();
+    QVERIFY(rig.plan.isEmpty());
+
+    settings.convertLosslessToAac = false;
+    lib.session.setSyncSettings(key, rig.ipod->device.name, settings);
+    rig.planSync();
+    QCOMPARE(rig.plan.conversionUpdates.size(), 3);
+    QVERIFY(!rig.plan.conversionUpdates.value(lib.find(first)->id, true));
+    result = rig.sync();
+    QVERIFY2(result.ok && result.warnings.isEmpty(), qPrintable(result.message));
+    QCOMPARE(rig.onIpod(first)->id, firstIpodId);
+    QCOMPARE(rig.onIpod(first)->fileType, QStringLiteral("WAV audio file"));
+    QCOMPARE(TagReader::mp4AudioType(rig.onIpod(appleLossless)->filePath(ipodDir)),
+             QStringLiteral("Apple Lossless audio file"));
+    QCOMPARE(TagReader::mp4AudioType(lib.find(appleLossless)->localPath), QStringLiteral("Apple Lossless audio file"));
+    rig.planSync();
+    QVERIFY(rig.plan.isEmpty());
+}
+
+void LibraryTest::readsVolumeTags_data() {
+    QTest::addColumn<QString>("extension");
+    QTest::addColumn<QString>("codec");
+    QTest::addColumn<QString>("gainTag");
+    QTest::addColumn<bool>("norm");
+    QTest::addColumn<double>("expected");
+    QTest::addColumn<bool>("hasGain");
+
+    QTest::newRow("xiph") << QStringLiteral("flac") << QStringLiteral("flac") << QStringLiteral(" +3.25 dB ") << false << 3.25 << true;
+    QTest::newRow("ape") << QStringLiteral("wv") << QStringLiteral("wavpack") << QStringLiteral("-4.50 dB") << false << -4.5 << true;
+    QTest::newRow("id3-txxx") << QStringLiteral("mp3") << QStringLiteral("libmp3lame") << QStringLiteral("-6.25 dB") << true << -6.25 << true;
+    QTest::newRow("mp4-freeform") << QStringLiteral("m4a") << QStringLiteral("aac") << QStringLiteral("+0.00 dB") << true << 0.0 << true;
+    QTest::newRow("id3-itunnorm") << QStringLiteral("mp3") << QStringLiteral("libmp3lame") << QStringLiteral("invalid") << true
+                                  << -10.0 * std::log10(2.0) << true;
+    QTest::newRow("mp4-itunnorm") << QStringLiteral("m4a") << QStringLiteral("aac") << QString() << true
+                                  << -10.0 * std::log10(2.0) << true;
+    QTest::newRow("missing") << QStringLiteral("flac") << QStringLiteral("flac") << QString() << false << 0.0 << false;
+    QTest::newRow("malformed") << QStringLiteral("flac") << QStringLiteral("flac") << QStringLiteral("5.0 dB extra") << false << 0.0 << false;
+}
+
+void LibraryTest::readsVolumeTags() {
+    QFETCH(QString, extension);
+    QFETCH(QString, codec);
+    QFETCH(QString, gainTag);
+    QFETCH(bool, norm);
+    QFETCH(double, expected);
+    QFETCH(bool, hasGain);
+
+    const QString path = m_tmp.filePath(QStringLiteral("volume-tags.") + extension);
+    QString error;
+    QVERIFY2(makeSong(path, codec, QStringLiteral("Volume Tags"), &error), qPrintable(error));
+    {
+#ifdef Q_OS_WIN
+        const auto filename = longPathSafe(path).toStdWString();
+#else
+        const auto filename = QFile::encodeName(path).toStdString();
+#endif
+        TagLib::FileRef file(filename.c_str());
+        QVERIFY(!file.isNull());
+        const TagLib::String normText(" 000003E8 000007D0 00000000 00000000 00000000"
+                                      " 00000000 00000000 00000000 00000000 00000000");
+        if (auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file.file())) {
+            if (!gainTag.isEmpty())
+                mp4->tag()->setItem("----:com.apple.iTunes:replaygain_track_gain",
+                                    TagLib::StringList(gainTag.toStdString()));
+            if (norm)
+                mp4->tag()->setItem("----:com.apple.iTunes:iTunNORM", TagLib::StringList(normText));
+        } else {
+            if (!gainTag.isEmpty()) {
+                auto props = file.properties();
+                props.replace("REPLAYGAIN_TRACK_GAIN", TagLib::StringList(gainTag.toStdString()));
+                QVERIFY(file.setProperties(props).isEmpty());
+            }
+            if (norm) {
+                auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file.file());
+                QVERIFY(mpeg);
+                auto* comment = new TagLib::ID3v2::CommentsFrame;
+                comment->setLanguage("eng");
+                comment->setDescription("iTunNORM");
+                comment->setText(normText);
+                mpeg->ID3v2Tag(true)->addFrame(comment);
+            }
+        }
+        QVERIFY(file.save());
+    }
+
+    AudioTags tags;
+    QVERIFY2(TagReader::read(path, &tags, &error), qPrintable(error));
+    QCOMPARE(tags.volumeGainDb.has_value(), hasGain);
+    if (hasGain) QVERIFY(std::abs(*tags.volumeGainDb - expected) < 1e-8);
+}
+
+void LibraryTest::convertsSoundCheck() {
+    QCOMPARE(soundCheckValue({}), 0u);
+    QCOMPARE(soundCheckValue(std::numeric_limits<double>::infinity()), 0u);
+    QCOMPARE(soundCheckValue(0.0), 1000u);
+    QCOMPARE(soundCheckValue(-3.0), 1995u);
+    QCOMPARE(soundCheckValue(3.0), 501u);
+    QCOMPARE(soundCheckValue(100.0), 1u);
+    QCOMPARE(soundCheckValue(-100.0), 1000000u);
+}
+
+void LibraryTest::addsTaggedSoundCheck() {
+    const QString root = m_tmp.filePath(QStringLiteral("tagged-sound-check"));
+    const QString mount = root + QStringLiteral("/iPod");
+    QVERIFY(QDir().mkpath(mount));
+    QString error;
+    QVERIFY2(test::createVideoIpod(mount, 1, &error), qPrintable(error));
+
+    const QString path = root + QStringLiteral("/tagged.mp3");
+    QStringList args{QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                     QStringLiteral("sine=frequency=440:duration=1"), QStringLiteral("-c:a"),
+                     QStringLiteral("libmp3lame"), QStringLiteral("-metadata"),
+                     QStringLiteral("REPLAYGAIN_TRACK_GAIN=-3.0 dB")};
+    QVERIFY2(test::makeAudio(path, args, &error), qPrintable(error));
+    Library lib(root + QStringLiteral("/library.sqlite"));
+    QVERIFY2(lib.error.isEmpty(), qPrintable(lib.error));
+    SyncRig rig(lib, mount);
+    QVERIFY(rig.ipod);
+
+    ChangeSet files;
+    files.addFiles << path;
+    files.addOptions.setSoundCheck = false;
+    rig.device.applyChanges(files, QStringLiteral("Copy file with Sound Check off"));
+    QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
+    QVERIFY(rig.onIpod(QStringLiteral("tagged")));
+    QCOMPARE(rig.onIpod(QStringLiteral("tagged"))->soundCheck, 0u);
+
+    files.addOptions.setSoundCheck = true;
+    files.addOptions.skipDuplicates = false;
+    rig.device.applyChanges(files, QStringLiteral("Copy file with Sound Check on"));
+    QVERIFY2(rig.result.ok, qPrintable(rig.result.message));
+    const auto tagged = std::count_if(rig.ipod->tracks.cbegin(), rig.ipod->tracks.cend(), [](const Track& track) {
+        return track.title == QStringLiteral("tagged") && track.soundCheck == soundCheckValue(-3.0);
+    });
+    QCOMPARE(tagged, 1);
+}
+
+void LibraryTest::migratesVolumeGain() {
+    const QString path = m_tmp.filePath(QStringLiteral("volume-schema.sqlite"));
+    quint64 id = 0;
+    QString error;
+    {
+        LibraryDatabase db;
+        QVERIFY2(db.open(path, &error), qPrintable(error));
+        AudioTags tags;
+        tags.title = QStringLiteral("Existing Song");
+        id = db.insertTrack(m_tmp.filePath(QStringLiteral("existing.mp3")), 100, 1, tags);
+        QVERIFY(id > 0);
+    }
+    const QString connection = QStringLiteral("volume-v7");
+    {
+        auto db = QSqlDatabase::addDatabase(QStringLiteral("QSQLITE"), connection);
+        db.setDatabaseName(path);
+        QVERIFY(db.open());
+        QSqlQuery q(db);
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_gain_db")));
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_tags_checked")));
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN convert_lossless_to_aac")));
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN lossless_aac_bitrate")));
+        QVERIFY(q.exec(QStringLiteral("ALTER TABLE device_tracks DROP COLUMN lossless_aac_bitrate")));
+        QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=7")));
+    }
+    QSqlDatabase::removeDatabase(connection);
+    {
+        LibraryDatabase db;
+        QVERIFY2(db.open(path, &error), qPrintable(error));
+        const auto snapshot = db.snapshot();
+        QCOMPARE(snapshot.tracks.size(), 1);
+        QCOMPARE(snapshot.tracks.front().id, id);
+        QCOMPARE(snapshot.tracks.front().title, QStringLiteral("Existing Song"));
+        QVERIFY(!snapshot.tracks.front().volumeGainDb);
+        QVERIFY(!snapshot.tracks.front().volumeTagsChecked);
+        QVERIFY(db.setVolumeGain(id, 0.0));
+    }
+    LibraryDatabase db;
+    QVERIFY2(db.open(path, &error), qPrintable(error));
+    const auto snapshot = db.snapshot();
+    QCOMPARE(snapshot.tracks.front().volumeGainDb, std::optional<double>(0.0));
+    QVERIFY(snapshot.tracks.front().volumeTagsChecked);
+}
+
+void LibraryTest::syncsVolumeInPlace() {
+    const QString root = m_tmp.filePath(QStringLiteral("sound-check"));
+    QVERIFY(QDir().mkpath(root));
+    const QString path = root + QStringLiteral("/measure.mp3");
+    const QString title = QStringLiteral("Measure Volume");
+    QString error;
+    QVERIFY2(makeSong(path, QStringLiteral("libmp3lame"), title, &error), qPrintable(error));
+    const QFileInfo original(path);
+    const qint64 originalSize = original.size();
+    const QDateTime originalModified = original.lastModified();
+
+    const QString mount = root + QStringLiteral("/iPod");
+    QVERIFY(QDir().mkpath(mount));
+    QVERIFY2(test::createVideoIpod(mount, 1, &error), qPrintable(error));
+    const QString libraryPath = root + QStringLiteral("/library.sqlite");
+    Library lib(libraryPath);
+    QVERIFY2(lib.error.isEmpty(), qPrintable(lib.error));
+    ChangeSet files;
+    files.addFiles << path;
+    QVERIFY(lib.apply(files).ok);
+
+    SyncRig rig(lib, mount);
+    QVERIFY(rig.ipod);
+    SyncSettings settings;
+    settings.mode = SyncMode::Everything;
+    lib.session.setSyncSettings(rig.ipod->device.backupKey, rig.ipod->device.name, settings);
+    rig.planSync();
+    QCOMPARE(rig.plan.add.size(), 1);
+    QVERIFY2(rig.sync().ok, qPrintable(rig.result.message));
+    QVERIFY(rig.onIpod(title));
+    QCOMPARE(rig.onIpod(title)->soundCheck, 0u);
+    const quint64 id = rig.onIpod(title)->id;
+    const QString copiedPath = rig.onIpod(title)->filePath(mount);
+
+    ChangeResult analysis;
+    const auto analyzed = connect(&lib.session, &LibrarySession::volumeAnalyzed, this,
+                                  [&](const ChangeResult& r, const SnapshotPtr& s) {
+                                      analysis = r;
+                                      lib.snapshot = s;
+                                  });
+    const auto disconnectAnalysis = qScopeGuard([&] { disconnect(analyzed); });
+    lib.session.analyzeVolume({});
+    QVERIFY2(analysis.ok && analysis.warnings.isEmpty(), qPrintable(analysis.warnings.join(u'\n')));
+    const auto gain = lib.find(title)->volumeGainDb;
+    QVERIFY(gain.has_value());
+    QVERIFY(*gain > 2.0 && *gain < 6.0); // The fixture is a quiet mono sine wave.
+    QCOMPARE(QFileInfo(path).size(), originalSize);
+    QCOMPARE(QFileInfo(path).lastModified(), originalModified);
+    {
+        Library reopened(libraryPath);
+        QVERIFY2(reopened.error.isEmpty(), qPrintable(reopened.error));
+        QCOMPARE(reopened.find(title)->volumeGainDb, gain);
+    }
+
+    AddOptions disabled;
+    disabled.setSoundCheck = false;
+    lib.session.planSync(rig.ipod, disabled);
+    QVERIFY(rig.plan.isEmpty());
+    rig.planSync();
+    QVERIFY(rig.plan.updateFiles.isEmpty());
+    QVERIFY(rig.plan.add.isEmpty());
+    QCOMPARE(rig.plan.updateInfo.size(), 1);
+    QCOMPARE(rig.plan.updateInfo.front().fields.value(TrackField::SoundCheck).toUInt(), soundCheckValue(gain));
+    QVERIFY2(rig.sync().ok, qPrintable(rig.result.message));
+
+    rig.device.close();
+    rig.device.open(mount);
+    QVERIFY(rig.onIpod(title));
+    QCOMPARE(rig.onIpod(title)->id, id);
+    QCOMPARE(rig.onIpod(title)->filePath(mount), copiedPath);
+    QVERIFY(QFileInfo::exists(copiedPath));
+    QCOMPARE(rig.onIpod(title)->soundCheck, soundCheckValue(gain));
+    rig.planSync();
+    QVERIFY(rig.plan.isEmpty());
+}
 
 void LibraryTest::syncsToAnIpod() {
     const QString root = m_tmp.filePath(QStringLiteral("sync-e2e"));
@@ -2281,7 +2664,7 @@ void LibraryTest::migratesSmartPlaylistsFromV5() {
     {
         QSqlQuery q(db);
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE playlists RENAME COLUMN rules_json TO rules")));
-        QVERIFY(dropArtworkColumns(q));
+        QVERIFY(dropRecentColumns(q));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=5")));
     }
     db.close();

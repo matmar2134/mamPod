@@ -53,12 +53,14 @@ public:
         qint64 size = 0;
         qint64 modifiedMs = 0;
         bool missing = false;
+        bool volumeTagsChecked = false;
     };
     QHash<QString, FileState> fileStates() const;  // by pathKey
 
     // Song rows. Return false (or 0) on a database error, see lastError().
     quint64 insertTrack(const QString& path, qint64 size, qint64 modifiedMs, const AudioTags& tags,
                         qint64 addedMs = 0);
+    bool setVolumeGain(quint64 id, std::optional<double> gainDb);
     bool updateFromFile(quint64 id, qint64 size, qint64 modifiedMs, const AudioTags& tags);
     bool updateFileState(quint64 id, qint64 size, qint64 modifiedMs);
     bool setMissing(quint64 id, bool missing);

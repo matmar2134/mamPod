@@ -88,6 +88,7 @@ public Q_SLOTS:
     // library folder. Cheap when nothing changed (size + modification time).
     void rescan();
     void checkArtwork();
+    void analyzeVolume(const QList<quint64>& trackIds);
     // Imports only the supplied files. Cancellation rolls back the import.
     void importITunesLibrary(const QString& path);
     void importPlaylists(const QStringList& paths);
@@ -96,6 +97,7 @@ public Q_SLOTS:
     void requestArtwork(quint64 trackId, int size);
     void applyChanges(const mampod::ChangeSet& changes, const QString& description);
 
+    AddOptions deviceAddOptions(const QString& deviceKey, const AddOptions& options) const;
     bool importDeviceStats(const mampod::SnapshotPtr& ipod);
     // Imports device stats before emitting syncPlanned().
     void setSyncSettings(const QString& deviceKey, const QString& name, const mampod::SyncSettings& settings);
@@ -115,6 +117,7 @@ Q_SIGNALS:
     void importFinished(const mampod::LibraryImportResult& result, const mampod::SnapshotPtr& snapshot);
     void duplicatesRemoved(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void changesApplied(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
+    void volumeAnalyzed(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void artworkChecked(int checked, const mampod::SnapshotPtr& snapshot);
     void artworkReady(quint64 trackId, const QImage& image);
     // During a long scan, every few seconds: the library so far, so songs

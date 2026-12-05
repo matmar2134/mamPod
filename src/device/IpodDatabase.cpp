@@ -182,6 +182,7 @@ Track readTrack(const Itdb_Track* t) {
     track.playCount = static_cast<int>(t->playcount);
     track.recentPlayCount = static_cast<int>(t->recent_playcount);
     track.skipCount = static_cast<int>(t->skipcount);
+    track.soundCheck = t->soundcheck;
     track.rating = static_cast<int>(t->rating / ITDB_RATING_STEP);
     track.compilation = t->compilation;
     track.hasArtwork = t->has_artwork == 0x01;

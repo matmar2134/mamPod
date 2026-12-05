@@ -46,7 +46,9 @@ The first time you change an iPod, mamPod explains that it backs up the iPod's d
 - **Library** on your computer: background folder scans, playlists, smart playlists, album art, and tag edits saved to the files.
 - **Fix up song info:** find missing album covers and fill in missing tags from MusicBrainz, with every change shown before it's saved.
 - **Sync** everything, or selected playlists, artists, albums and genres, with a preview first. Playlists are kept in order, songs not from your library are left alone, and plays and ratings from the iPod come back to the library.
+- **Sound Check** evens out volume between songs. Use **Edit → Analyze Volume…** for songs without gain tags, then sync and turn on Sound Check in the iPod's settings.
 - **Manage the iPod directly:** add, edit, delete, playlists, artwork, ratings and playback.
+- **Smaller iPod copies.** Choose AAC for lossless songs in **Device → Sync Settings…**. The library keeps the originals.
 - **Automatic conversion** of FLAC, Ogg, Opus, WMA and more to Apple Lossless or AAC, several songs at a time.
 - **Safety:** a backup before every change, one-click restore, and a database rebuild for iPods that show "No Music".
 - **Get music off the iPod:** copy songs and playlists to the computer, and export plays for Last.fm or ListenBrainz.
@@ -58,9 +60,6 @@ See the [full feature list](docs/features.md).
 Roughly in order. Suggestions are welcome in [Issues](https://github.com/matmar2134/mamPod/issues).
 
 - **Identify untagged songs** by their sound, with AcoustID, for files with no usable tags.
-- **Sound Check:** even out volume between songs on the iPod, using ReplayGain tags or by measuring the songs.
-- **Save space on the iPod:** optionally convert lossless songs to AAC when copying them to the iPod, while the library keeps the originals.
-- **Update notices:** tell you when a new version of mamPod is out.
 - **Browse by album:** an album grid and an artist/album column browser beside the song list.
 - **Organize the library folder:** optionally rename and move music files into `Artist/Album/01 Title` folders.
 - **Scrobbling:** send plays straight to Last.fm and ListenBrainz.

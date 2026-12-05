@@ -48,6 +48,7 @@
 ## Managing music on the iPod
 
 - **Add songs** from a menu or by dragging files and folders onto the window. Tags and embedded cover art are read automatically, and songs already on the iPod are skipped.
+- **Save space with AAC.** In **Device → Sync Settings…**, choose to convert lossless songs to AAC when copying them to this iPod. The library keeps the originals. The sync preview lists replacements and estimates the space saved or needed. This also works in Manual mode for songs copied from the library. Turn it off and sync again to use the usual formats from Preferences.
 - **Automatic conversion** of formats the iPod can't play (FLAC, Ogg Vorbis, Opus, WMA, APE, WavPack and more) to Apple Lossless or AAC. Hi-res files (above 48 kHz) become iPod-compatible files too.
 - **Several songs are converted at once**, one per physical core by default. Converted files are kept (up to 5 GB by default), so adding a song again doesn't convert it again.
 - **Edit song info** for one song or many at once: title, artist, album artist, album, genre, composer, comment, year, track and disc numbers, rating, compilation and artwork. With several songs selected, only the fields you change are applied. Most fields can also be edited in the table with F2.
@@ -69,6 +70,14 @@
 - Clickable stars in the Rating column. The song list keeps its selection and scroll position after edits.
 - Light, dark or system theme, with a choice of accent color.
 - Windows installer (MSI) of about 35 MB, with an FFmpeg built just for mamPod's formats.
+- **Update notices.** mamPod can tell you when a new stable release is available. Open **Help → Check for Updates…** to check anytime. **Download** opens the release page in your browser.
+
+## Sound Check
+
+- mamPod reads track volume from ReplayGain or iTunes tags when you add songs.
+- Use **Edit → Analyze Volume…** in the library to measure songs without volume information. Select songs to analyze them, or clear the selection to analyze all songs that need it. mamPod saves the results in the library.
+- Sync sends the values to the iPod without copying the songs again. Turn on **Sound Check** in the iPod's settings to use them.
+- **Edit → Preferences…** lets you turn off **Set Sound Check values on the iPod**.
 
 ## Planned
 

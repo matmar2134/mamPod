@@ -19,7 +19,7 @@
 namespace mampod {
 namespace {
 
-constexpr int kSchemaVersion = 7;
+constexpr int kSchemaVersion = 9;
 constexpr int kBackupsKept = 5;
 
 QAtomicInt g_connectionCounter;
@@ -28,7 +28,8 @@ QAtomicInt g_connectionCounter;
 const char* const kTrackColumns =
     "id, path, title, artist, album_artist, album, genre, composer, comment, year, track_number, "
     "track_count, disc_number, disc_count, compilation, length_ms, bitrate, sample_rate, file_type, "
-    "size, has_artwork, rating, play_count, skip_count, last_played, date_added, missing, modified_ms, last_skipped, artwork_checked";
+    "size, has_artwork, rating, play_count, skip_count, last_played, date_added, missing, modified_ms, "
+    "last_skipped, artwork_checked, volume_gain_db, volume_tags_checked";
 
 Track readTrack(const QSqlQuery& q) {
     Track t;
@@ -63,6 +64,8 @@ Track readTrack(const QSqlQuery& q) {
     if (const qint64 ms = q.value(28).toLongLong(); ms > 0) t.lastSkipped = QDateTime::fromMSecsSinceEpoch(ms);
     t.mediaType = 0x01;  // audio
     t.artworkChecked = q.value(29).toBool();
+    if (!q.isNull(30)) t.volumeGainDb = q.value(30).toDouble();
+    t.volumeTagsChecked = q.value(31).toBool();
     return t;
 }
 
@@ -84,6 +87,7 @@ QString columnFor(TrackField field) {
     case TrackField::Compilation: return QStringLiteral("compilation");
     case TrackField::PlayCount: return QStringLiteral("play_count");
     case TrackField::SkipCount: return QStringLiteral("skip_count");
+    case TrackField::SoundCheck: return {};
     }
     return {};
 }
@@ -295,6 +299,14 @@ bool LibraryDatabase::migrate(int fromVersion) {
     if (ok && fromVersion < 7)
         ok = exec(QStringLiteral("ALTER TABLE tracks ADD COLUMN artwork_checked INTEGER NOT NULL DEFAULT 0")) &&
              exec(QStringLiteral("ALTER TABLE device_tracks ADD COLUMN artwork_changed INTEGER NOT NULL DEFAULT 0"));
+    if (ok && fromVersion < 8) {
+        ok = exec(QStringLiteral("ALTER TABLE tracks ADD COLUMN volume_gain_db REAL")) &&
+             exec(QStringLiteral("ALTER TABLE tracks ADD COLUMN volume_tags_checked INTEGER NOT NULL DEFAULT 0"));
+    }
+    if (ok && fromVersion < 9)
+        ok = exec(QStringLiteral("ALTER TABLE devices ADD COLUMN convert_lossless_to_aac INTEGER NOT NULL DEFAULT 0")) &&
+             exec(QStringLiteral("ALTER TABLE devices ADD COLUMN lossless_aac_bitrate INTEGER NOT NULL DEFAULT 256")) &&
+             exec(QStringLiteral("ALTER TABLE device_tracks ADD COLUMN lossless_aac_bitrate INTEGER NOT NULL DEFAULT 0"));
     if (ok) ok = exec(QStringLiteral("PRAGMA user_version=%1").arg(kSchemaVersion));
     if (!ok) {
         rollback();
@@ -425,7 +437,7 @@ QHash<QString, LibraryDatabase::FileState> LibraryDatabase::fileStates() const {
     QHash<QString, FileState> result;
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.setForwardOnly(true);
-    if (!q.exec(QStringLiteral("SELECT id, path, path_key, size, modified_ms, missing FROM tracks"))) {
+    if (!q.exec(QStringLiteral("SELECT id, path, path_key, size, modified_ms, missing, volume_tags_checked FROM tracks"))) {
         m_lastError = q.lastError().text();
         return result;
     }
@@ -436,6 +448,7 @@ QHash<QString, LibraryDatabase::FileState> LibraryDatabase::fileStates() const {
         s.size = q.value(3).toLongLong();
         s.modifiedMs = q.value(4).toLongLong();
         s.missing = q.value(5).toBool();
+        s.volumeTagsChecked = q.value(6).toBool();
         result.insert(q.value(2).toString(), s);
     }
     return result;
@@ -448,8 +461,8 @@ quint64 LibraryDatabase::insertTrack(const QString& path, qint64 size, qint64 mo
     q.prepare(QStringLiteral(
         "INSERT INTO tracks (path, path_key, size, modified_ms, title, artist, album_artist, album, genre, "
         "composer, comment, year, track_number, track_count, disc_number, disc_count, compilation, length_ms, "
-        "bitrate, sample_rate, file_type, has_artwork, date_added, artwork_checked) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)"));
+        "bitrate, sample_rate, file_type, has_artwork, date_added, artwork_checked, volume_gain_db, volume_tags_checked) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, 1)"));
     for (const QVariant& v :
          {QVariant(clean), QVariant(pathKey(clean)), QVariant(size), QVariant(modifiedMs), QVariant(tags.title),
           QVariant(tags.artist), QVariant(tags.albumArtist), QVariant(tags.album), QVariant(tags.genre),
@@ -457,13 +470,24 @@ quint64 LibraryDatabase::insertTrack(const QString& path, qint64 size, qint64 mo
           QVariant(tags.trackCount), QVariant(tags.discNumber), QVariant(tags.discCount),
           QVariant(tags.compilation ? 1 : 0), QVariant(tags.lengthMs), QVariant(tags.bitrateKbps),
           QVariant(tags.sampleRate), QVariant(fileTypeFor(clean, tags)), QVariant(tags.artwork.isEmpty() ? 0 : 1),
-          QVariant(addedMs > 0 ? addedMs : QDateTime::currentMSecsSinceEpoch())})
+          QVariant(addedMs > 0 ? addedMs : QDateTime::currentMSecsSinceEpoch()),
+          tags.volumeGainDb ? QVariant(*tags.volumeGainDb) : QVariant()})
         q.addBindValue(v);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
         return 0;
     }
     return q.lastInsertId().toULongLong();
+}
+
+bool LibraryDatabase::setVolumeGain(quint64 id, std::optional<double> gainDb) {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("UPDATE tracks SET volume_gain_db = ?, volume_tags_checked = 1 WHERE id = ?"));
+    q.addBindValue(gainDb ? QVariant(*gainDb) : QVariant());
+    q.addBindValue(id);
+    if (q.exec()) return true;
+    m_lastError = q.lastError().text();
+    return false;
 }
 
 bool LibraryDatabase::updateFromFile(quint64 id, qint64 size, qint64 modifiedMs, const AudioTags& tags) {
@@ -473,14 +497,15 @@ bool LibraryDatabase::updateFromFile(quint64 id, qint64 size, qint64 modifiedMs,
         "UPDATE tracks SET size = ?, modified_ms = ?, missing = 0, title = ?, artist = ?, album_artist = ?, "
         "album = ?, genre = ?, composer = ?, comment = ?, year = ?, track_number = ?, track_count = ?, "
         "disc_number = ?, disc_count = ?, compilation = ?, length_ms = ?, bitrate = ?, sample_rate = ?, "
-        "file_type = ?, has_artwork = ?, artwork_checked = 1 WHERE id = ?"));
+        "file_type = ?, has_artwork = ?, artwork_checked = 1, volume_gain_db = ?, volume_tags_checked = 1 WHERE id = ?"));
     for (const QVariant& v :
          {QVariant(size), QVariant(modifiedMs), QVariant(tags.title), QVariant(tags.artist),
           QVariant(tags.albumArtist), QVariant(tags.album), QVariant(tags.genre), QVariant(tags.composer),
           QVariant(tags.comment), QVariant(tags.year), QVariant(tags.trackNumber), QVariant(tags.trackCount),
           QVariant(tags.discNumber), QVariant(tags.discCount), QVariant(tags.compilation ? 1 : 0),
           QVariant(tags.lengthMs), QVariant(tags.bitrateKbps), QVariant(tags.sampleRate),
-          QVariant(fileTypeFor(path, tags)), QVariant(tags.artwork.isEmpty() ? 0 : 1), QVariant(id)})
+          QVariant(fileTypeFor(path, tags)), QVariant(tags.artwork.isEmpty() ? 0 : 1),
+          tags.volumeGainDb ? QVariant(*tags.volumeGainDb) : QVariant(), QVariant(id)})
         q.addBindValue(v);
     if (q.exec()) return true;
     m_lastError = q.lastError().text();
@@ -1052,7 +1077,8 @@ bool LibraryDatabase::finishSync(const QString& deviceKey, const QList<SyncPlayl
 SyncSettings LibraryDatabase::syncSettings(const QString& deviceKey) const {
     SyncSettings settings;
     QSqlQuery q(QSqlDatabase::database(m_connection));
-    q.prepare(QStringLiteral("SELECT sync_mode, selection, remove_unknown, sync_on_connect FROM devices WHERE device_key = ?"));
+    q.prepare(QStringLiteral("SELECT sync_mode, selection, remove_unknown, sync_on_connect, "
+                             "convert_lossless_to_aac, lossless_aac_bitrate FROM devices WHERE device_key = ?"));
     q.addBindValue(deviceKey);
     if (q.exec() && q.next()) {
         const int mode = q.value(0).toInt();
@@ -1060,6 +1086,8 @@ SyncSettings LibraryDatabase::syncSettings(const QString& deviceKey) const {
         readSelection(q.value(1).toByteArray(), &settings);
         settings.removeUnknown = q.value(2).toBool();
         settings.syncOnConnect = q.value(3).toBool();
+        settings.convertLosslessToAac = q.value(4).toBool();
+        settings.losslessAacBitrateKbps = q.value(5).toInt();
     }
     return settings;
 }
@@ -1069,12 +1097,15 @@ bool LibraryDatabase::setSyncSettings(const QString& deviceKey, const QString& n
     if (!id) return false;
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral(
-        "UPDATE devices SET name = ?, sync_mode = ?, selection = ?, remove_unknown = ?, sync_on_connect = ? WHERE id = ?"));
+        "UPDATE devices SET name = ?, sync_mode = ?, selection = ?, remove_unknown = ?, sync_on_connect = ?, "
+        "convert_lossless_to_aac = ?, lossless_aac_bitrate = ? WHERE id = ?"));
     q.addBindValue(name);
     q.addBindValue(int(settings.mode));
     q.addBindValue(QString::fromUtf8(selectionJson(settings)));
     q.addBindValue(settings.removeUnknown ? 1 : 0);
     q.addBindValue(settings.syncOnConnect ? 1 : 0);
+    q.addBindValue(settings.convertLosslessToAac ? 1 : 0);
+    q.addBindValue(settings.losslessAacBitrateKbps);
     q.addBindValue(id);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
@@ -1088,7 +1119,8 @@ QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.setForwardOnly(true);
     q.prepare(QStringLiteral(
-        "SELECT ipod_track_id, library_track_id, source_size, source_modified_ms, play_count, skip_count, rating, artwork_changed "
+        "SELECT ipod_track_id, library_track_id, source_size, source_modified_ms, play_count, skip_count, rating, "
+        "artwork_changed, lossless_aac_bitrate "
         "FROM device_tracks "
         "WHERE device_id = (SELECT id FROM devices WHERE device_key = ?) ORDER BY rowid"));
     q.addBindValue(deviceKey);
@@ -1106,6 +1138,7 @@ QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
         link.skipCount = q.value(5).toInt();
         link.rating = q.value(6).toInt();
         link.artworkChanged = q.value(7).toBool();
+        link.losslessAacBitrateKbps = q.value(8).toInt();
         links.append(link);
     }
     return links;
@@ -1210,11 +1243,12 @@ bool LibraryDatabase::setSyncLinks(const QString& deviceKey, const QList<SyncLin
     QSqlQuery upsert(db);
     upsert.prepare(QStringLiteral(
         "INSERT INTO device_tracks (device_id, ipod_track_id, library_track_id, source_size, source_modified_ms, "
-        "play_count, skip_count, rating, artwork_changed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+        "play_count, skip_count, rating, artwork_changed, lossless_aac_bitrate) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
         "ON CONFLICT(device_id, ipod_track_id) DO UPDATE SET "
         "library_track_id = excluded.library_track_id, source_size = excluded.source_size, "
         "source_modified_ms = excluded.source_modified_ms, play_count = excluded.play_count, "
-        "skip_count = excluded.skip_count, rating = excluded.rating, artwork_changed = excluded.artwork_changed"));
+        "skip_count = excluded.skip_count, rating = excluded.rating, artwork_changed = excluded.artwork_changed, "
+        "lossless_aac_bitrate = excluded.lossless_aac_bitrate"));
     for (const SyncLink& link : links) {
         upsert.addBindValue(id);
         upsert.addBindValue(toSqlId(link.ipodTrackId));
@@ -1226,6 +1260,7 @@ bool LibraryDatabase::setSyncLinks(const QString& deviceKey, const QList<SyncLin
         upsert.addBindValue(link.skipCount);
         upsert.addBindValue(link.rating);
         upsert.addBindValue(link.artworkChanged ? 1 : 0);
+        upsert.addBindValue(link.losslessAacBitrateKbps);
         if (!upsert.exec()) {
             m_lastError = upsert.lastError().text();
             return false;

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "device/ChangeSet.h"
+#include "media/Transcoder.h"
 
 #include <QString>
 
@@ -22,7 +22,8 @@ public:
     // set, the file was not kept (the cache is off or full) and the caller
     // must delete it; otherwise it belongs to the cache and must not be
     // deleted. `fromCache` tells whether an earlier conversion was reused.
-    static QString convert(const QString& source, const AddOptions& options, const QString& workDir,
+    static QString convert(const QString& source, const AudioConversion& conversion, int sampleRate,
+                           qint64 limitBytes, const QString& workDir,
                            bool* temporary, bool* fromCache, QString* error);
 
     static qint64 sizeBytes();

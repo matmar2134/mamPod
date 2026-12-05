@@ -37,6 +37,7 @@ class DeviceWatcher;
 class NowPlayingBar;
 class PlaylistSidebar;
 class PreferencesDialog;
+class UpdateChecker;
 class TrackFilterProxy;
 class TrackTableModel;
 
@@ -136,6 +137,7 @@ private:
                      const QList<SyncLink>& adoptedLinks);
     void showPreferences();
     void showAbout();
+    void checkForUpdates(bool manual);
     void showTrackMenu(const QPoint& pos);
     void showPlaylistMenu(const QPoint& pos);
 
@@ -168,6 +170,8 @@ private:
     QLabel* m_modeLabel = nullptr;
     QProgressDialog* m_progress = nullptr;
     QPointer<PreferencesDialog> m_preferencesDialog;
+    UpdateChecker* m_updateChecker = nullptr;
+    QAction* m_checkUpdatesAction = nullptr;
 
     // Actions
     QAction* m_openAction = nullptr;

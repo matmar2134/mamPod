@@ -59,6 +59,7 @@ Preferences Preferences::load() {
         s.value(QStringLiteral("add/conversionCacheBytes"), kDefaultCacheBytes).toLongLong();
     p.addOptions.conversionThreads = std::clamp(s.value(QStringLiteral("add/conversionThreads"), 0).toInt(), 0,
                                                 CpuInfo::detect().threads);
+    p.checkForUpdatesAutomatically = s.value(QStringLiteral("updates/automatic"), true).toBool();
     return p;
 }
 
@@ -72,6 +73,7 @@ void Preferences::save() const {
     s.setValue(QStringLiteral("add/skipDuplicates"), addOptions.skipDuplicates);
     s.setValue(QStringLiteral("add/conversionCacheBytes"), addOptions.conversionCacheBytes);
     s.setValue(QStringLiteral("add/conversionThreads"), addOptions.conversionThreads);
+    s.setValue(QStringLiteral("updates/automatic"), checkForUpdatesAutomatically);
     // A lower limit takes effect right away.
     ConversionCache::trim(addOptions.conversionCacheBytes);
 }
@@ -109,7 +111,8 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
       m_cache(new QComboBox(this)),
       m_skipDuplicates(new QCheckBox(tr("Skip songs that are already on the iPod"), this)),
       m_soundCheck(new QCheckBox(tr("Set Sound Check values on the iPod"), this)),
-      m_threads(new QSpinBox(this)) {
+      m_threads(new QSpinBox(this)),
+      m_checkForUpdates(new QCheckBox(tr("Check for updates automatically"), this)) {
     setWindowTitle(tr("Preferences"));
     const Preferences p = Preferences::load();
 
@@ -208,6 +211,8 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     auto* layout = new QVBoxLayout(this);
     layout->addWidget(look);
     layout->addWidget(adding);
+    m_checkForUpdates->setChecked(p.checkForUpdatesAutomatically);
+    layout->addWidget(m_checkForUpdates);
     layout->addWidget(buttons);
 
     // Live preview of the theme.
@@ -227,6 +232,7 @@ Preferences PreferencesDialog::preferences() const {
     p.addOptions.skipDuplicates = m_skipDuplicates->isChecked();
     p.addOptions.conversionCacheBytes = m_cache->currentData().toLongLong();
     p.addOptions.conversionThreads = m_threads->value();
+    p.checkForUpdatesAutomatically = m_checkForUpdates->isChecked();
     return p;
 }
 

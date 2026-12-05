@@ -39,6 +39,8 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QProgressBar>
+#include <QProgressDialog>
 #include <QRadioButton>
 #include <QScopeGuard>
 #include <QSettings>
@@ -311,7 +313,7 @@ void UiTest::syncPreviewCountsAndSpace() {
         QStringLiteral("To add (1)"),
         QStringLiteral("Already on the iPod — won't be copied again (1)"),
         QStringLiteral("Changed files to replace (1)"),
-        QStringLiteral("Tag and artwork updates (1)"),
+        QStringLiteral("Song info updates (1)"),
         QStringLiteral("Play counts and ratings to update (1)"),
         QStringLiteral("To remove (1)"),
         QStringLiteral("Kept (not from your library) (1)"),
@@ -342,16 +344,27 @@ void UiTest::syncPreviewCountsAndSpace() {
     QVERIFY(syncButton(fits) && syncButton(fits)->isEnabled());
 
     plan.conversionUpdates.insert(1, true);
+    plan.addAsAac = {1};
+    plan.updateInfo.front().fields.insert(TrackField::SoundCheck, 1000u);
     plan.conversionBytesSaved = 512 * 1024;
     SyncPreviewDialog converts(library, ipod, plan);
     const auto* formatRow = converts.findChild<QTreeWidget*>()->topLevelItem(2);
     QCOMPARE(formatRow->text(0), QStringLiteral("Will be converted to AAC (1)"));
+    auto* formatTree = converts.findChild<QTreeWidget*>();
+    QCOMPARE(formatTree->topLevelItem(1)->text(0), QStringLiteral("To add as AAC (1)"));
+    QCOMPARE(formatTree->topLevelItem(3)->text(0), QStringLiteral("Song info updates (1)"));
     QCOMPARE(formatRow->child(0)->text(0), QStringLiteral("Library song"));
     QVERIFY(formatRow->isExpanded());
     bool showsSavedSpace = false;
     for (auto* label : converts.findChildren<QLabel*>())
         showsSavedSpace |= label->text().startsWith(QStringLiteral("Format changes save about "));
     QVERIFY(showsSavedSpace);
+    QVERIFY(!converts.findChild<QProgressBar*>());
+
+    plan.conversionBytesSaved = -plan.bytesNeeded();
+    SyncPreviewDialog noDuplicateEstimate(library, ipod, plan);
+    for (auto* label : noDuplicateEstimate.findChildren<QLabel*>())
+        QVERIFY(!label->text().startsWith(QStringLiteral("Format changes need about ")));
 }
 
 void UiTest::syncsWithFakeIpod() {
@@ -392,6 +405,17 @@ void UiTest::syncsWithFakeIpod() {
     auto* settings = findAction(QStringLiteral("Sync Settings…"));
     QVERIFY(table && sync && settings);
     QVERIFY(!sync->isEnabled());
+    auto* analyze = findAction(QStringLiteral("Analyze Volume…"));
+    QVERIFY(analyze);
+    QTRY_VERIFY(analyze->isEnabled());
+    analyze->trigger();
+    auto* progress = window.findChild<QProgressDialog*>();
+    QVERIFY(progress);
+    QCOMPARE(progress->labelText(), QStringLiteral("Analyzing volume…"));
+    QTRY_VERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("Measured the volume of 1 song.")));
+    QTRY_VERIFY(analyze->isEnabled());
+    analyze->trigger();
+    QTRY_VERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("No songs need volume analysis.")));
     window.openPath(dir);
     QTRY_VERIFY(sync->isEnabled());
     QCOMPARE(table->model()->rowCount(), 2);

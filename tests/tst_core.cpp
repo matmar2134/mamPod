@@ -1428,6 +1428,11 @@ void CoreTest::conversionsAreCached() {
         return ConversionCache::convert(source, conversion, 44100, settings.conversionCacheBytes,
                                         work.path(), &temporary, &fromCache, &error);
     };
+    const std::atomic<bool> cancelled{true};
+    const auto target = Transcoder::conversionFor(source, {}, 44100, options);
+    QVERIFY(ConversionCache::convert(source, target, 44100, options.conversionCacheBytes,
+                                     work.path(), &temporary, &fromCache, &error, &cancelled).isEmpty());
+    QVERIFY(error.isEmpty());
     const QString first = convert(options);
     QVERIFY2(!first.isEmpty(), qPrintable(error));
     QVERIFY(!temporary);

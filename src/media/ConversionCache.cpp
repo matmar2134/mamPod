@@ -52,12 +52,13 @@ QString ConversionCache::directory() {
 
 QString ConversionCache::convert(const QString& source, const AudioConversion& conversion, int sampleRate,
                                  qint64 limitBytes, const QString& workDir,
-                                 bool* temporary, bool* fromCache, QString* error) {
+                                 bool* temporary, bool* fromCache, QString* error, const std::atomic<bool>* cancel) {
     *temporary = true;
     *fromCache = false;
+    if (cancel && *cancel) return {};
     const QString dir = directory();
     if (limitBytes <= 0 || !QDir().mkpath(dir)) {
-        return Transcoder::convert(source, workDir, conversion, sampleRate, error);
+        return Transcoder::convert(source, workDir, conversion, sampleRate, error, cancel);
     }
 
     const QString cached = QDir(dir).filePath(keyFor(source, conversion) + QStringLiteral(".m4a"));
@@ -74,7 +75,7 @@ QString ConversionCache::convert(const QString& source, const AudioConversion& c
 
     // Convert next to its final name, then rename: an interrupted conversion
     // never leaves a half-written file under a cache name.
-    const QString converted = Transcoder::convert(source, dir, conversion, sampleRate, error);
+    const QString converted = Transcoder::convert(source, dir, conversion, sampleRate, error, cancel);
     if (converted.isEmpty()) return {};
     if (QFileInfo(converted).size() > limitBytes || !QFile::rename(converted, cached)) {
         return converted;  // not kept

@@ -168,7 +168,13 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     });
     connect(m_player, &QMediaPlayer::playbackStateChanged, this, &NowPlayingBar::updateButtons);
     connect(m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
-        if (status == QMediaPlayer::EndOfMedia) next();
+        if (status != QMediaPlayer::EndOfMedia || !m_queue.current()) return;
+        if (m_queue.repeat() == PlaybackQueue::Repeat::One) {
+            m_player->setPosition(0);
+            m_player->play();
+        } else {
+            next();
+        }
     });
     connect(m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& message) {
         m_fullTitle = tr("Cannot play: %1").arg(message);
@@ -185,19 +191,39 @@ QString NowPlayingBar::formatTime(qint64 ms) {
                      : QStringLiteral("%1:%2").arg(s / 60).arg(s % 60, 2, 10, QLatin1Char('0'));
 }
 
-void NowPlayingBar::playQueue(const QVector<Track>& queue, int start, const QString& mountPoint) {
-    m_queue = queue;
-    m_mountPoint = mountPoint;
-    m_index = start;
+void NowPlayingBar::playQueue(const QVector<Track>& queue, int start, const QString& mountPoint,
+                              bool shuffleStart) {
+    if (shuffleStart) setShuffle(true);
+    m_queue.start(queue, start, mountPoint, shuffleStart);
     playCurrent();
 }
 
+void NowPlayingBar::setShuffle(bool enabled) {
+    if (shuffled() == enabled) return;
+    m_queue.setShuffle(enabled);
+    Q_EMIT playbackOptionsChanged();
+}
+
+void NowPlayingBar::cycleRepeat() {
+    m_queue.setRepeat(static_cast<PlaybackQueue::Repeat>((int(repeat()) + 1) % 3));
+    Q_EMIT playbackOptionsChanged();
+}
+
+const QString& NowPlayingBar::mountPoint() const {
+    static const QString empty;
+    return m_queue.current() ? m_queue.current()->mountPoint : empty;
+}
+
+void NowPlayingBar::enqueue(const QVector<Track>& tracks, const QString& mountPoint, bool first) {
+    m_queue.enqueue(tracks, mountPoint, first);
+}
+
 void NowPlayingBar::playCurrent() {
-    if (m_index < 0 || m_index >= m_queue.size()) {
+    if (!m_queue.current()) {
         stop();
         return;
     }
-    const Track& t = m_queue[m_index];
+    const Track& t = m_queue.current()->track;
     if (t.missing) {
         m_player->setSource(QUrl());
         setCardText(tr("File missing: %1").arg(t.title), t.artist);
@@ -208,13 +234,13 @@ void NowPlayingBar::playCurrent() {
         updateButtons();
         return;
     }
-    m_player->setSource(QUrl::fromLocalFile(t.filePath(m_mountPoint)));
+    m_player->setSource(QUrl::fromLocalFile(t.filePath(mountPoint())));
     m_player->play();
     QStringList details;
     if (!t.artist.isEmpty()) details << t.artist;
     if (!t.album.isEmpty()) details << t.album;
     setCardText(t.title, details.join(QStringLiteral(" — ")));
-    m_coverRequest = {m_mountPoint.isEmpty(), t.hasArtwork ? t.id : 0, t.localPath, t.sourceModifiedMs};
+    m_coverRequest = {mountPoint().isEmpty(), t.hasArtwork ? t.id : 0, t.localPath, t.sourceModifiedMs};
     updateCover();
     Q_EMIT currentTrackChanged(t.id);
     updateButtons();
@@ -223,32 +249,28 @@ void NowPlayingBar::playCurrent() {
 void NowPlayingBar::togglePlayPause() {
     if (m_player->playbackState() == QMediaPlayer::PlayingState) {
         m_player->pause();
-    } else if (m_index >= 0) {
+    } else if (m_queue.current()) {
         m_player->play();
     }
 }
 
 void NowPlayingBar::next() {
-    if (m_index < 0) return;
-    ++m_index;
-    playCurrent();
+    if (m_queue.advance()) playCurrent();
+    else stop();
 }
 
 void NowPlayingBar::previous() {
-    if (m_index < 0) return;
-    // Restart the song unless we are at its very beginning.
-    if (m_player->position() > 3000 || m_index == 0) {
+    if (!m_queue.current()) return;
+    if (m_player->position() > 3000 || !m_queue.back()) {
         m_player->setPosition(0);
         return;
     }
-    --m_index;
     playCurrent();
 }
 
 void NowPlayingBar::stop() {
     m_player->stop();
     m_player->setSource(QUrl());
-    m_index = -1;
     m_queue.clear();
     showIdle();
     m_elapsed->clear();
@@ -263,7 +285,7 @@ bool NowPlayingBar::isPlaying() const {
 }
 
 quint64 NowPlayingBar::currentTrackId() const {
-    return m_index >= 0 && m_index < m_queue.size() ? m_queue[m_index].id : 0;
+    return m_queue.current() ? m_queue.current()->track.id : 0;
 }
 
 void NowPlayingBar::updateButtons() {
@@ -272,10 +294,10 @@ void NowPlayingBar::updateButtons() {
     QIcon play;
     for (qreal dpr : {1.0, 2.0}) play.addPixmap(lineIconPixmap(state, glyph, 16, dpr));
     m_play->setIcon(play);
-    const bool active = m_index >= 0;
+    const bool active = m_queue.current();
     m_prev->setEnabled(active);
     m_next->setEnabled(active);
-    m_play->setEnabled(active && !m_queue[m_index].missing);
+    m_play->setEnabled(active && !m_queue.current()->track.missing);
     m_position->setEnabled(active);
 }
 

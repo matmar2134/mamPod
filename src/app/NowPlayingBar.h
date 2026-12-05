@@ -1,7 +1,7 @@
 #pragma once
 
 #include "app/CoverCache.h"
-#include "library/Track.h"
+#include "app/PlaybackQueue.h"
 
 #include <QPointer>
 
@@ -28,18 +28,24 @@ public:
     // The cover, title and artist of the playing song. Hidden when idle; the
     // main window places it at the bottom of the sidebar.
     QWidget* infoCard() const;
-    void playQueue(const QVector<Track>& queue, int start, const QString& mountPoint);
+    void playQueue(const QVector<Track>& queue, int start, const QString& mountPoint, bool shuffleStart = false);
     void togglePlayPause();
     void next();
     void previous();
     // Stops and releases the current file (before deleting or ejecting).
     void stop();
 
-    const QString& mountPoint() const { return m_mountPoint; }
+    const QString& mountPoint() const;
+    void enqueue(const QVector<Track>& tracks, const QString& mountPoint, bool first);
+    bool shuffled() const { return m_queue.shuffled(); }
+    PlaybackQueue::Repeat repeat() const { return m_queue.repeat(); }
+    void setShuffle(bool enabled);
+    void cycleRepeat();
     bool isPlaying() const;
     quint64 currentTrackId() const;
 
 Q_SIGNALS:
+    void playbackOptionsChanged();
     void currentTrackChanged(quint64 trackId);  // 0 when stopped
 
 protected:
@@ -73,9 +79,7 @@ private:
     QString m_fullTitle;
     QString m_fullSubtitle;
 
-    QVector<Track> m_queue;
-    int m_index = -1;
-    QString m_mountPoint;
+    PlaybackQueue m_queue;
     bool m_seeking = false;
     QPointer<CoverCache> m_covers;
     CoverRequest m_coverRequest;

@@ -55,6 +55,7 @@ public:
     void choose(const QString& album, int candidate);  // -1: keep the album as it is
 
     void reject() override;
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     void updateRows();
@@ -80,7 +81,6 @@ private:
     QPushButton* m_apply;
 
     QPointer<ArtworkLookup> m_lookup;
-    QPointer<QThread> m_thread;
     QList<int> m_searchRows;   // row index for each album in the running search
 };
 

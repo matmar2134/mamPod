@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QDir>
 #include <QEventLoop>
+#include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkDiskCache>
 #include <QNetworkReply>
@@ -56,7 +57,9 @@ static bool waitForMusicBrainz(const std::atomic<bool>& cancel) {
     return false;
 }
 
-Response get(QNetworkAccessManager& manager, const QUrl& url, bool musicBrainz) {
+Response get(QNetworkAccessManager& manager, const QUrl& url, bool musicBrainz,
+             const std::atomic<bool>& cancel) {
+    if (cancel) return {};
     QNetworkRequest request(url);
     request.setRawHeader("User-Agent", userAgent);
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,
@@ -74,12 +77,19 @@ Response get(QNetworkAccessManager& manager, const QUrl& url, bool musicBrainz) 
         timedOut = true;
         reply->abort();
     });
+    QTimer cancellation;
+    QObject::connect(&cancellation, &QTimer::timeout, reply.get(), [&] {
+        if (cancel) reply->abort();
+    });
     if (!reply->isFinished()) {
+        cancellation.start(25);
         timeout.start(20000);
         loop.exec();
     }
+    if (cancel) return {};
     Response response;
     response.status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    response.timedOut = timedOut;
     if (timedOut)
         response.error = QObject::tr("Request timed out");
     else if (reply->error() != QNetworkReply::NoError)
@@ -94,13 +104,16 @@ Response search(QNetworkAccessManager& manager, QNetworkDiskCache& cache, const 
     const auto metadata = cache.metaData(url);
     if (metadata.expirationDate() > QDateTime::currentDateTimeUtc()) {
         const std::unique_ptr<QIODevice> cached(cache.data(url));
-        if (cached)
-            return {200, cached->readAll(), {}};
+        if (cached) {
+            const QByteArray body = cached->readAll();
+            if (QJsonDocument::fromJson(body).isObject()) return {200, body, {}};
+        }
+        cache.remove(url);
     }
 
     if (!waitForMusicBrainz(cancel))
         return {};
-    Response response = get(manager, url, true);
+    Response response = get(manager, url, true, cancel);
     // 503 means MusicBrainz is limiting requests from this address (other
     // programs on the network may share it). Back off and try again.
     for (int wait = 2; response.status == 503 && wait <= 8; wait *= 2) {
@@ -109,9 +122,9 @@ Response search(QNetworkAccessManager& manager, QNetworkDiskCache& cache, const 
             QThread::msleep(20);
         if (!waitForMusicBrainz(cancel))
             return {};
-        response = get(manager, url, true);
+        response = get(manager, url, true, cancel);
     }
-    if (response.status == 200 && response.error.isEmpty()) {
+    if (response.status == 200 && response.error.isEmpty() && QJsonDocument::fromJson(response.body).isObject()) {
         QNetworkCacheMetaData entry;
         entry.setUrl(url);
         entry.setSaveToDisk(true);

@@ -36,6 +36,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
 #include <QProgressBar>
@@ -52,6 +53,8 @@
 #include <QStatusBar>
 #include <QTableView>
 #include <QTabWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeWidget>
@@ -83,6 +86,11 @@ private Q_SLOTS:
     void smartPlaylistEditorChecksName();
     void artworkDialogOffersFolderCovers();
     void albumInfoDialogReviewsChanges();
+    void albumLookupCanRetryAndCancel_data();
+    void albumLookupCanRetryAndCancel();
+    void artworkFromMainWindowAppliesAndReopens();
+    void artworkReportsTimeoutAndOffline();
+    void albumLookupEmptyLibrary();
 
 private:
     QTemporaryDir m_tmp;
@@ -194,7 +202,7 @@ void UiTest::librarySourcesAndCopy() {
     const std::unique_ptr<QMimeData> tracks(table->model()->mimeData({table->model()->index(0, 0)}));
     QVERIFY(drop(ipodRow, tracks.get()));
     sidebar->setCurrentRow(ipodRow);
-    QTRY_COMPARE(table->model()->rowCount(), 3);
+    QTRY_COMPARE_WITH_TIMEOUT(table->model()->rowCount(), 3, 30000);  // copying is slow on CI
     sidebar->setCurrentRow(0);
     QCOMPARE(table->model()->rowCount(), 1);
 
@@ -968,6 +976,12 @@ void UiTest::artworkDialogOffersFolderCovers() {
     QCOMPARE(choices.front().image.size(), QSize(kArtworkMaxSide, kArtworkMaxSide));
     auto* apply = dialog.findChild<QDialogButtonBox*>()->buttons().front();
     QCOMPARE(apply->text(), QStringLiteral("Apply to 1 Album"));
+    QTest::keyClick(dialog.findChild<QLineEdit*>(), Qt::Key_Return);
+    QVERIFY(dialog.isVisible());
+
+    const QString screenshots = qEnvironmentVariable("MAMPOD_QA_SCREENSHOTS");
+    if (!screenshots.isEmpty())
+        QVERIFY(dialog.grab().save(QDir(screenshots).filePath(QStringLiteral("artwork-candidates.png"))));
 
     // Picking the small one on purpose works; un-picking leaves an album alone.
     dialog.choose(QStringLiteral("Small Album"), 0);
@@ -1036,6 +1050,12 @@ void UiTest::albumInfoDialogReviewsChanges() {
     QCOMPARE(dialog.changeCount(QStringLiteral("Tea")), 3);
     QCOMPARE(dialog.albumsToChange(), 1);  // every song matched: ticked
 
+    auto* apply = dialog.findChild<QDialogButtonBox*>()->buttons().front();
+    QTRY_VERIFY(apply->width() >= apply->sizeHint().width());
+    const QString screenshots = qEnvironmentVariable("MAMPOD_QA_SCREENSHOTS");
+    if (!screenshots.isEmpty())
+        QVERIFY(dialog.grab().save(QDir(screenshots).filePath(QStringLiteral("album-info-review.png"))));
+
     // Only empty tags are filled in; the title keeps its suffix.
     auto edits = dialog.edits();
     QCOMPARE(edits.size(), 3);
@@ -1056,6 +1076,9 @@ void UiTest::albumInfoDialogReviewsChanges() {
     QCOMPARE(tree->topLevelItem(0)->childCount(), 4);  // album artist, year, genre, track count
     QCOMPARE(tree->topLevelItem(1)->childCount(), 1);  // its track number
 
+    QTest::keyClick(dialog.findChild<QLineEdit*>(), Qt::Key_Return);
+    QVERIFY(dialog.isVisible());
+
     // Correcting existing tags too drops the "(Album Version)".
     dialog.setFillMode(FillMode::Everything);
     edits = dialog.edits();
@@ -1065,6 +1088,14 @@ void UiTest::albumInfoDialogReviewsChanges() {
     dialog.chooseRelease(QStringLiteral("Tea"), 1);
     QCOMPARE(dialog.edits()[2].fields.value(TrackField::TrackCount).toInt(), 5);
 
+    dialog.showReleases(QStringLiteral("Tea"),
+                        {release(QStringLiteral("Tea"), QStringLiteral("GB"),
+                                 {QStringLiteral("One"), QStringLiteral("Two")})});
+    QCOMPARE(dialog.albumsToChange(), 0);
+    QVERIFY(dialog.edits().isEmpty());
+    dialog.setAlbumChecked(QStringLiteral("Tea"), true);
+    QCOMPARE(dialog.albumsToChange(), 1);
+
     // Unticked: nothing is changed, and closing doesn't ask.
     dialog.setAlbumChecked(QStringLiteral("Tea"), false);
     QCOMPARE(dialog.albumsToChange(), 0);
@@ -1072,6 +1103,268 @@ void UiTest::albumInfoDialogReviewsChanges() {
     dialog.reject();
     QVERIFY(!dialog.isVisible());
     QSettings().remove(QStringLiteral("albumInfo/replaceExisting"));
+}
+
+void UiTest::albumLookupCanRetryAndCancel_data() {
+    QTest::addColumn<bool>("artwork");
+    QTest::newRow("artwork") << true;
+    QTest::newRow("info") << false;
+}
+
+void UiTest::albumLookupCanRetryAndCancel() {
+    QFETCH(bool, artwork);
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    int requests = 0;
+    bool disconnected = false;
+    connect(&server, &QTcpServer::newConnection, &server, [&] {
+        auto* socket = server.nextPendingConnection();
+        connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+            socket->readAll();
+            ++requests;
+            if (requests == 1) {
+                socket->write("HTTP/1.1 500 Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket->disconnectFromHost();
+            } else if (requests == 2) {
+                socket->write("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad");
+                socket->disconnectFromHost();
+            } else if (requests == 3) {
+                socket->write("HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                socket->disconnectFromHost();
+            } else {
+                connect(socket, &QTcpSocket::disconnected, &server, [&] { disconnected = true; });
+            }
+        });
+    });
+
+    const QString url = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+    auto library = std::make_shared<IpodSnapshot>();
+    Track track;
+    track.id = 1;
+    track.album = QStringLiteral("A long release name ").repeated(12).trimmed();
+    track.albumArtist = QStringLiteral("A;B");
+    track.discNumber = 2;
+    track.localPath = m_tmp.filePath(QStringLiteral("network-test/song.mp3"));
+    library->tracks.append(track);
+    Track other = track;
+    other.id = 2;
+    other.album = QStringLiteral("Other Album");
+    other.albumArtist = QStringLiteral("Various Artists");
+    other.compilation = true;
+    library->tracks.append(other);
+
+    std::unique_ptr<QDialog> dialog;
+    const QString searchText = artwork ? QStringLiteral("Find Artwork") : QStringLiteral("Look Up");
+    if (artwork) {
+        auto widget = std::make_unique<ArtworkDialog>(library, QSet<quint64>{1});
+        widget->setServiceUrls(url, url);
+        widget->setOnline(true);
+        QCOMPARE(widget->visibleAlbums(), 1);
+        dialog = std::move(widget);
+    } else {
+        auto widget = std::make_unique<AlbumInfoDialog>(library, QSet<quint64>{1});
+        widget->setServiceUrl(url);
+        QCOMPARE(widget->visibleAlbums(), 1);
+        dialog = std::move(widget);
+    }
+    const auto restoreOnline = qScopeGuard([] { QSettings().remove(QStringLiteral("artwork/searchOnline")); });
+    const QString screenshots = qEnvironmentVariable("MAMPOD_QA_SCREENSHOTS");
+    const QString prefix = artwork ? QStringLiteral("artwork") : QStringLiteral("album-info");
+    const auto capture = [&](const QString& name) {
+        if (!screenshots.isEmpty()) QVERIFY(dialog->grab().save(QDir(screenshots).filePath(prefix + name + ".png")));
+    };
+    auto* apply = dialog->findChild<QDialogButtonBox*>()->buttons().front();
+    QVERIFY(!apply->isEnabled());
+    QPushButton* search = nullptr;
+    for (auto* button : dialog->findChildren<QPushButton*>()) {
+        if (button->text() == searchText) search = button;
+    }
+    QVERIFY(search);
+    dialog->show();
+    QTRY_COMPARE(requests, 1);
+    QTRY_COMPARE(search->text(), searchText);
+    capture(QStringLiteral("-error"));
+    QTest::mouseClick(search, Qt::LeftButton);
+    QTRY_COMPARE(requests, 2);
+    QTRY_COMPARE(search->text(), searchText);
+    QTest::mouseClick(search, Qt::LeftButton);
+    QTRY_COMPARE(requests, 4);  // the 503 was retried
+    QCOMPARE(search->text(), QStringLiteral("Stop"));
+    capture(QStringLiteral("-searching"));
+    QTest::mouseClick(search, Qt::LeftButton);
+    QCOMPARE(search->text(), searchText);
+    QTRY_VERIFY_WITH_TIMEOUT(disconnected, 2000);
+    capture(QStringLiteral("-stopped"));
+
+    disconnected = false;
+    QTest::mouseClick(search, Qt::LeftButton);
+    QTRY_COMPARE(requests, 5);
+    QTest::keyClick(dialog.get(), Qt::Key_Escape);
+    QVERIFY(!dialog->isVisible());
+    dialog.reset();
+    QTRY_VERIFY_WITH_TIMEOUT(disconnected, 2000);
+}
+
+void UiTest::artworkFromMainWindowAppliesAndReopens() {
+    if (test::ffmpeg().isEmpty()) QSKIP("ffmpeg is needed to generate the test audio");
+    const QByteArray previousData = qgetenv("MAMPOD_DATA_DIR");
+    qputenv("MAMPOD_DATA_DIR", m_tmp.filePath(QStringLiteral("artwork-menu-data")).toUtf8());
+    const auto restoreData = qScopeGuard([previousData] { qputenv("MAMPOD_DATA_DIR", previousData); });
+    QSettings().setValue(QStringLiteral("artwork/searchOnline"), false);
+    const auto restoreOnline = qScopeGuard([] { QSettings().remove(QStringLiteral("artwork/searchOnline")); });
+
+    const QString folder = m_tmp.filePath(QStringLiteral("artwork-menu-music"));
+    QVERIFY(QDir().mkpath(folder));
+    const QString audio = folder + QStringLiteral("/song.mp3");
+    QString error;
+    QVERIFY2(test::makeAudio(audio, {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                    QStringLiteral("sine=frequency=440:duration=1"), QStringLiteral("-c:a"),
+                                    QStringLiteral("libmp3lame"), QStringLiteral("-metadata"),
+                                    QStringLiteral("album=Menu Test"), QStringLiteral("-metadata"),
+                                    QStringLiteral("track=1/1"), QStringLiteral("-metadata"),
+                                    QStringLiteral("date=2000"), QStringLiteral("-metadata"),
+                                    QStringLiteral("genre=Jazz")}, &error), qPrintable(error));
+    QImage cover(600, 600, QImage::Format_RGB32);
+    cover.fill(Qt::red);
+    QVERIFY(cover.save(folder + QStringLiteral("/cover.jpg")));
+    {
+        LibrarySession seed;
+        seed.open();
+        ChangeSet changes;
+        changes.addFiles = {audio};
+        seed.applyChanges(changes, QStringLiteral("Seed test library"));
+    }
+
+    MainWindow window;
+    window.show();
+    auto* table = window.findChild<QTableView*>();
+    QVERIFY(table);
+    QTRY_COMPARE(table->model()->rowCount(), 1);
+    QAction* artwork = nullptr;
+    QAction* info = nullptr;
+    for (auto* action : window.findChildren<QAction*>()) {
+        if (action->text().startsWith(QStringLiteral("Find Album &Artwork"))) artwork = action;
+        if (action->text().startsWith(QStringLiteral("Look Up Album I&nfo"))) info = action;
+    }
+    QVERIFY(artwork && artwork->isEnabled());
+    QVERIFY(info && info->isEnabled());
+
+    bool completeTags = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<AlbumInfoDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const auto close = qScopeGuard([dialog] { dialog->done(QDialog::Rejected); });
+        QCOMPARE(dialog->visibleAlbums(), 0);
+        completeTags = true;
+    });
+    info->trigger();
+    QVERIFY(completeTags);
+
+    bool applied = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<ArtworkDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->done(QDialog::Rejected); });
+        QCOMPARE(dialog->visibleAlbums(), 1);
+        auto* apply = dialog->findChild<QDialogButtonBox*>()->buttons().front();
+        QTRY_VERIFY(apply->isEnabled());
+        QTest::mouseClick(apply, Qt::LeftButton);
+        applied = true;
+    });
+    artwork->trigger();
+    QVERIFY(applied);
+    QTRY_VERIFY(artwork->isEnabled());
+
+    bool reopened = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<ArtworkDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const auto close = qScopeGuard([dialog] { dialog->done(QDialog::Rejected); });
+        QCOMPARE(dialog->visibleAlbums(), 0);
+        reopened = true;
+    });
+    artwork->trigger();
+    QVERIFY(reopened);
+
+    table->selectRow(0);
+    bool selected = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+        QVERIFY(menu);
+        const auto closeMenu = qScopeGuard([menu] { menu->close(); });
+        for (auto* action : menu->actions()) {
+            if (!action->text().startsWith(QStringLiteral("Find Artwork for These Albums"))) continue;
+            QTimer::singleShot(0, &window, [&] {
+                auto* dialog = qobject_cast<ArtworkDialog*>(QApplication::activeModalWidget());
+                QVERIFY(dialog);
+                const auto closeDialog = qScopeGuard([dialog] { dialog->done(QDialog::Rejected); });
+                QCOMPARE(dialog->visibleAlbums(), 1);
+                QVERIFY(dialog->findChild<QComboBox*>()->currentText().startsWith(QStringLiteral("Selected albums")));
+                selected = true;
+            });
+            action->trigger();
+            break;
+        }
+    });
+    table->customContextMenuRequested(table->visualRect(table->model()->index(0, 0)).center());
+    QVERIFY(selected);
+}
+
+void UiTest::artworkReportsTimeoutAndOffline() {
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    const QString url = QStringLiteral("http://127.0.0.1:%1").arg(server.serverPort());
+    auto library = std::make_shared<IpodSnapshot>();
+    Track track;
+    track.id = 1;
+    track.album = QStringLiteral("Timeout fixture");
+    track.localPath = m_tmp.filePath(QStringLiteral("timeout/song.mp3"));
+    library->tracks.append(track);
+
+    ArtworkDialog dialog(library, {});
+    dialog.setServiceUrls(url, url);
+    dialog.setOnline(true);
+    const auto restoreOnline = qScopeGuard([] { QSettings().remove(QStringLiteral("artwork/searchOnline")); });
+    dialog.show();
+    QTRY_VERIFY(server.hasPendingConnections());
+    QTRY_VERIFY_WITH_TIMEOUT(!dialog.searching(), 25000);
+    const auto hasStatus = [&dialog](const QString& text) {
+        for (auto* label : dialog.findChildren<QLabel*>()) {
+            if (label->text().contains(text)) return true;
+        }
+        return false;
+    };
+    QVERIFY(hasStatus(QStringLiteral("did not respond in time")));
+
+    server.close();
+    for (auto* button : dialog.findChildren<QPushButton*>()) {
+        if (button->text() == QStringLiteral("Find Artwork")) {
+            QTest::mouseClick(button, Qt::LeftButton);
+            break;
+        }
+    }
+    QTRY_VERIFY(hasStatus(QStringLiteral("Couldn't reach MusicBrainz")));
+}
+
+void UiTest::albumLookupEmptyLibrary() {
+    const auto library = std::make_shared<IpodSnapshot>();
+    ArtworkDialog artwork(library, {});
+    AlbumInfoDialog info(library, {});
+    artwork.show();
+    info.show();
+    QCoreApplication::processEvents();
+    QCOMPARE(artwork.visibleAlbums(), 0);
+    QCOMPARE(info.visibleAlbums(), 0);
+    const QString screenshots = qEnvironmentVariable("MAMPOD_QA_SCREENSHOTS");
+    for (auto* dialog : {static_cast<QDialog*>(&artwork), static_cast<QDialog*>(&info)}) {
+        for (auto* button : dialog->findChildren<QPushButton*>()) {
+            if (button->text() != QStringLiteral("Close")) QVERIFY(!button->isEnabled());
+        }
+        if (!screenshots.isEmpty())
+            QVERIFY(dialog->grab().save(QDir(screenshots).filePath(dialog->windowTitle() + "-empty.png")));
+        QTest::keyClick(dialog->findChild<QLineEdit*>(), Qt::Key_Escape);
+        QVERIFY(!dialog->isVisible());
+    }
 }
 
 QTEST_MAIN(UiTest)

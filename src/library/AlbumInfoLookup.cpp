@@ -367,6 +367,10 @@ void AlbumInfoLookup::lookUp(const QList<AlbumInfoQuery>& albums) {
             return QJsonObject{};
         if (response.status == 503)
             error = tr("MusicBrainz is busy. Try again in a minute.");
+        else if (response.status >= 400)
+            error = tr("MusicBrainz returned HTTP %1. Try again later.").arg(response.status);
+        else if (response.timedOut)
+            error = tr("MusicBrainz did not respond in time. Try again.");
         else if (!response.error.isEmpty())
             error = tr("Couldn't reach MusicBrainz. Check your internet connection.");
         else {

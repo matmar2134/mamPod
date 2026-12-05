@@ -37,8 +37,9 @@ QList<AlbumGroup> groupAlbums(const IpodSnapshot& library, const QSet<quint64>* 
         const QString folder = QFileInfo(t.localPath).absolutePath();
         QString artist = uniqueArtists(t.albumArtist);
         QString key;
-        if (artist.isEmpty() && t.compilation) {
-            artist = QStringLiteral("Various Artists");
+        const QString variousArtists = QStringLiteral("Various Artists");
+        if ((artist.isEmpty() && t.compilation) || artist.compare(variousArtists, Qt::CaseInsensitive) == 0) {
+            artist = variousArtists;
             key = folder.toCaseFolded();  // two compilations can share a name
         } else if (artist.isEmpty()) {
             artist = uniqueArtists(t.artist);

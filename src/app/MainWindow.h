@@ -138,6 +138,7 @@ private:
     void showPreferences();
     void showAbout();
     void checkForUpdates(bool manual);
+    void dismissUpdateNotice();
     void showTrackMenu(const QPoint& pos);
     void showPlaylistMenu(const QPoint& pos);
 
@@ -172,6 +173,7 @@ private:
     QPointer<PreferencesDialog> m_preferencesDialog;
     UpdateChecker* m_updateChecker = nullptr;
     QAction* m_checkUpdatesAction = nullptr;
+    QPointer<QWidget> m_updateNotice;
 
     // Actions
     QAction* m_openAction = nullptr;

@@ -278,20 +278,27 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
         playlists->setExpanded(true);
     }
 
-    const qint64 needed = std::max<qint64>(0, plan.bytesNeeded());
-    const QString space = tr("About %1 needed · %2 free")
-        .arg(locale.formattedDataSize(needed), locale.formattedDataSize(plan.freeBytes));
+    // The net change in used space. The fit check also allows for files held
+    // while songs are replaced and a safety margin, which aren't shown here.
+    const qint64 net = plan.bytesToAdd - plan.bytesToRemove;
+    const QString free = locale.formattedDataSize(plan.freeBytes);
+    const QString space = net > 0   ? tr("About %1 needed · %2 free").arg(locale.formattedDataSize(net), free)
+                          : net < 0 ? tr("About %1 freed · %2 free").arg(locale.formattedDataSize(-net), free)
+                                    : tr("%1 free").arg(free);
     layout->addWidget(new QLabel(space, this));
     const QString formatSpace = locale.formattedDataSize(qAbs(plan.conversionBytesSaved));
-    const bool repeatsSpace = plan.conversionBytesSaved < 0 &&
-        formatSpace == locale.formattedDataSize(needed);
+    const bool repeatsSpace = (plan.conversionBytesSaved < 0 && formatSpace == locale.formattedDataSize(net)) ||
+                              (plan.conversionBytesSaved > 0 && formatSpace == locale.formattedDataSize(-net));
     if (plan.conversionBytesSaved != 0 && !repeatsSpace) {
         const QString estimate = plan.conversionBytesSaved > 0
             ? tr("Format changes save about %1") : tr("Format changes need about %1 more");
         layout->addWidget(new QLabel(estimate.arg(formatSpace), this));
     }
     if (!plan.fits()) {
-        auto* warning = new QLabel(tr("There isn't enough space to complete this sync. Free up space on the iPod or change Sync Settings."), this);
+        auto* warning = new QLabel(net <= plan.freeBytes
+            ? tr("There isn't enough space to complete this sync: while songs are replaced, it needs about %1 free. "
+                 "Free up space on the iPod or change Sync Settings.").arg(locale.formattedDataSize(plan.bytesNeeded()))
+            : tr("There isn't enough space to complete this sync. Free up space on the iPod or change Sync Settings."), this);
         warning->setWordWrap(true);
         layout->addWidget(warning);
     }

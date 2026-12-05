@@ -128,7 +128,8 @@ std::optional<double> Transcoder::analyzeVolume(const QString& input, const std:
 }
 
 QString Transcoder::convert(const QString& input, const QString& outputDir, const AudioConversion& conversion,
-                            int sampleRate, QString* error) {
+                            int sampleRate, QString* error, const std::atomic<bool>* cancel) {
+    if (cancel && *cancel) return {};
     const QString ffmpeg = ffmpegPath();
     if (ffmpeg.isEmpty()) {
         if (error) *error = QStringLiteral("ffmpeg was not found, so this format cannot be converted");
@@ -162,7 +163,15 @@ QString Transcoder::convert(const QString& input, const QString& outputDir, cons
         if (error) *error = QStringLiteral("could not start ffmpeg");
         return {};
     }
-    process.waitForFinished(-1);
+    while (process.state() != QProcess::NotRunning) {
+        if (cancel && *cancel) {
+            process.kill();
+            process.waitForFinished();
+            QFile::remove(output);
+            return {};
+        }
+        process.waitForFinished(100);
+    }
     if (process.exitStatus() != QProcess::NormalExit || process.exitCode() != 0 || !QFileInfo::exists(output)) {
         if (error) {
             *error = QStringLiteral("conversion failed: %1")

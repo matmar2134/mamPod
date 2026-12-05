@@ -38,7 +38,7 @@ public:
     // Converts `input` into a new .m4a file in `outputDir`. Returns its path,
     // or an empty string with `error` set.
     static QString convert(const QString& input, const QString& outputDir, const AudioConversion& conversion,
-                           int sampleRate, QString* error);
+                           int sampleRate, QString* error, const std::atomic<bool>* cancel = nullptr);
 };
 
 }  // namespace mampod

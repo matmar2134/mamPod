@@ -406,8 +406,10 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
         plan.add.append(lib.id);
         const qint64 size = estimatedSizeOnIpod(lib, transferOptions);
         plan.bytesToAdd += size;
-        if (losslessAacBitrate(lib) > 0)
+        if (losslessAacBitrate(lib) > 0) {
+            plan.addAsAac.append(lib.id);
             plan.conversionBytesSaved += estimatedSizeOnIpod(lib, options) - size;
+        }
     }
 
     // 4. iPod songs that aren't wanted.
@@ -427,16 +429,32 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
             plan.keptUnknownIds.append(t.id);
         }
     }
-    // Replacing a file: the old copy goes, the new one comes.
+    // Removals free space before transfers. Old copies in a replacement batch
+    // stay on disk until the database write commits that batch. A time limit
+    // can end a batch early, so allow for any window of up to kSyncBatchSize.
+    qint64 net = -plan.bytesToRemove;
+    qint64 pendingRetiredBytes = 0;
+    QList<qint64> retired;
+    auto accountForTransfer = [&](qint64 added, qint64 removed) {
+        retired.append(removed);
+        pendingRetiredBytes += removed;
+        if (retired.size() > kSyncBatchSize) pendingRetiredBytes -= retired.takeFirst();
+        net += added - removed;
+        plan.peakBytesNeeded = std::max(plan.peakBytesNeeded, net + pendingRetiredBytes + kTransferFreeSpaceMargin);
+    };
     for (const SyncLink& link : std::as_const(plan.updateFiles)) {
         const Track& oldCopy = ipod.tracks[ipodIndex.value(link.ipodTrackId)];
-        if (!oldCopy.missing) plan.bytesToRemove += oldCopy.sizeBytes;
+        const qint64 oldSize = oldCopy.missing ? 0 : oldCopy.sizeBytes;
+        plan.bytesToRemove += oldSize;
         const qint64 size = estimatedSizeOnIpod(library.tracks[libraryIndex.value(link.libraryTrackId)],
                                                 transferOptions);
         plan.bytesToAdd += size;
+        accountForTransfer(size, oldSize);
         if (plan.conversionUpdates.contains(link.libraryTrackId))
             plan.conversionBytesSaved += (oldCopy.missing ? 0 : oldCopy.sizeBytes) - size;
     }
+    for (quint64 id : std::as_const(plan.add))
+        accountForTransfer(estimatedSizeOnIpod(library.tracks[libraryIndex.value(id)], transferOptions), 0);
     planPlaylists(plan, library, ipod, settings, playlistLinks, firstSync);
     return plan;
 }

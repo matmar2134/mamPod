@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 #include "device/ChangeSet.h"
 #include "library/Track.h"
 
@@ -67,6 +69,9 @@ struct SyncPlaylistChange {
     QString smartFallbackReason = {};
 };
 
+inline constexpr int kSyncBatchSize = 50;
+inline constexpr qint64 kTransferFreeSpaceMargin = 64LL * 1024 * 1024;
+
 struct SyncPlan {
     QList<SyncPlaylistChange> playlists;
     QList<SyncPlaylistLink> retainedPlaylists;
@@ -80,6 +85,7 @@ struct SyncPlan {
     QList<SyncLink> updateFiles;
     // Format changes by library ID. True means AAC, false means lossless.
     QHash<quint64, bool> conversionUpdates;
+    QList<quint64> addAsAac;
     qint64 conversionBytesSaved = 0;
     // Tag changes to bring iPod songs in line with the library (iPod track ids).
     QList<TrackEdit> updateInfo;
@@ -101,7 +107,8 @@ struct SyncPlan {
     qint64 bytesToRemove = 0;
     qint64 freeBytes = 0;        // free space on the iPod now
 
-    qint64 bytesNeeded() const { return bytesToAdd - bytesToRemove; }
+    qint64 peakBytesNeeded = 0;  // includes the space held until replacement batches are saved
+    qint64 bytesNeeded() const { return std::max(peakBytesNeeded, bytesToAdd - bytesToRemove); }
     bool fits() const { return bytesNeeded() <= freeBytes; }
     bool isEmpty() const {
         return add.isEmpty() && adopt.isEmpty() && updateFiles.isEmpty() && updateInfo.isEmpty() &&
@@ -154,7 +161,7 @@ struct SyncJob {
     AddOptions options;
     // The iPod database is written after this many added songs, or this long,
     // whichever comes first, so a stopped sync keeps what it did.
-    int batchSize = 50;
+    int batchSize = kSyncBatchSize;
     qint64 batchMs = 2 * 60 * 1000;
 
     bool isEmpty() const {

@@ -564,7 +564,7 @@ void LibrarySession::analyzeVolume(const QList<quint64>& trackIds) {
 
     if (saved) publish();
     result.message = total == 0 ? tr("No songs need volume analysis.")
-                                : tr("Saved volume for %n song(s).", nullptr, saved);
+                                : tr("Measured the volume of %1.").arg(plural(saved, "song", "songs"));
     if (m_cancel) result.message += u' ' + tr("Analysis stopped.");
     Q_EMIT volumeAnalyzed(result, m_snapshot);
 }

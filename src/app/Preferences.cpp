@@ -20,7 +20,6 @@
 
 #include <algorithm>
 #include <QSettings>
-#include <QStyle>
 #include <QStyleHints>
 #include <QVBoxLayout>
 
@@ -133,14 +132,14 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     }
     m_accent->setCurrentIndex(std::max(0, m_accent->findData(p.accent)));
 
-    m_lossless->addItem(tr("Apple Lossless (ALAC) — best quality, larger"), static_cast<int>(LosslessTarget::Alac));
-    m_lossless->addItem(tr("AAC — smaller files"), static_cast<int>(LosslessTarget::Aac));
+    m_lossless->addItem(tr("Apple Lossless (ALAC)"), static_cast<int>(LosslessTarget::Alac));
+    m_lossless->addItem(tr("AAC"), static_cast<int>(LosslessTarget::Aac));
     m_lossless->setCurrentIndex(static_cast<int>(p.addOptions.losslessTarget));
     for (int kbps : {128, 192, 256, 320}) m_bitrate->addItem(tr("%1 kbps").arg(kbps), kbps);
     m_bitrate->setCurrentIndex(std::max(0, m_bitrate->findData(p.addOptions.aacBitrateKbps)));
     m_soundCheck->setChecked(p.addOptions.setSoundCheck);
     m_skipDuplicates->setChecked(p.addOptions.skipDuplicates);
-    m_cache->addItem(tr("Don't keep them"), qint64(0));
+    m_cache->addItem(tr("Off"), qint64(0));
     for (int gb : {2, 5, 10, 25}) m_cache->addItem(tr("Up to %1 GB").arg(gb), qint64(gb) * kGigabyte);
     if (m_cache->findData(p.addOptions.conversionCacheBytes) < 0) {
         m_cache->addItem(QLocale().formattedDataSize(p.addOptions.conversionCacheBytes),
@@ -159,31 +158,41 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     lookForm->addRow(tr("Theme"), m_theme);
     lookForm->addRow(tr("Accent color"), m_accent);
 
-    auto* adding = new QGroupBox(tr("Adding songs"), this);
+    auto* transfer = new QGroupBox(tr("iPod Transfers"), this);
+    auto* transferLayout = new QVBoxLayout(transfer);
+    transferLayout->addWidget(m_skipDuplicates);
+    transferLayout->addWidget(m_soundCheck);
+    m_soundCheck->setToolTip(tr("Send track volume information when adding or syncing songs. "
+                               "Turn on Sound Check on your iPod to use it."));
+
+    auto* adding = new QGroupBox(tr("Conversion"), this);
     auto* addForm = new QFormLayout(adding);
-    auto* note = new QLabel(tr("FLAC, Ogg, Opus, WMA and other formats the iPod cannot play are converted "
-                               "automatically. MP3, AAC and Apple Lossless files are copied as they are."),
-                            adding);
-    note->setWordWrap(true);
-    note->setForegroundRole(QPalette::PlaceholderText);
-    addForm->addRow(note);
-    addForm->addRow(tr("Convert lossless to"), m_lossless);
-    addForm->addRow(tr("AAC quality"), m_bitrate);
-    addForm->addRow(QString(), m_skipDuplicates);
-    addForm->addRow(QString(), m_soundCheck);
+    adding->setToolTip(tr("FLAC, Ogg, Opus, WMA and other formats the iPod cannot play are converted "
+                          "automatically. Compatible MP3, AAC and Apple Lossless files are copied as they are "
+                          "unless the iPod's Sync Settings require conversion."));
+    addForm->addRow(tr("Convert lossless audio to"), m_lossless);
+    m_lossless->setToolTip(tr("Choose the format for lossless audio that needs conversion. "
+                              "You can also choose AAC for all lossless songs in an iPod's Sync Settings."));
+    addForm->addRow(tr("AAC bitrate"), m_bitrate);
+    m_bitrate->setToolTip(tr("Used whenever mamPod converts a song to AAC."));
+    addForm->addRow(tr("Parallel conversions"), m_threads);
+    m_threads->setToolTip(tr("Automatic uses one conversion per physical processor core. "
+                             "Lower this setting to leave more resources for other apps."));
 
     // Converted files: kept so adding a song again (to another iPod, or after
     // deleting it) doesn't convert it again.
     auto* cacheRow = new QHBoxLayout;
     cacheRow->addWidget(m_cache, 1);
     auto* clearCache = new QPushButton(tr("Clear"), adding);
+    clearCache->setAutoDefault(false);
+    clearCache->setToolTip(tr("Delete cached conversions now. Your original songs are kept."));
     cacheRow->addWidget(clearCache);
     addForm->addRow(tr("Keep converted files"), cacheRow);
     auto* cacheNote = new QLabel(adding);
-    cacheNote->setForegroundRole(QPalette::PlaceholderText);
+    cacheNote->setWordWrap(true);
     auto showCacheSize = [cacheNote, clearCache] {
         const qint64 used = ConversionCache::sizeBytes();
-        cacheNote->setText(tr("Using %1, so songs added again don't have to be converted again.")
+        cacheNote->setText(tr("Cache in use: %1")
                                .arg(QLocale().formattedDataSize(used)));
         clearCache->setEnabled(used > 0);
     };
@@ -192,27 +201,43 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
         ConversionCache::clear();
         showCacheSize();
     });
-    addForm->addRow(QString(), cacheNote);
+    addForm->addRow(cacheNote);
 
-    addForm->addRow(tr("Convert songs"), m_threads);
-    auto* threadsNote = new QLabel(
-        (cpu.cores == cpu.threads ? tr("This computer has %1 processor cores.").arg(cpu.cores)
-                                  : tr("This computer has %1 processor cores (%2 threads).").arg(cpu.cores).arg(cpu.threads)) +
-            u' ' + tr("Converting more songs at once is faster, but leaves less of the computer for other things."),
-        adding);
-    threadsNote->setWordWrap(true);
-    threadsNote->setForegroundRole(QPalette::PlaceholderText);
-    addForm->addRow(QString(), threadsNote);
+    auto* updates = new QGroupBox(tr("Updates"), this);
+    auto* updatesLayout = new QVBoxLayout(updates);
+    m_checkForUpdates->setChecked(p.checkForUpdatesAutomatically);
+    m_checkForUpdates->setToolTip(tr("Check GitHub at startup, at most once every 24 hours. "
+                                    "You can check manually from the Help menu at any time."));
+    updatesLayout->addWidget(m_checkForUpdates);
+
+    // Keep the form fields in both groups on the same column.
+    int labelWidth = 0;
+    for (auto* form : {lookForm, addForm}) {
+        for (int row = 0; row < form->rowCount(); ++row) {
+            if (auto* item = form->itemAt(row, QFormLayout::LabelRole)) {
+                labelWidth = std::max(labelWidth, item->sizeHint().width());
+            }
+        }
+    }
+    for (auto* form : {lookForm, addForm}) {
+        form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+        for (int row = 0; row < form->rowCount(); ++row) {
+            if (auto* item = form->itemAt(row, QFormLayout::LabelRole)) {
+                item->widget()->setMinimumWidth(labelWidth);
+            }
+        }
+    }
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
+    buttons->button(QDialogButtonBox::Ok)->setDefault(true);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     auto* layout = new QVBoxLayout(this);
     layout->addWidget(look);
+    layout->addWidget(transfer);
     layout->addWidget(adding);
-    m_checkForUpdates->setChecked(p.checkForUpdatesAutomatically);
-    layout->addWidget(m_checkForUpdates);
+    layout->addWidget(updates);
     layout->addWidget(buttons);
 
     // Live preview of the theme.

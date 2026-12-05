@@ -94,7 +94,10 @@ void UpdateChecker::check(QSettings& settings, std::function<void(Result)> finis
     connect(reply, &QNetworkReply::finished, this, [reply, finished = std::move(finished)] {
         reply->deleteLater();
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (status == 403 || status == 429) {
+        if (status == 429 || (status == 403 && (reply->rawHeader("X-RateLimit-Remaining") == "0" ||
+                                               reply->hasRawHeader("Retry-After")))) {
+            finished({Status::Error, {}, tr("GitHub's update check limit was reached. Try again later.")});
+        } else if (status == 403) {
             finished({Status::Error, {}, tr("GitHub refused the request. Try again later.")});
         } else if (status != 0 && status != 200) {
             finished({Status::Error, {}, tr("GitHub couldn't provide the latest release. Try again later.")});

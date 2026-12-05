@@ -8,6 +8,7 @@
 #include <QDialogButtonBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -94,6 +95,7 @@ public:
         const QString missing = missingSummary(songs);
         if (!missing.isEmpty()) details << missing;
         auto* info = new QLabel(details.join(QStringLiteral(" · ")), this);
+        info->setTextFormat(Qt::PlainText);
         info->setWordWrap(true);
         titles->addWidget(info);
         header->addLayout(titles, 1);
@@ -173,7 +175,7 @@ public:
     void setStatus(const QString& text) { m_status->setText(text); }
 
     void setReleases(const QList<ReleaseInfo>& releases, const QString& error) {
-        searched = true;
+        searched = error.isEmpty() || !releases.isEmpty();
         // Releases that would write the same tags (the same album pressed in
         // several countries) are shown once.
         m_releases.clear();
@@ -206,9 +208,9 @@ public:
             return;
         }
         recompute();
-        // Tick the album when the best release fits most of its songs.
+        // A partial match needs an explicit choice before changing the album.
         const int matched = matchedCount(m_matches);
-        m_use->setChecked(!m_proposed.isEmpty() && matched * 2 >= songs.size());
+        m_use->setChecked(!m_proposed.isEmpty() && matched == songs.size());
         if (onChange) onChange();
     }
 
@@ -247,8 +249,8 @@ private:
         QString status = QObject::tr("%1 of %2 matched").arg(matched).arg(plural(songs.size(), "song", "songs"));
         if (m_proposed.isEmpty()) status += QObject::tr(" · nothing to change");
         else status += QObject::tr(" · changes to %1").arg(plural(m_proposed.size(), "song", "songs"));
-        if (matched * 2 < songs.size())
-            status += QObject::tr(". Few songs match: check that this is the right release.");
+        if (matched < songs.size())
+            status += QObject::tr(". Check the release before applying.");
         setStatus(status);
 
         m_use->setEnabled(!m_proposed.isEmpty());
@@ -310,7 +312,7 @@ private:
             QString name = song.title.isEmpty() ? QObject::tr("(untitled)") : song.title;
             if (track < 0) {
                 item->setText(0, name);
-                item->setText(1, QObject::tr("Not found on this release: only album tags are filled in"));
+                item->setText(1, QObject::tr("No matching track. Album tags can still change."));
                 item->setForeground(1, m_changes->palette().color(QPalette::PlaceholderText));
                 item->setFirstColumnSpanned(false);
             } else {
@@ -425,7 +427,7 @@ AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& library, const QSet<quint64>
     bottom->addWidget(m_progress);
     auto* buttons = new QDialogButtonBox(this);
     m_apply = buttons->addButton(tr("Apply"), QDialogButtonBox::AcceptRole);
-    m_apply->setDefault(true);
+    m_apply->setAutoDefault(false);
     buttons->addButton(QDialogButtonBox::Close);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -447,6 +449,7 @@ AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& library, const QSet<quint64>
         else startSearch();
     });
 
+    m_filter->setFocus();
     updateRows();
     updateApply();
     QMetaObject::invokeMethod(this, [this] { startSearch(); }, Qt::QueuedConnection);
@@ -454,6 +457,14 @@ AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& library, const QSet<quint64>
 
 AlbumInfoDialog::~AlbumInfoDialog() {
     stopSearch();
+}
+
+void AlbumInfoDialog::keyPressEvent(QKeyEvent* event) {
+    if (m_filter->hasFocus() && (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter)) {
+        event->accept();
+        return;
+    }
+    QDialog::keyPressEvent(event);
 }
 
 void AlbumInfoDialog::reject() {
@@ -537,7 +548,9 @@ void AlbumInfoDialog::updateRows() {
         shown += visible;
     }
     m_empty->setVisible(shown == 0);
-    if (scope == Scope::Missing && filter.isEmpty()) m_empty->setText(tr("No album is missing info."));
+    if (!m_lookup) m_search->setEnabled(shown > 0);
+    if (m_albums.isEmpty()) m_empty->setText(tr("No albums with available songs."));
+    else if (scope == Scope::Missing && filter.isEmpty()) m_empty->setText(tr("No album is missing info."));
     else m_empty->setText(tr("No albums to show."));
 }
 
@@ -564,9 +577,7 @@ void AlbumInfoDialog::startSearch() {
     lookup->moveToThread(thread);
     connect(thread, &QThread::finished, lookup, &QObject::deleteLater);
     connect(thread, &QThread::finished, thread, &QObject::deleteLater);
-    connect(lookup, &AlbumInfoLookup::finished, thread, &QThread::quit);
     m_lookup = lookup;
-    m_thread = thread;
 
     const QList<int> rows = m_searchRows;
     connect(lookup, &AlbumInfoLookup::albumFound, this,
@@ -585,12 +596,14 @@ void AlbumInfoDialog::startSearch() {
     connect(lookup, &AlbumInfoLookup::finished, this, [this, lookup] {
         if (lookup != m_lookup) return;
         m_lookup = nullptr;
-        m_thread = nullptr;
+        m_search->setEnabled(visibleAlbums() > 0);
         m_progress->hide();
         m_search->setText(tr("Look Up"));
         m_status->setText(tr("Search finished."));
     });
 
+    // Queue worker cleanup after the dialog processes its last result.
+    connect(lookup, &AlbumInfoLookup::finished, thread, &QThread::quit);
     thread->start();
     m_rows[rows.front()]->setStatus(tr("Searching…"));
     m_progress->setRange(0, static_cast<int>(queries.size()));
@@ -605,11 +618,11 @@ void AlbumInfoDialog::stopSearch() {
     if (!m_lookup) return;
     m_lookup->cancel();
     m_lookup = nullptr;
-    m_thread = nullptr;
     for (int index : std::as_const(m_searchRows)) {
         AlbumInfoRow* row = m_rows[index];
         if (!row->searched) row->setStatus(QString());
     }
+    m_search->setEnabled(visibleAlbums() > 0);
     m_progress->hide();
     m_search->setText(tr("Look Up"));
     m_status->setText(tr("Search stopped."));

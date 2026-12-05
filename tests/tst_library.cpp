@@ -157,6 +157,7 @@ private Q_SLOTS:
     void scansAndNoticesChanges();
     void groupsSongsIntoAlbums();
     void editsAreWrittenIntoFiles();
+    void failedAlbumEditsLeaveLibraryTagsUnchanged();
     void artworkEdits();
     void migratesAndChecksArtworkFromV6();
     void playlistsAndRemoval();
@@ -348,6 +349,40 @@ void LibraryTest::editsAreWrittenIntoFiles() {
     const LibraryScanResult scan = lib.rescan();
     QCOMPARE(scan.updated, 0);
     QCOMPARE(lib.find(QStringLiteral("One"))->artist, QStringLiteral("Ëdited Artist"));
+}
+
+void LibraryTest::failedAlbumEditsLeaveLibraryTagsUnchanged() {
+    Library lib(dbPath());
+    const Track readOnly = *lib.find(QStringLiteral("One"));
+    const Track missing = *lib.find(QStringLiteral("Two"));
+    const auto permissions = QFile::permissions(readOnly.localPath);
+    const auto writePermissions = QFile::WriteOwner | QFile::WriteUser | QFile::WriteGroup | QFile::WriteOther;
+    QVERIFY(QFile::setPermissions(readOnly.localPath, permissions & ~writePermissions));
+    const auto restorePermissions = qScopeGuard([&] { QFile::setPermissions(readOnly.localPath, permissions); });
+    const QString moved = missing.localPath + QStringLiteral(".moved");
+    QVERIFY(QFile::rename(missing.localPath, moved));
+    const auto restoreFile = qScopeGuard([&] { QFile::rename(moved, missing.localPath); });
+
+    const QString cover = m_tmp.filePath(QStringLiteral("failed-edits-cover.png"));
+    QImage image(200, 200, QImage::Format_RGB32);
+    image.fill(Qt::red);
+    QVERIFY(image.save(cover));
+
+    TrackEdit edit;
+    edit.trackIds = {readOnly.id, missing.id};
+    edit.fields.insert(TrackField::Year, 1888);
+    edit.artworkFile = cover;
+    ChangeSet set;
+    set.edits << edit;
+    const auto result = lib.apply(set);
+    QVERIFY(result.ok);
+    QCOMPARE(result.warnings.size(), 2);
+    QVERIFY(result.warnings.join(u'\n').contains(QStringLiteral("file is missing")));
+    for (const Track& original : {readOnly, missing}) {
+        const Track& saved = lib.snapshot->tracks[lib.snapshot->indexOf(original.id)];
+        QCOMPARE(saved.year, original.year);
+        QCOMPARE(saved.hasArtwork, original.hasArtwork);
+    }
 }
 
 void LibraryTest::artworkEdits() {
@@ -2816,8 +2851,8 @@ void LibraryTest::groupsSongsIntoAlbums() {
     song(3, QStringLiteral("outkast"), {}, QStringLiteral("AQUEMINI"), 0, QStringLiteral("C:/m/b"));
     // Two compilations with the same name stay apart by folder.
     song(4, QStringLiteral("A"), {}, QStringLiteral("Hits"), 2001, QStringLiteral("C:/m/h1"), true);
-    song(5, QStringLiteral("B"), {}, QStringLiteral("Hits"), 2001, QStringLiteral("C:/m/h1"), true);
-    song(6, QStringLiteral("C"), {}, QStringLiteral("Hits"), 2005, QStringLiteral("C:/m/h2"), true);
+    song(5, QStringLiteral("B"), QStringLiteral("Various Artists"), QStringLiteral("Hits"), 2001, QStringLiteral("C:/m/h1"), true);
+    song(6, QStringLiteral("C"), QStringLiteral("Various Artists"), QStringLiteral("Hits"), 2005, QStringLiteral("C:/m/h2"), true);
     song(7, QStringLiteral("D"), {}, {}, 0, QStringLiteral("C:/m/x"));  // no album: left out
     // Taggers can store the same album artist twice: "A;A".
     song(8, QStringLiteral("Arctic Monkeys"), QStringLiteral("Arctic Monkeys;Arctic Monkeys"), QStringLiteral("AM"), 2013,

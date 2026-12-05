@@ -56,6 +56,7 @@ public:
     void showReleases(const QString& album, const QList<ReleaseInfo>& releases);  // as if looked up
 
     void reject() override;
+    void keyPressEvent(QKeyEvent* event) override;
 
 private:
     void updateRows();
@@ -79,7 +80,6 @@ private:
     QPushButton* m_apply;
 
     QPointer<AlbumInfoLookup> m_lookup;
-    QPointer<QThread> m_thread;
     QList<int> m_searchRows;
 };
 

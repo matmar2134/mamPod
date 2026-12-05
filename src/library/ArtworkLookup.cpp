@@ -224,15 +224,21 @@ void ArtworkLookup::lookUp(const QList<AlbumQuery>& albums, bool online) {
             const auto response = search(manager, cache, url, m_cancel);
             if (!m_cancel && response.status == 503)
                 error = tr("MusicBrainz is busy. Try again in a minute.");
+            else if (response.status >= 400)
+                error = tr("MusicBrainz returned HTTP %1. Try again later.").arg(response.status);
+            else if (response.timedOut)
+                error = tr("MusicBrainz did not respond in time. Try again.");
             else if (!m_cancel && !response.error.isEmpty())
                 error = tr("Couldn't reach MusicBrainz. Check your internet connection.");
+            if (!m_cancel && error.isEmpty() && !QJsonDocument::fromJson(response.body).isObject())
+                error = tr("MusicBrainz returned an unreadable response.");
             for (const auto& group : rankGroups(response.body, album, compilation)) {
                 if (m_cancel || candidates.size() == candidateLimit)
                     break;
                 const QString path = QStringLiteral("/release-group/") + group.id + u'/';
-                auto cover = get(manager, serviceUrl(d->coverArtArchive, path + "front-1200"), false);
+                auto cover = get(manager, serviceUrl(d->coverArtArchive, path + "front-1200"), false, m_cancel);
                 if (cover.status == 404 && !m_cancel)
-                    cover = get(manager, serviceUrl(d->coverArtArchive, path + "front-500"), false);
+                    cover = get(manager, serviceUrl(d->coverArtArchive, path + "front-500"), false, m_cancel);
                 if (cover.status != 404 && !cover.error.isEmpty() && error.isEmpty())
                     error = tr("Couldn't download some covers from the Cover Art Archive.");
                 QString description = group.title;

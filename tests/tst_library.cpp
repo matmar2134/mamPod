@@ -359,6 +359,10 @@ void LibraryTest::failedAlbumEditsLeaveLibraryTagsUnchanged() {
     const auto writePermissions = QFile::WriteOwner | QFile::WriteUser | QFile::WriteGroup | QFile::WriteOther;
     QVERIFY(QFile::setPermissions(readOnly.localPath, permissions & ~writePermissions));
     const auto restorePermissions = qScopeGuard([&] { QFile::setPermissions(readOnly.localPath, permissions); });
+    // Root (as in the Linux CI container) can write read-only files; test only the missing file then.
+    const bool readOnlyHolds = !QFile(readOnly.localPath).open(QIODevice::WriteOnly | QIODevice::Append);
+    QList<Track> failing{missing};
+    if (readOnlyHolds) failing.prepend(readOnly);
     const QString moved = missing.localPath + QStringLiteral(".moved");
     QVERIFY(QFile::rename(missing.localPath, moved));
     const auto restoreFile = qScopeGuard([&] { QFile::rename(moved, missing.localPath); });
@@ -369,16 +373,16 @@ void LibraryTest::failedAlbumEditsLeaveLibraryTagsUnchanged() {
     QVERIFY(image.save(cover));
 
     TrackEdit edit;
-    edit.trackIds = {readOnly.id, missing.id};
+    for (const Track& t : failing) edit.trackIds << t.id;
     edit.fields.insert(TrackField::Year, 1888);
     edit.artworkFile = cover;
     ChangeSet set;
     set.edits << edit;
     const auto result = lib.apply(set);
     QVERIFY(result.ok);
-    QCOMPARE(result.warnings.size(), 2);
+    QCOMPARE(result.warnings.size(), failing.size());
     QVERIFY(result.warnings.join(u'\n').contains(QStringLiteral("file is missing")));
-    for (const Track& original : {readOnly, missing}) {
+    for (const Track& original : failing) {
         const Track& saved = lib.snapshot->tracks[lib.snapshot->indexOf(original.id)];
         QCOMPARE(saved.year, original.year);
         QCOMPARE(saved.hasArtwork, original.hasArtwork);

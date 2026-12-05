@@ -240,6 +240,7 @@ const QString& NowPlayingBar::mountPoint() const {
 
 void NowPlayingBar::enqueue(const QVector<Track>& tracks, const QString& mountPoint, bool first) {
     m_queue.enqueue(tracks, mountPoint, first);
+    updateButtons();
     refreshQueue();
 }
 
@@ -276,6 +277,8 @@ void NowPlayingBar::togglePlayPause() {
         m_player->pause();
     } else if (m_queue.current()) {
         m_player->play();
+    } else if (!m_queue.upNext().isEmpty()) {
+        next();
     }
 }
 
@@ -322,7 +325,7 @@ void NowPlayingBar::updateButtons() {
     const bool active = m_queue.current();
     m_prev->setEnabled(active);
     m_next->setEnabled(active);
-    m_play->setEnabled(active && !m_queue.current()->track.missing);
+    m_play->setEnabled(active ? !m_queue.current()->track.missing : !m_queue.upNext().isEmpty());
     m_position->setEnabled(active);
 }
 
@@ -412,6 +415,7 @@ void NowPlayingBar::showQueue() {
         layout->addWidget(m_clearQueue);
         connect(m_clearQueue, &QLabel::linkActivated, this, [this] {
             m_queue.clearUpNext();
+            updateButtons();
             refreshQueue();
         });
         connect(m_queueList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
@@ -430,6 +434,7 @@ void NowPlayingBar::showQueue() {
             const int row = item->data(Qt::UserRole).toInt();
             if (item->data(Qt::UserRole + 1).toBool()) m_queue.removeQueued(row);
             else m_queue.removeSource(row);
+            updateButtons();
             refreshQueue();
             m_queueList->setCurrentRow(qMin(selection, m_queueList->count() - 1));
         });

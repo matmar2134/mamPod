@@ -253,6 +253,10 @@ void UiTest::playbackQueue() {
     QCOMPARE(queue.remaining(), QVector<int>({3, 4}));
     queue.removeSource(0);
     QCOMPARE(queue.remaining(), QVector<int>({4}));
+    queue.setShuffle(true);
+    QVERIFY(!queue.remaining().contains(3));
+    queue.setShuffle(false);
+    QCOMPARE(queue.remaining(), QVector<int>({4}));
     queue.enqueue({tracks[0], tracks[1]}, QStringLiteral("device"), false);
     queue.enqueue({tracks[3], tracks[2]}, {}, true);
     queue.removeQueued(1);
@@ -318,6 +322,10 @@ void UiTest::playbackControlsAndPlaylist() {
     repeat->trigger();
     QCOMPARE(window.m_player->repeat(), PlaybackQueue::Repeat::One);
     QVERIFY(repeat->isChecked());
+    window.m_search->setFocus();
+    QTest::keyClick(window.m_search, Qt::Key_Space);
+    QCOMPARE(window.m_search->text(), QStringLiteral(" "));
+    window.m_search->clear();
 
     QTest::mouseClick(window.m_playlistPlay, Qt::LeftButton);
     QCOMPARE(window.m_player->currentTrackId(), quint64(101));

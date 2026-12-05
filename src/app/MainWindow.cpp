@@ -1140,7 +1140,7 @@ void MainWindow::loadDevice(const QString& mountPoint, bool selectSource) {
 }
 
 void MainWindow::clearDevice(const QString& message) {
-    if (m_deviceSnapshot && m_player->mountPoint() == m_deviceSnapshot->device.mountPoint) m_player->stop();
+    if (m_deviceSnapshot && m_player->usesMountPoint(m_deviceSnapshot->device.mountPoint)) m_player->stop();
     if (m_snapshot == m_deviceSnapshot) m_snapshot = m_librarySnapshot;
     m_deviceSnapshot.reset();
     m_coverCache->clearDevice();
@@ -1415,6 +1415,16 @@ void MainWindow::showBrowseView(BrowseView view, bool playlist) {
     }
     m_browseStack->setCurrentWidget(page);
     m_playlistHeader->hide();
+    if (!library && !playlist && view == BrowseView::Songs) {
+        const auto& lists = m_snapshot->playlists;
+        const auto master = std::find_if(lists.cbegin(), lists.cend(), [](const Playlist& list) {
+            return list.kind == Playlist::Kind::Master;
+        });
+        if (master != lists.cend()) {
+            updatePlaylistHeader(*master);
+            m_playlistTitle->setText(tr("Songs"));
+        }
+    }
     if (page != m_table) m_artwork->hide();
     else if (m_artworkTrackId) m_artwork->show();
     filterBrowsePage(m_search->text());
@@ -2727,7 +2737,7 @@ void MainWindow::confirmRebuild(const RebuildPlan& plan) {
 
 void MainWindow::ejectDevice() {
     if (!m_deviceSnapshot || m_busy) return;
-    if (m_player->mountPoint() == m_deviceSnapshot->device.mountPoint) m_player->stop();
+    if (m_player->usesMountPoint(m_deviceSnapshot->device.mountPoint)) m_player->stop();
     beginBusy(tr("Ejecting…"), false);
     QMetaObject::invokeMethod(m_session, [s = m_session] { s->eject(); });
 }

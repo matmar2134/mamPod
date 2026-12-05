@@ -67,19 +67,19 @@ QPixmap lineIconPixmap(LineIcon icon, const QColor& color, int size, qreal dpr) 
         p.drawRoundedRect(QRectF(9, 3, 3, 10), 0.8, 0.8);
         break;
     case LineIcon::Shuffle:
-        p.drawPolyline(QPolygonF{QPointF{2, 4}, {5, 4}, {11, 12}, {14, 12}});
-        p.drawPolyline(QPolygonF{QPointF{2, 12}, {5, 12}, {11, 4}, {14, 4}});
-        p.drawPolyline(QPolygonF{QPointF{12, 2}, {14, 4}, {12, 6}});
-        p.drawPolyline(QPolygonF{QPointF{12, 10}, {14, 12}, {12, 14}});
+        p.drawPolyline(QPolygonF{{2, 4}, {5, 4}, {11, 12}, {14, 12}});
+        p.drawPolyline(QPolygonF{{2, 12}, {5, 12}, {11, 4}, {14, 4}});
+        p.drawPolyline(QPolygonF{{12, 2}, {14, 4}, {12, 6}});
+        p.drawPolyline(QPolygonF{{12, 10}, {14, 12}, {12, 14}});
         break;
     case LineIcon::Repeat:
     case LineIcon::RepeatOne:
-        p.drawPolyline(QPolygonF{QPointF{2, 7}, {2, 4}, {14, 4}});
-        p.drawPolyline(QPolygonF{QPointF{12, 2}, {14, 4}, {12, 6}});
-        p.drawPolyline(QPolygonF{QPointF{14, 9}, {14, 12}, {2, 12}});
-        p.drawPolyline(QPolygonF{QPointF{4, 10}, {2, 12}, {4, 14}});
+        p.drawPolyline(QPolygonF{{2, 7}, {2, 4}, {14, 4}});
+        p.drawPolyline(QPolygonF{{12, 2}, {14, 4}, {12, 6}});
+        p.drawPolyline(QPolygonF{{14, 9}, {14, 12}, {2, 12}});
+        p.drawPolyline(QPolygonF{{4, 10}, {2, 12}, {4, 14}});
         if (icon == LineIcon::RepeatOne)
-            p.drawPolyline(QPolygonF{QPointF{7, 7}, {8.5, 6}, {8.5, 10}});
+            p.drawPolyline(QPolygonF{{7, 7}, {8.5, 6}, {8.5, 10}});
         break;
     case LineIcon::Queue:
         for (int y : {4, 8, 12}) {

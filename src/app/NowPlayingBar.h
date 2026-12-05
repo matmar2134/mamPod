@@ -37,6 +37,7 @@ public:
     void stop();
 
     const QString& mountPoint() const;
+    bool usesMountPoint(const QString& mountPoint) const { return m_queue.usesMountPoint(mountPoint); }
     void enqueue(const QVector<Track>& tracks, const QString& mountPoint, bool first);
     bool shuffled() const { return m_queue.shuffled(); }
     PlaybackQueue::Repeat repeat() const { return m_queue.repeat(); }

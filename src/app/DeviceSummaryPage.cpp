@@ -201,11 +201,20 @@ void DeviceSummaryPage::setOptions(const SyncSettings& settings) {
     switch (settings.mode) {
     case SyncMode::Manual: m_syncMode->setText(tr("Manual sync")); break;
     case SyncMode::Everything: m_syncMode->setText(tr("Sync the entire library")); break;
-    case SyncMode::Selected:
-        m_syncMode->setText(tr("Sync selected music · %1 playlists, %2 artists, %3 albums, %4 genres")
-                                .arg(settings.playlists.size()).arg(settings.artists.size())
-                                .arg(settings.albums.size()).arg(settings.genres.size()));
+    case SyncMode::Selected: {
+        QStringList counts;
+        if (const auto n = settings.playlists.size(); n > 0)
+            counts.append(n == 1 ? tr("1 playlist") : tr("%1 playlists").arg(n));
+        if (const auto n = settings.artists.size(); n > 0)
+            counts.append(n == 1 ? tr("1 artist") : tr("%1 artists").arg(n));
+        if (const auto n = settings.albums.size(); n > 0)
+            counts.append(n == 1 ? tr("1 album") : tr("%1 albums").arg(n));
+        if (const auto n = settings.genres.size(); n > 0)
+            counts.append(n == 1 ? tr("1 genre") : tr("%1 genres").arg(n));
+        m_syncMode->setText(counts.isEmpty() ? tr("Sync selected music")
+            : tr("Sync selected music · %1").arg(QLocale().createSeparatedList(counts)));
         break;
+    }
     }
 }
 

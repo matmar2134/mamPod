@@ -79,6 +79,36 @@ QPushButton* makeButton(const QString& text, const QString& name, QWidget* paren
 
 }  // namespace
 
+class AlbumDetailWidget::MetaLabel : public QLabel {
+public:
+    explicit MetaLabel(QWidget* parent) : QLabel(parent) {
+        setTextFormat(Qt::PlainText);
+        setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    }
+
+    void setMetadata(const QString& text, const QString& fullText) {
+        m_text = text;
+        m_fullText = fullText;
+        updateText();
+    }
+
+protected:
+    void resizeEvent(QResizeEvent* event) override {
+        QLabel::resizeEvent(event);
+        updateText();
+    }
+
+private:
+    void updateText() {
+        const QString display = fontMetrics().elidedText(m_text, Qt::ElideRight, contentsRect().width());
+        setText(display);
+        setToolTip(display == m_fullText ? QString() : m_fullText.toHtmlEscaped());
+    }
+
+    QString m_text;
+    QString m_fullText;
+};
+
 class AlbumDetailWidget::TrackList : public QListWidget {
 public:
     explicit TrackList(AlbumDetailWidget* detail) : QListWidget(detail), m_detail(detail) {}
@@ -98,7 +128,7 @@ private:
 
 AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent)
     : QWidget(parent), m_cache(cache), m_cover(new QLabel(this)), m_title(new QLabel(this)),
-      m_meta(new QLabel(this)), m_badge(new QLabel(tr("On iPod"), this)),
+      m_meta(new MetaLabel(this)), m_badge(new QLabel(tr("On iPod"), this)),
       m_findArtwork(makeButton(tr("Missing artwork"), QStringLiteral("findAlbumArtwork"), this)),
       m_add(makeButton(tr("Add to iPod"), QStringLiteral("addAlbumToDevice"), this)),
       m_tracks(new TrackList(this)) {
@@ -121,8 +151,6 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent)
     titleFont.setBold(true);
     titleFont.setPixelSize(22);
     m_title->setFont(titleFont);
-    m_meta->setWordWrap(true);
-    m_meta->setTextFormat(Qt::PlainText);
     info->addWidget(m_title);
     info->addWidget(m_meta);
     auto* extras = new QHBoxLayout;
@@ -250,10 +278,22 @@ void AlbumDetailWidget::setAlbum(const AlbumGroup& album, const IpodSnapshot& sn
     m_title->setText(album.album);
     QStringList meta;
     if (!album.artist.isEmpty()) meta.append(album.artist);
-    if (!genre.isEmpty()) meta.append(genre);
+    const int genreIndex = meta.size();
+    auto genres = genre.split(u';', Qt::SkipEmptyParts);
+    for (auto& entry : genres) entry = entry.trimmed();
+    genres.removeAll(QString());
+    if (!genres.isEmpty()) meta.append(genres.constFirst());
     if (album.year > 0) meta.append(QString::number(album.year));
-    meta.append(tr("%n song(s)", nullptr, m_ids.size()) + tr(", %1 min").arg((duration + 30000) / 60000));
-    m_meta->setText(meta.join(QStringLiteral(" · ")));
+    const auto count = m_ids.size();
+    meta.append((count == 1 ? tr("1 song") : tr("%1 songs").arg(count))
+                + tr(", %1 min").arg((duration + 30000) / 60000));
+    const auto separator = QStringLiteral(" · ");
+    auto fullMeta = meta;
+    if (genres.size() > 1) {
+        fullMeta[genreIndex] = genres.join(QStringLiteral("; "));
+        meta[genreIndex] = tr("%1 +%2").arg(genres.constFirst()).arg(genres.size() - 1);
+    }
+    m_meta->setMetadata(meta.join(separator), fullMeta.join(separator));
     m_findArtwork->setVisible(library && album.missingArtwork());
     setCanAddToDevice(m_canAdd);
     setOnDeviceTrackIds(m_onDeviceIds);
@@ -329,7 +369,7 @@ void AlbumDetailWidget::updateColors() {
     if (coverTint) m_cache->tint(m_request, &light);
     const QColor text = coverTint ? (light ? QColor(Qt::white) : QColor(Qt::black))
                                   : palette().color(QPalette::WindowText);
-    for (auto* label : {m_title, m_meta, m_badge}) {
+    for (auto* label : {m_title, static_cast<QLabel*>(m_meta), m_badge}) {
         QPalette colors = palette();
         colors.setColor(QPalette::WindowText, text);
         label->setPalette(colors);
@@ -359,7 +399,7 @@ int AlbumDetailWidget::heightForWidth(int width) const {
     const int rowHeight = 2 * fontMetrics().height() + 6;
     const bool stacked = width < 500;
     const int headerWidth = qMax(1, width - 2 * padding - (stacked ? 0 : m_coverSize + padding));
-    const int infoHeight = m_title->heightForWidth(headerWidth) + m_meta->heightForWidth(headerWidth)
+    const int infoHeight = m_title->heightForWidth(headerWidth) + m_meta->sizeHint().height()
                          + 2 * (fontMetrics().height() + 12) + 15
                          + (width < 340 ? fontMetrics().height() + 12 : 0);
     const int header = stacked ? m_coverSize + padding + infoHeight : qMax(m_coverSize, infoHeight);

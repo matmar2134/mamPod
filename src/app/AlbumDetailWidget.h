@@ -57,7 +57,8 @@ private:
     QSet<quint64> m_onDeviceIds;
     QLabel* m_cover;
     QLabel* m_title;
-    QLabel* m_meta;
+    class MetaLabel;
+    MetaLabel* m_meta;
     QLabel* m_badge;
     QPushButton* m_findArtwork;
     QPushButton* m_add;

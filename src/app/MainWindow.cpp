@@ -1393,7 +1393,7 @@ void MainWindow::rebuildSidebar() {
             item->setData(PlaylistSidebar::DeviceRowRole, deviceRow);
             item->setToolTip(deviceRow ? tr("%1 · Eject using the button on this row").arg(text)
                                        : playlist.kind == Playlist::Kind::Smart
-                                             ? tr("Smart playlist ? %1").arg(songs(static_cast<int>(playlist.trackIndexes.size())))
+                                             ? tr("Smart playlist · %1").arg(songs(static_cast<int>(playlist.trackIndexes.size())))
                                              : songs(static_cast<int>(playlist.trackIndexes.size())));
             auto font = item->font().resolve(m_playlists->font());
             font.setBold(deviceRow || (master && options.navigation == BrowseNavigation::Switcher));

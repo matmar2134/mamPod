@@ -35,11 +35,11 @@ private:
     QCheckBox* m_conversion;
     QComboBox* m_bitrate;
     QCheckBox* m_soundCheck;
-    QWidget* m_capacity;
+    class StorageBar;
+    StorageBar* m_capacity;
     QLabel* m_capacityText;
-    QWidget* m_audio;
-    QWidget* m_other;
-    QWidget* m_free;
+    QWidget* m_legend;
+    QList<QLabel*> m_storageLabels;
     bool m_settingsLoaded = false;
 };
 

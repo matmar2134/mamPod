@@ -6,6 +6,8 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QLocale>
+#include <QPainter>
+#include <QPainterPath>
 #include <QSignalBlocker>
 #include <QScrollArea>
 #include <QToolButton>
@@ -17,11 +19,95 @@
 namespace mampod {
 namespace {
 
+class CardSurface : public QWidget {
+protected:
+    void paintEvent(QPaintEvent*) override {
+        const auto base = palette().color(QPalette::Window);
+        const auto text = palette().color(QPalette::WindowText);
+        const auto blend = [](int base, int text) { return qRound(0.95 * base + 0.05 * text); };
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(palette().color(QPalette::Mid));
+        painter.setBrush(QColor(blend(base.red(), text.red()), blend(base.green(), text.green()),
+                                blend(base.blue(), text.blue())));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
+    }
+};
+
+class FlowLayout : public QLayout {
+public:
+    explicit FlowLayout(int spacing) {
+        setContentsMargins(0, 0, 0, 0);
+        setSpacing(spacing);
+    }
+    ~FlowLayout() override { while (auto* item = takeAt(0)) delete item; }
+
+    void addItem(QLayoutItem* item) override { m_items.append(item); }
+    int count() const override { return m_items.size(); }
+    QLayoutItem* itemAt(int index) const override { return m_items.value(index); }
+    QLayoutItem* takeAt(int index) override {
+        return index >= 0 && index < count() ? m_items.takeAt(index) : nullptr;
+    }
+    QSize minimumSize() const override {
+        QSize size(0, 0);
+        for (auto* item : m_items) size = size.expandedTo(item->minimumSize());
+        return size;
+    }
+    QSize sizeHint() const override { return minimumSize(); }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override { return arrange(QRect(0, 0, width, 0), false); }
+    void setGeometry(const QRect& rect) override {
+        QLayout::setGeometry(rect);
+        arrange(rect, true);
+    }
+
+private:
+    int arrange(const QRect& rect, bool place) const {
+        int x = 0;
+        int y = 0;
+        int rowHeight = 0;
+        for (auto* item : m_items) {
+            if (item->isEmpty()) continue;
+            const auto size = item->sizeHint();
+            if (x > 0 && x + size.width() > rect.width()) {
+                x = 0;
+                y += rowHeight + spacing();
+                rowHeight = 0;
+            }
+            if (place) item->setGeometry(QRect(rect.topLeft() + QPoint(x, y), size));
+            x += size.width() + spacing();
+            rowHeight = qMax(rowHeight, size.height());
+        }
+        return y + rowHeight;
+    }
+
+    QList<QLayoutItem*> m_items;
+};
+
+QColor storageColor(const QPalette& palette, int segment) {
+    if (segment == 0) return QColor(QStringLiteral("#4385cc"));
+    if (segment == 1) return QColor(QStringLiteral("#c2813c"));
+    return palette.color(QPalette::Mid);
+}
+
+class StorageSwatch : public QWidget {
+public:
+    explicit StorageSwatch(int segment) : m_segment(segment) { setFixedSize(9, 9); }
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(storageColor(palette(), m_segment));
+        painter.drawRoundedRect(rect(), 2, 2);
+    }
+private:
+    const int m_segment;
+};
+
 QVBoxLayout* card(QVBoxLayout* layout, const QString& title) {
-    auto* frame = new QWidget;
+    auto* frame = new CardSurface;
     frame->setObjectName(QStringLiteral("summaryCard"));
-    frame->setStyleSheet(QStringLiteral("#summaryCard { background: palette(alternate-base); "
-                                        "border: 1px solid palette(mid); border-radius: 10px; }"));
     auto* contents = new QVBoxLayout(frame);
     contents->setContentsMargins(16, 12, 16, 12);
     auto* heading = new QLabel(title, frame);
@@ -41,6 +127,45 @@ QToolButton* actionButton(QAction* action, QWidget* parent) {
 }
 
 }  // namespace
+
+class DeviceSummaryPage::StorageBar : public QWidget {
+public:
+    StorageBar() { setFixedHeight(10); }
+
+    void setSizes(qint64 audio, qint64 other, qint64 total) {
+        m_audio = audio;
+        m_other = other;
+        m_total = total;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        if (m_total <= 0 || width() <= 0) return;
+        const int otherWidth = m_other > 0
+            ? qBound(qMin(2, width()), qRound(width() * (double(m_other) / m_total)), width()) : 0;
+        const qint64 remaining = m_total - m_other;
+        const int audioWidth = remaining > 0 ? qRound((width() - otherWidth) * (double(m_audio) / remaining)) : 0;
+        const int freeWidth = width() - audioWidth - otherWidth;
+
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QPainterPath shape;
+        shape.addRoundedRect(rect(), 5, 5);
+        painter.setClipPath(shape);
+        int x = 0;
+        int segment = 0;
+        for (int length : {audioWidth, otherWidth, freeWidth}) {
+            painter.fillRect(x, 0, length, height(), storageColor(palette(), segment++));
+            x += length;
+        }
+    }
+
+private:
+    qint64 m_audio = 0;
+    qint64 m_other = 0;
+    qint64 m_total = 0;
+};
 
 DeviceSummaryPage::DeviceSummaryPage(QAction* sync, QAction* settings, QAction* eject,
                                      const QList<QAction*>& backups, const QList<QAction*>& maintenance,
@@ -81,7 +206,9 @@ DeviceSummaryPage::DeviceSummaryPage(QAction* sync, QAction* settings, QAction* 
         value->setTextFormat(Qt::PlainText);
         value->setTextInteractionFlags(Qt::TextSelectableByMouse);
         m_facts.append(value);
-        facts->addRow(field, value);
+        auto* label = new QLabel(field);
+        label->setForegroundRole(QPalette::PlaceholderText);
+        facts->addRow(label, value);
     }
 
     auto* options = card(layout, tr("Sync and transfer options"));
@@ -94,46 +221,52 @@ DeviceSummaryPage::DeviceSummaryPage(QAction* sync, QAction* settings, QAction* 
     for (const int bitrate : {128, 192, 256, 320})
         m_bitrate->addItem(tr("%1 kbps").arg(bitrate), bitrate);
     auto* bitrateForm = new QFormLayout;
+    bitrateForm->setFieldGrowthPolicy(QFormLayout::FieldsStayAtSizeHint);
+    bitrateForm->setRowWrapPolicy(QFormLayout::WrapLongRows);
     bitrateForm->addRow(tr("AAC bitrate"), m_bitrate);
     options->addLayout(bitrateForm);
-    m_soundCheck = new QCheckBox(tr("Send Sound Check values for all iPods"));
+    m_soundCheck = new QCheckBox(tr("Send Sound Check values"));
     options->addWidget(m_soundCheck);
+    auto* soundCheckNote = new QLabel(tr("Applies to all iPods"));
+    soundCheckNote->setForegroundRole(QPalette::PlaceholderText);
+    soundCheckNote->setWordWrap(true);
+    options->addWidget(soundCheckNote);
     options->addWidget(actionButton(settings, contents), 0, Qt::AlignLeft);
 
     const auto addActions = [contents, layout](const QString& title, const QList<QAction*>& actions) {
         auto* group = card(layout, title);
-        for (QAction* action : actions)
-            group->addWidget(actionButton(action, contents), 0, Qt::AlignLeft);
+        auto* buttons = new FlowLayout(6);
+        group->addLayout(buttons);
+        for (QAction* action : actions) buttons->addWidget(actionButton(action, contents));
     };
     addActions(tr("Backups"), backups);
     addActions(tr("Maintenance"), maintenance);
-    layout->addStretch();
-
-    auto* footer = new QVBoxLayout;
-    footer->setContentsMargins(24, 0, 24, 16);
-    pageLayout->addLayout(footer);
-    auto* bottom = card(footer, tr("Storage"));
-    m_capacity = new QWidget;
-    auto* segments = new QHBoxLayout(m_capacity);
-    segments->setContentsMargins(0, 0, 0, 0);
-    segments->setSpacing(0);
-    m_capacity->setFixedHeight(10);
-    m_audio = new QWidget;
-    m_other = new QWidget;
-    m_free = new QWidget;
-    m_audio->setStyleSheet(QStringLiteral("background: palette(highlight);"));
-    m_other->setStyleSheet(QStringLiteral("background: palette(mid);"));
-    m_free->setStyleSheet(QStringLiteral("background: palette(base);"));
-    for (QWidget* segment : {m_audio, m_other, m_free}) segments->addWidget(segment);
+    auto* bottom = card(layout, tr("Storage"));
+    m_capacity = new StorageBar;
     bottom->addWidget(m_capacity);
-    m_capacityText = new QLabel;
+    m_legend = new QWidget;
+    auto* legend = new FlowLayout(12);
+    m_legend->setLayout(legend);
+    for (int segment = 0; segment < 3; ++segment) {
+        auto* item = new QWidget;
+        auto* row = new QHBoxLayout(item);
+        row->setContentsMargins(0, 0, 0, 0);
+        row->setSpacing(5);
+        row->addWidget(new StorageSwatch(segment));
+        auto* label = new QLabel;
+        row->addWidget(label);
+        m_storageLabels.append(label);
+        legend->addWidget(item);
+    }
+    bottom->addWidget(m_legend);
+    m_capacityText = new QLabel(tr("Storage usage unavailable"));
     m_capacityText->setWordWrap(true);
     bottom->addWidget(m_capacityText);
-    auto* buttons = new QHBoxLayout;
-    buttons->addStretch();
+    auto* buttons = new FlowLayout(6);
+    bottom->addLayout(buttons);
     buttons->addWidget(actionButton(sync, contents));
     buttons->addWidget(actionButton(eject, contents));
-    bottom->addLayout(buttons);
+    layout->addStretch();
 
     connect(m_conversion, &QCheckBox::toggled, this, [this](bool checked) {
         m_bitrate->setEnabled(checked && m_conversion->isEnabled());
@@ -168,10 +301,9 @@ void DeviceSummaryPage::setDevice(const IpodSnapshot& snapshot) {
 
     const bool measured = info.isDrive && info.totalBytes > 0;
     m_capacity->setVisible(measured);
-    if (!measured) {
-        m_capacityText->setText(tr("Storage usage unavailable"));
-        return;
-    }
+    m_legend->setVisible(measured);
+    m_capacityText->setVisible(!measured);
+    if (!measured) return;
     const qint64 free = std::clamp<qint64>(info.freeBytes, 0, info.totalBytes);
     const qint64 used = info.totalBytes - free;
     qint64 audio = 0;
@@ -182,13 +314,10 @@ void DeviceSummaryPage::setDevice(const IpodSnapshot& snapshot) {
             audio += std::clamp<qint64>(track.sizeBytes, 0, used - audio);
     }
     const qint64 other = used - audio;
-    auto* segments = qobject_cast<QHBoxLayout*>(m_capacity->layout());
-    const qint64 sizes[] = {audio, other, free};
-    for (int index = 0; index < 3; ++index) {
-        segments->itemAt(index)->widget()->setVisible(sizes[index] > 0);
-        segments->setStretch(index, std::max(1, qRound(1000.0 * sizes[index] / info.totalBytes)));
-    }
-    m_capacityText->setText(tr("Audio %1  ·  Other %2  ·  %3 Free").arg(size(audio), size(other), size(free)));
+    m_capacity->setSizes(audio, other, info.totalBytes);
+    m_storageLabels[0]->setText(tr("Audio %1").arg(size(audio)));
+    m_storageLabels[1]->setText(tr("Other %1").arg(size(other)));
+    m_storageLabels[2]->setText(tr("Free %1").arg(size(free)));
 }
 
 void DeviceSummaryPage::setOptions(const SyncSettings& settings) {

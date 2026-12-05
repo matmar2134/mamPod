@@ -43,6 +43,11 @@
 #include <QRadioButton>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QGroupBox>
+#include <QMenu>
+#include <QMenuBar>
+#include <QScreen>
+#include <QSet>
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QTableView>
@@ -72,6 +77,8 @@ private Q_SLOTS:
     void blocksTableEditsForReadOnlySnapshot();
     void dragShowsASmallLabel();
     void themeKeepsCheckboxesReadable();
+    void preferencesPreviewAndKeys();
+    void menuAvailabilityAndAbout();
     void smartPlaylistEditorRoundTrip();
     void smartPlaylistEditorChecksName();
     void artworkDialogOffersFolderCovers();
@@ -382,11 +389,11 @@ void UiTest::syncsWithFakeIpod() {
     auto* table = window.findChild<QTableView*>();
     const auto findAction = [&window](const QString& title) {
         for (auto* action : window.findChildren<QAction*>()) {
-            if (action->text() == title) return action;
+            if (QString(action->text()).remove(u'&') == title) return action;
         }
         return static_cast<QAction*>(nullptr);
     };
-    auto* sync = findAction(QStringLiteral("Sync iPod"));
+    auto* sync = findAction(QStringLiteral("Sync iPod…"));
     auto* settings = findAction(QStringLiteral("Sync Settings…"));
     QVERIFY(table && sync && settings);
     QVERIFY(!sync->isEnabled());
@@ -756,6 +763,158 @@ void UiTest::themeKeepsCheckboxesReadable() {
     prefs.accent.clear();
     prefs.applyTheme();
     QVERIFY(QApplication::palette().resolveMask() != 0);
+}
+
+void UiTest::preferencesPreviewAndKeys() {
+    QSettings settings;
+    const auto originalTheme = settings.value("ui/theme");
+    const auto originalAccent = settings.value("ui/accent");
+    const auto restore = qScopeGuard([&] {
+        settings.setValue("ui/theme", originalTheme);
+        settings.setValue("ui/accent", originalAccent);
+        Preferences::load().applyTheme();
+    });
+    settings.setValue("ui/theme", int(ThemeMode::Light));
+    settings.setValue("ui/accent", "#2f7cf6");
+    Preferences::load().applyTheme();
+
+    const QString path = m_tmp.filePath("music-" + QString(120, u'a') + "-folder");
+    QVERIFY(QDir().mkpath(path));
+    {
+        LibrarySession seed;
+        seed.open();
+        seed.addFolder(path);
+    }
+
+    MainWindow window;
+    window.show();
+    QAction* preferences = nullptr;
+    for (auto* action : window.findChildren<QAction*>()) {
+        if (QString(action->text()).remove(u'&') == QStringLiteral("Preferences…")) preferences = action;
+    }
+    QVERIFY(preferences);
+    preferences->trigger();
+    auto* dialog = window.findChild<PreferencesDialog*>();
+    QVERIFY(dialog);
+    QTRY_VERIFY(dialog->isVisible());
+    QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
+    auto* appearance = dialog->findChild<QGroupBox*>();
+    QCOMPARE(appearance->title(), "Appearance");
+    const auto combos = appearance->findChildren<QComboBox*>();
+    QCOMPARE(combos.size(), 2);
+    auto* folders = dialog->findChild<QListWidget*>("libraryFolders");
+    QVERIFY(folders);
+    const QString displayPath = QDir::toNativeSeparators(path);
+    QTRY_COMPARE(folders->findItems(displayPath, Qt::MatchExactly).size(), 1);
+    const auto* folder = folders->findItems(displayPath, Qt::MatchExactly).constFirst();
+    QCOMPARE(folder->toolTip(), displayPath);
+    QVERIFY(folders->fontMetrics().horizontalAdvance(displayPath) > folders->viewport()->width());
+    QCOMPARE(folders->textElideMode(), Qt::ElideMiddle);
+    QCOMPARE(folders->horizontalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+    const auto verifyLayout = [dialog] {
+        for (auto* label : dialog->findChildren<QLabel*>()) {
+            if (!label->isVisible() || label->text().isEmpty()) continue;
+            QVERIFY2(dialog->rect().contains(QRect(label->mapTo(dialog, QPoint()), label->size())),
+                     qPrintable(label->text()));
+            const int height = label->hasHeightForWidth()
+                ? label->heightForWidth(label->width()) : label->sizeHint().height();
+            QVERIFY2(label->height() >= height, qPrintable(label->text()));
+        }
+    };
+    verifyLayout();
+    combos.at(0)->setCurrentIndex(int(ThemeMode::Dark));
+    combos.at(1)->setCurrentIndex(2);
+    QCoreApplication::processEvents();
+    QCOMPARE(QApplication::palette().color(QPalette::Highlight), QColor("#14a39a"));
+    verifyLayout();
+    QTest::keyClick(dialog, Qt::Key_Escape);
+    QTRY_VERIFY(!window.findChild<PreferencesDialog*>());
+    QCOMPARE(Preferences::load().theme, ThemeMode::Light);
+    QCOMPARE(QApplication::palette().color(QPalette::Highlight), QColor("#2f7cf6"));
+
+    preferences->trigger();
+    dialog = window.findChild<PreferencesDialog*>();
+    QVERIFY(dialog);
+    dialog->findChild<QComboBox*>()->setCurrentIndex(int(ThemeMode::Dark));
+    auto* buttons = dialog->findChild<QDialogButtonBox*>();
+    QVERIFY(buttons->button(QDialogButtonBox::Ok)->isDefault());
+    QTest::keyClick(dialog, Qt::Key_Return);
+    QTRY_VERIFY(!window.findChild<PreferencesDialog*>());
+    QCOMPARE(Preferences::load().theme, ThemeMode::Dark);
+}
+
+void UiTest::menuAvailabilityAndAbout() {
+    MainWindow window;
+    window.show();
+    const auto findAction = [&window](const QString& text) -> QAction* {
+        for (auto* menu : window.menuBar()->actions()) {
+            for (auto* action : menu->menu()->actions()) {
+                if (QString(action->text()).remove(u'&') == text) return action;
+            }
+        }
+        return nullptr;
+    };
+    auto* addLibrary = findAction(QStringLiteral("Add Folder to Library…"));
+    auto* sync = findAction(QStringLiteral("Sync iPod…"));
+    auto* songInfo = findAction(QStringLiteral("Song Info…"));
+    auto* play = findAction(QStringLiteral("Play"));
+    QVERIFY(addLibrary && sync && songInfo && play);
+    QVERIFY(!addLibrary->isEnabled());
+    QVERIFY(!sync->isEnabled());
+    QVERIFY(!songInfo->isEnabled());
+    QTRY_VERIFY(addLibrary->isEnabled());
+    auto* copyAll = findAction(QStringLiteral("Copy All Songs to Folder…"));
+    QVERIFY(copyAll && !copyAll->isEnabled());
+    QVERIFY(!play->isEnabled());
+
+    const QString dir = m_tmp.filePath("read-only-ipod");
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 2, &error), qPrintable(error));
+    QVERIFY(QFile::remove(QDir(dir).filePath("iPod_Control/Device/SysInfo")));
+    window.openPath(dir);
+    auto* table = window.findChild<QTableView*>();
+    QTRY_COMPARE(table->model()->rowCount(), 2);
+    table->selectRow(0);
+    QVERIFY(play->isEnabled());
+    QVERIFY(!songInfo->isEnabled());
+    QVERIFY(!sync->isEnabled());
+    auto* copy = findAction(QStringLiteral("Copy Selected Songs to Computer…"));
+    QVERIFY(copy && copy->isEnabled());
+    table->clearSelection();
+    QVERIFY(!copy->isEnabled());
+
+    const auto verifyMenus = [&] {
+        QSet<QKeySequence> shortcuts;
+        for (auto* entry : window.menuBar()->actions()) {
+            QSet<QKeySequence> mnemonics;
+            for (auto* action : entry->menu()->actions()) {
+                if (action->isSeparator() || !action->isVisible()) continue;
+                const auto mnemonic = QKeySequence::mnemonic(action->text());
+                if (!mnemonic.isEmpty()) {
+                    QVERIFY2(!mnemonics.contains(mnemonic), qPrintable(action->text()));
+                    mnemonics.insert(mnemonic);
+                }
+                for (const auto& shortcut : action->shortcuts()) {
+                    QVERIFY2(!shortcuts.contains(shortcut), qPrintable(action->text()));
+                    shortcuts.insert(shortcut);
+                }
+            }
+        }
+    };
+    verifyMenus();
+    auto* about = findAction(QStringLiteral("About mamPod…"));
+    QVERIFY(about);
+    bool inspectedAbout = false;
+    QTimer::singleShot(0, &window, [&window, &inspectedAbout] {
+        auto* dialog = window.findChild<QMessageBox*>();
+        QVERIFY(dialog);
+        inspectedAbout = true;
+        const auto close = qScopeGuard([dialog] { dialog->accept(); });
+        QVERIFY(dialog->text().contains(QStringLiteral(MAMPOD_VERSION)));
+        QVERIFY(dialog->text().contains("THIRD_PARTY_NOTICES.md"));
+    });
+    about->trigger();
+    QVERIFY(inspectedAbout);
 }
 
 void UiTest::artworkDialogOffersFolderCovers() {

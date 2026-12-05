@@ -290,7 +290,7 @@ void MainWindow::buildActions() {
     };
 
     m_openAction = make(tr("&Open iPod Folder…"), &MainWindow::openFolder, QKeySequence::Open);
-    m_reloadAction = make(tr("&Reload"), [this] {
+    m_reloadAction = make(tr("Re&load"), [this] {
         if (m_deviceSnapshot) {
             loadDevice(m_deviceSnapshot->device.mountPoint, m_snapshot == m_deviceSnapshot);
         } else if (m_deviceCombo->currentIndex() >= 0) {
@@ -299,9 +299,9 @@ void MainWindow::buildActions() {
     }, QKeySequence::Refresh);
     m_reloadAction->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
     m_renameDeviceAction = make(tr("&Rename iPod…"), &MainWindow::renameDevice);
-    m_syncAction = make(tr("Sync iPod"), &MainWindow::planSync);
+    m_syncAction = make(tr("Sync &iPod…"), &MainWindow::planSync);
     m_syncAction->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
-    m_syncSettingsAction = make(tr("Sync Settings…"), &MainWindow::requestSyncSettings);
+    m_syncSettingsAction = make(tr("&Sync Settings…"), &MainWindow::requestSyncSettings);
 
     m_addFilesAction = make(tr("&Add Songs…"), &MainWindow::chooseFilesToAdd, QKeySequence(tr("Ctrl+Shift+A")));
     m_addFilesAction->setIcon(style()->standardIcon(QStyle::SP_FileDialogNewFolder));
@@ -334,7 +334,7 @@ void MainWindow::buildActions() {
     m_exportSelectedAction = make(tr("Copy Selected Songs to Computer…"), [this] { exportSongs(true); });
     m_exportAllAction = make(tr("Copy All Songs to Computer…"), [this] { exportSongs(false); });
     m_exportPlaylistAction = make(tr("Export Playlist…"), &MainWindow::exportPlaylist);
-    m_exportPlaysAction = make(tr("Export Plays for Last.fm / ListenBrainz…"), [this] { exportPlays(m_snapshot); });
+    m_exportPlaysAction = make(tr("Export Plays for Last.fm or ListenBrainz…"), [this] { exportPlays(m_snapshot); });
 
     m_playAction = make(tr("&Play"), &MainWindow::playSelected);
     m_editAction = make(tr("Song &Info…"), &MainWindow::editSelected, QKeySequence(tr("Ctrl+I")));
@@ -347,7 +347,7 @@ void MainWindow::buildActions() {
     m_findArtworkAction = make(tr("Find Album &Artwork…"), [this] { findArtwork(false); });
     m_albumInfoAction = make(tr("Look Up Album I&nfo…"), [this] { showAlbumInfoDialog(false); });
     m_deleteAction = make(tr("&Delete from iPod…"), &MainWindow::deleteSelected);
-    m_removeFromPlaylistAction = make(tr("&Remove from Playlist"), &MainWindow::removeSelectionFromPlaylist);
+    m_removeFromPlaylistAction = make(tr("Remove from Play&list"), &MainWindow::removeSelectionFromPlaylist);
 
     m_newPlaylistAction = make(tr("&New Playlist…"), [this] { newPlaylist(false); }, QKeySequence::New);
     m_newPlaylistFromSelectionAction =
@@ -355,7 +355,7 @@ void MainWindow::buildActions() {
     m_newSmartPlaylistAction =
         make(tr("New S&mart Playlist…"), [this] { newSmartPlaylist(); }, QKeySequence(tr("Ctrl+Alt+N")));
     m_editSmartPlaylistAction = make(tr("&Edit Smart Playlist…"), [this] { editSmartPlaylist(); });
-    m_renamePlaylistAction = make(tr("Re&name Playlist…"), &MainWindow::renamePlaylist);
+    m_renamePlaylistAction = make(tr("&Rename Playlist…"), &MainWindow::renamePlaylist);
     m_deletePlaylistAction = make(tr("De&lete Playlist…"), &MainWindow::deletePlaylist);
 
     m_backupAction = make(tr("&Back Up Database Now"), [this] {
@@ -363,10 +363,10 @@ void MainWindow::buildActions() {
         QMetaObject::invokeMethod(m_session, [s = m_session] { s->createBackup(tr("Manual backup")); });
     });
     m_backupsAction = make(tr("Back&ups…"), &MainWindow::showBackups);
-    m_rebuildAction = make(tr("Re&build Database…"), &MainWindow::rebuildDatabase);
+    m_rebuildAction = make(tr("Rebuild &Database…"), &MainWindow::rebuildDatabase);
     m_ejectAction = make(tr("&Eject"), &MainWindow::ejectDevice, QKeySequence(tr("Ctrl+E")));
     m_ejectAction->setIcon(style()->standardIcon(QStyle::SP_DialogCloseButton));
-    m_preferencesAction = make(tr("&Preferences…"), &MainWindow::showPreferences, QKeySequence::Preferences);
+    m_preferencesAction = make(tr("Pre&ferences…"), &MainWindow::showPreferences, QKeySequence::Preferences);
     if (m_preferencesAction->shortcut().isEmpty()) m_preferencesAction->setShortcut(QKeySequence(tr("Ctrl+,")));
 }
 
@@ -424,16 +424,19 @@ void MainWindow::buildMenus() {
     device->addAction(m_ejectAction);
 
     QMenu* help = menuBar()->addMenu(tr("&Help"));
-    help->addAction(tr("&Getting Started && Troubleshooting"), this, [] {
-        QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/matmar2134/mamPod#getting-started-windows")));
+    help->addAction(tr("&Getting Started"), this, [] {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/matmar2134/mamPod#getting-started")));
+    });
+    help->addAction(tr("&Troubleshooting"), this, [] {
+        QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/matmar2134/mamPod/blob/main/docs/troubleshooting.md")));
     });
     help->addAction(tr("&Download the Latest Version"), this, [] {
         QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/matmar2134/mamPod/releases")));
     });
     help->addSeparator();
-    m_checkUpdatesAction = help->addAction(tr("Check for Updates…"), this, [this] { checkForUpdates(true); });
-    help->addAction(tr("&About mamPod"), this, &MainWindow::showAbout);
-    help->addAction(tr("About &Qt"), qApp, &QApplication::aboutQt);
+    m_checkUpdatesAction = help->addAction(tr("&Check for Updates…"), this, [this] { checkForUpdates(true); });
+    help->addAction(tr("&About mamPod…"), this, &MainWindow::showAbout);
+    help->addAction(tr("About &Qt…"), qApp, &QApplication::aboutQt);
 }
 
 void MainWindow::buildUi() {
@@ -1227,7 +1230,7 @@ void MainWindow::updateActions() {
     m_addFilesAction->setEnabled(writable);
     m_addFolderAction->setEnabled(writable);
     m_exportSelectedAction->setEnabled(hasSelection);
-    m_exportAllAction->setEnabled(open);
+    m_exportAllAction->setEnabled(open && !m_snapshot->tracks.isEmpty());
     m_exportPlaylistAction->setEnabled(open && pl);
     m_exportPlaysAction->setEnabled(open);
     m_playAction->setEnabled(hasSelection);
@@ -2261,17 +2264,22 @@ void MainWindow::showPreferences() {
     auto* layout = new QVBoxLayout(group);
     auto* folders = new QListWidget(group);
     folders->setObjectName(QStringLiteral("libraryFolders"));
-    folders->setMaximumHeight(120);
+    folders->setFixedHeight(80);
+    folders->setTextElideMode(Qt::ElideMiddle);
+    folders->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     layout->addWidget(folders);
 
     auto* buttons = new QHBoxLayout;
     auto* add = new QPushButton(tr("Add…"), group);
     auto* remove = new QPushButton(tr("Remove…"), group);
     auto* rescan = new QPushButton(tr("Rescan"), group);
-    for (auto* button : {add, remove, rescan}) buttons->addWidget(button);
+    for (auto* button : {add, remove, rescan}) {
+        button->setAutoDefault(false);
+        buttons->addWidget(button);
+    }
     buttons->addStretch();
     layout->addLayout(buttons);
-    static_cast<QVBoxLayout*>(dialog->layout())->insertWidget(dialog->layout()->count() - 1, group);
+    static_cast<QVBoxLayout*>(dialog->layout())->insertWidget(1, group);
 
     auto updateRemove = [this, folders, remove] {
         remove->setEnabled(!m_libraryBusy && folders->currentItem());
@@ -2282,6 +2290,7 @@ void MainWindow::showPreferences() {
         folders->clear();
         for (const QString& path : m_libraryFolders) {
             auto* item = new QListWidgetItem(QDir::toNativeSeparators(path), folders);
+            item->setToolTip(item->text());
             item->setData(Qt::UserRole, path);
             if (path == current) folders->setCurrentItem(item);
         }
@@ -2304,15 +2313,24 @@ void MainWindow::showPreferences() {
         QMetaObject::invokeMethod(m_library, [s = m_library, folder] { s->removeFolder(folder); });
     });
     refresh();
-    connect(dialog, &QDialog::accepted, this, [dialog] {
+    connect(dialog, &QDialog::accepted, this, [this, dialog] {
         const Preferences p = dialog->preferences();
         p.save();
         p.applyTheme();
+        if (!p.checkForUpdatesAutomatically) dismissUpdateNotice();
     });
     dialog->show();
 }
 
+void MainWindow::dismissUpdateNotice() {
+    if (!m_updateNotice) return;
+    statusBar()->removeWidget(m_updateNotice);
+    m_updateNotice->deleteLater();
+    m_updateNotice.clear();
+}
+
 void MainWindow::checkForUpdates(bool manual) {
+    if (!m_checkUpdatesAction->isEnabled()) return;
     QSettings settings;
     if (!manual && !UpdateChecker::automaticCheckDue(
                        settings, Preferences::load().checkForUpdatesAutomatically,
@@ -2320,11 +2338,12 @@ void MainWindow::checkForUpdates(bool manual) {
         return;
     }
 
-    if (manual) m_checkUpdatesAction->setEnabled(false);
+    m_checkUpdatesAction->setEnabled(false);
     m_updateChecker->check(settings, [this, manual](const UpdateChecker::Result& result) {
         using Status = UpdateChecker::Status;
+        m_checkUpdatesAction->setEnabled(true);
         if (manual) {
-            m_checkUpdatesAction->setEnabled(true);
+            if (result.status != Status::Error) dismissUpdateNotice();
             auto* message = new QMessageBox(this);
             message->setAttribute(Qt::WA_DeleteOnClose);
             message->setWindowTitle(tr("Check for Updates"));
@@ -2335,9 +2354,16 @@ void MainWindow::checkForUpdates(bool manual) {
                 connect(download, &QPushButton::clicked, message, [url = result.release.url] {
                     QDesktopServices::openUrl(url);
                 });
+                auto* skip = message->addButton(tr("Skip This Version"), QMessageBox::ActionRole);
+                connect(skip, &QPushButton::clicked, message, [version = result.release.version] {
+                    QSettings settings;
+                    UpdateChecker::skipVersion(settings, version);
+                });
                 message->setStandardButtons(QMessageBox::Close);
+                message->setDefaultButton(QMessageBox::Close);
             } else if (result.status == Status::UpToDate) {
                 message->setText(tr("mamPod is up to date."));
+                message->setInformativeText(tr("Installed version: %1").arg(QStringLiteral(MAMPOD_VERSION)));
             } else {
                 message->setIcon(QMessageBox::Warning);
                 message->setText(tr("Couldn't check for updates."));
@@ -2353,7 +2379,9 @@ void MainWindow::checkForUpdates(bool manual) {
             return;
         }
 
+        dismissUpdateNotice();
         auto* notice = new QWidget(statusBar());
+        m_updateNotice = notice;
         auto* row = new QHBoxLayout(notice);
         row->setContentsMargins(0, 0, 0, 0);
         auto* label = new QLabel(tr("mamPod %1 is available").arg(result.release.version), notice);
@@ -2369,12 +2397,12 @@ void MainWindow::checkForUpdates(bool manual) {
         connect(download, &QPushButton::clicked, notice, [url = result.release.url] {
             QDesktopServices::openUrl(url);
         });
-        connect(skip, &QPushButton::clicked, notice, [notice, version = result.release.version] {
+        connect(skip, &QPushButton::clicked, this, [this, version = result.release.version] {
             QSettings settings;
             UpdateChecker::skipVersion(settings, version);
-            notice->deleteLater();
+            dismissUpdateNotice();
         });
-        connect(close, &QPushButton::clicked, notice, &QWidget::deleteLater);
+        connect(close, &QPushButton::clicked, this, &MainWindow::dismissUpdateNotice);
         statusBar()->addPermanentWidget(notice);
     });
 }
@@ -2387,7 +2415,9 @@ void MainWindow::showAbout() {
            "<p>Copyright © 2026 Matt Marana<br>"
            "Licensed under the GNU General Public License v3.0 or later.</p>"
            "<p>Uses libgpod, Qt, FFmpeg, TagLib, GLib, gdk-pixbuf, libplist, libxml2, SQLite and zlib. "
-           "See THIRD_PARTY_NOTICES.md for their licenses.</p>"
+           "See <a href=\"https://github.com/matmar2134/mamPod/blob/main/THIRD_PARTY_NOTICES.md\">"
+           "third-party notices</a> for details.</p>"
+           "<p><a href=\"https://github.com/matmar2134/mamPod\">mamPod on GitHub</a></p>"
            "<p>mamPod is not affiliated with Apple Inc. iPod and iTunes are trademarks of Apple Inc.</p>")
             .arg(QStringLiteral(MAMPOD_VERSION)));
 }

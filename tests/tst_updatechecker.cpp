@@ -2,6 +2,8 @@
 #include "library/UpdateChecker.h"
 
 #include <QAbstractButton>
+#include <QCheckBox>
+#include <QDialogButtonBox>
 #include <QAction>
 #include <QMessageBox>
 #include <QPushButton>
@@ -25,6 +27,7 @@ private Q_SLOTS:
     void parsesRelease();
     void tracksDailyChecksAndSkips();
     void automaticNotice();
+    void noticeReplacementAndOptOut();
     void manualOutcomes();
 
 private:
@@ -39,6 +42,7 @@ struct ReleaseServer : QTcpServer {
     QByteArray request;
     QByteArray body = latest;
     QByteArray status = "200 OK";
+    QByteArray headers;
     int requests = 0;
 
     ReleaseServer() {
@@ -52,7 +56,7 @@ struct ReleaseServer : QTcpServer {
                     request = data;
                     ++requests;
                     socket->write("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Length: " +
-                                  QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                                  QByteArray::number(body.size()) + "\r\n" + headers + "\r\n" + body);
                     socket->disconnectFromHost();
                 });
             }
@@ -155,6 +159,66 @@ void TestUpdateChecker::automaticNotice() {
     QVERIFY(UpdateChecker::isSkipped(QSettings(), "99.1.10"));
 }
 
+void TestUpdateChecker::noticeReplacementAndOptOut() {
+    QSettings settings;
+    settings.clear();
+    ReleaseServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    MainWindow window;
+    auto* checker = window.findChild<UpdateChecker*>();
+    QVERIFY(checker);
+    checker->setServiceUrl(server.url());
+
+    QAction* check = nullptr;
+    QAction* preferences = nullptr;
+    for (auto* action : window.findChildren<QAction*>()) {
+        if (action->text().startsWith("&Check for Updates")) check = action;
+        if (QString(action->text()).remove(u'&').startsWith("Preferences")) preferences = action;
+    }
+    QVERIFY(check && preferences);
+    const auto noticeCount = [&window] {
+        const auto buttons = window.statusBar()->findChildren<QPushButton*>();
+        return std::count_if(buttons.cbegin(), buttons.cend(),
+                             [](auto* button) { return button->text() == "Skip This Version"; });
+    };
+    QTRY_COMPARE_WITH_TIMEOUT(noticeCount(), 1, 7000);
+    check->trigger();
+    QVERIFY(!check->isEnabled());
+    check->trigger();
+    QTRY_VERIFY(window.findChild<QMessageBox*>());
+    QTRY_COMPARE(noticeCount(), 0);
+    QCOMPARE(server.requests, 2);
+    window.findChild<QMessageBox*>()->reject();
+    QTRY_VERIFY(!window.findChild<QMessageBox*>());
+
+    settings.remove("updates/lastCheck");
+    MainWindow second;
+    auto* secondChecker = second.findChild<UpdateChecker*>();
+    QVERIFY(secondChecker);
+    secondChecker->setServiceUrl(server.url());
+    const auto secondNotice = [&second] {
+        return second.statusBar()->findChild<QPushButton*>();
+    };
+    QTRY_VERIFY_WITH_TIMEOUT(secondNotice(), 7000);
+    for (auto* action : second.findChildren<QAction*>()) {
+        if (action->text() == preferences->text()) {
+            action->trigger();
+            break;
+        }
+    }
+    auto* buttons = second.findChild<QDialogButtonBox*>();
+    QVERIFY(buttons);
+    QCheckBox* automatic = nullptr;
+    for (auto* box : buttons->parentWidget()->findChildren<QCheckBox*>()) {
+        if (box->text() == "Check for updates automatically") automatic = box;
+    }
+    QVERIFY(automatic);
+    automatic->setChecked(false);
+    buttons->button(QDialogButtonBox::Ok)->click();
+    QTRY_VERIFY(!secondNotice());
+    QCOMPARE(settings.value("updates/automatic").toBool(), false);
+}
+
 void TestUpdateChecker::manualOutcomes() {
     QSettings settings;
     settings.setValue("updates/automatic", false);
@@ -169,7 +233,7 @@ void TestUpdateChecker::manualOutcomes() {
 
     QAction* checkAction = nullptr;
     for (auto* action : window.findChildren<QAction*>()) {
-        if (action->text() == QString::fromUtf8("Check for Updates\xe2\x80\xa6")) checkAction = action;
+        if (action->text().startsWith("&Check for Updates")) checkAction = action;
     }
     QVERIFY(checkAction);
     checkAction->trigger();
@@ -183,7 +247,12 @@ void TestUpdateChecker::manualOutcomes() {
     QVERIFY(server.request.contains("User-Agent: mamPod/" MAMPOD_VERSION
                                    " ( https://github.com/matmar2134/mamPod )\r\n"));
     QVERIFY(server.request.contains("Accept: application/vnd.github+json\r\n"));
-    message->reject();
+    auto skip = std::find_if(buttons.cbegin(), buttons.cend(),
+                             [](auto* button) { return button->text() == "Skip This Version"; });
+    QVERIFY(skip != buttons.cend());
+    settings.remove("updates/skippedVersion");
+    (*skip)->click();
+    QVERIFY(UpdateChecker::isSkipped(settings, "99.1.10"));
     QTRY_VERIFY(!window.findChild<QMessageBox*>());
 
     server.body = R"({"tag_name":"v)" MAMPOD_VERSION R"(","html_url":"https://github.com/matmar2134/mamPod/releases"})";
@@ -200,7 +269,32 @@ void TestUpdateChecker::manualOutcomes() {
     message = window.findChild<QMessageBox*>();
     QCOMPARE(message->text(), "Couldn't check for updates.");
     QCOMPARE(message->informativeText(), "GitHub couldn't provide the latest release. Try again later.");
-    QCOMPARE(server.requests, 3);
+    message->reject();
+    QTRY_VERIFY(!window.findChild<QMessageBox*>());
+
+    server.status = "403 Forbidden";
+    checkAction->trigger();
+    QTRY_VERIFY(window.findChild<QMessageBox*>());
+    message = window.findChild<QMessageBox*>();
+    QCOMPARE(message->informativeText(), "GitHub refused the request. Try again later.");
+    message->reject();
+    QTRY_VERIFY(!window.findChild<QMessageBox*>());
+
+    server.headers = "X-RateLimit-Remaining: 0\r\n";
+    checkAction->trigger();
+    QTRY_VERIFY(window.findChild<QMessageBox*>());
+    message = window.findChild<QMessageBox*>();
+    QCOMPARE(message->informativeText(), "GitHub's update check limit was reached. Try again later.");
+    message->reject();
+    QTRY_VERIFY(!window.findChild<QMessageBox*>());
+    QCOMPARE(server.requests, 5);
+
+    server.close();
+    checkAction->trigger();
+    QTRY_VERIFY(window.findChild<QMessageBox*>());
+    message = window.findChild<QMessageBox*>();
+    QCOMPARE(message->informativeText(),
+             "mamPod couldn't connect to GitHub. Check your internet connection and try again.");
 }
 QTEST_MAIN(TestUpdateChecker)
 #include "tst_updatechecker.moc"

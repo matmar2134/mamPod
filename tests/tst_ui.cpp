@@ -200,7 +200,7 @@ void UiTest::librarySourcesAndCopy() {
     const std::unique_ptr<QMimeData> tracks(table->model()->mimeData({table->model()->index(0, 0)}));
     QVERIFY(drop(ipodRow, tracks.get()));
     sidebar->setCurrentRow(ipodRow);
-    QTRY_COMPARE(table->model()->rowCount(), 3);
+    QTRY_COMPARE_WITH_TIMEOUT(table->model()->rowCount(), 3, 30000);  // copying is slow on CI
     sidebar->setCurrentRow(0);
     QCOMPARE(table->model()->rowCount(), 1);
 

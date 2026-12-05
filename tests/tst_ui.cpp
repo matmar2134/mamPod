@@ -365,6 +365,21 @@ void UiTest::syncPreviewCountsAndSpace() {
     SyncPreviewDialog noDuplicateEstimate(library, ipod, plan);
     for (auto* label : noDuplicateEstimate.findChildren<QLabel*>())
         QVERIFY(!label->text().startsWith(QStringLiteral("Format changes need about ")));
+
+    // The safety margin and files held during replacement count for the fit
+    // check, but the summary shows the real change.
+    plan.conversionBytesSaved = 0;
+    plan.bytesToAdd = 2 * 1024 * 1024;
+    plan.bytesToRemove = 1024 * 1024;
+    plan.peakBytesNeeded = 64 * 1024 * 1024;
+    plan.freeBytes = 32 * 1024 * 1024;
+    SyncPreviewDialog margin(library, ipod, plan);
+    QStringList texts;
+    for (auto* label : margin.findChildren<QLabel*>()) texts << label->text();
+    const QString all = texts.join(QStringLiteral(" | "));
+    QVERIFY2(all.contains(QStringLiteral("About 1.00 MiB needed")), qPrintable(all));
+    QVERIFY2(all.contains(QStringLiteral("while songs are replaced, it needs about 64.00 MiB free")), qPrintable(all));
+    QVERIFY(syncButton(margin) && !syncButton(margin)->isEnabled());
 }
 
 void UiTest::syncsWithFakeIpod() {

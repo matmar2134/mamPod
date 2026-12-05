@@ -51,12 +51,12 @@ pcm+=,pcm_s8_planar,pcm_s16be_planar,pcm_s32le_planar,adpcm_ima_qt,adpcm_ima_wav
   --disable-network --disable-avdevice --disable-ffplay --disable-ffprobe \
   --enable-zlib \
   --enable-decoder="$audio,$pcm,h264,mpeg4,mjpeg,png" \
-  --enable-encoder=aac,alac \
+  --enable-encoder=aac,alac,pcm_s16le \
   --enable-demuxer=aac,aiff,ape,asf,dsf,flac,loas,m4v,matroska,mov,mp3,ogg,tta,wav,wv \
-  --enable-muxer=ipod,mov,mp4 \
+  --enable-muxer=ipod,mov,mp4,null \
   --enable-parser=aac,aac_latm,ac3,dca,flac,h264,mjpeg,mlp,mpeg4video,mpegaudio,opus,png,vorbis \
   --enable-protocol=file,pipe \
-  --enable-filter=aresample,scale
+  --enable-filter=aresample,scale,ebur128
 
 make -j "${FFMPEG_JOBS:-$(nproc)}"
 make install DESTDIR="$work/install"

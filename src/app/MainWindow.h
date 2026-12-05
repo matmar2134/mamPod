@@ -200,6 +200,7 @@ private:
     QAction* m_renamePlaylistAction = nullptr;
     QAction* m_deletePlaylistAction = nullptr;
     QAction* m_removeExtraCopiesAction = nullptr;
+    QAction* m_analyzeVolumeAction = nullptr;
     QAction* m_findArtworkAction = nullptr;
     QAction* m_albumInfoAction = nullptr;
     QAction* m_removeFromPlaylistAction = nullptr;

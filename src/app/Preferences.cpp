@@ -17,6 +17,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabWidget>
 
 #include <algorithm>
 #include <QSettings>
@@ -154,6 +155,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     m_threads->setValue(p.addOptions.conversionThreads);
 
     auto* look = new QGroupBox(tr("Appearance"), this);
+    look->setObjectName(QStringLiteral("appearanceSettings"));
     auto* lookForm = new QFormLayout(look);
     lookForm->addRow(tr("Theme"), m_theme);
     lookForm->addRow(tr("Accent color"), m_accent);
@@ -234,10 +236,62 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
     auto* layout = new QVBoxLayout(this);
-    layout->addWidget(look);
-    layout->addWidget(transfer);
-    layout->addWidget(adding);
-    layout->addWidget(updates);
+    m_tabs = new QTabWidget(this);
+    auto* general = new QWidget(m_tabs);
+    auto* generalLayout = new QVBoxLayout(general);
+    generalLayout->addWidget(look);
+    generalLayout->addWidget(transfer);
+    generalLayout->addWidget(adding);
+    generalLayout->addWidget(updates);
+    generalLayout->addStretch();
+    m_tabs->addTab(general, tr("General"));
+
+    const BrowseSettings settings;
+    const auto options = settings.options();
+    auto* browsing = new QWidget(m_tabs);
+    auto* browseLayout = new QVBoxLayout(browsing);
+    auto* views = new QGroupBox(tr("Visible Views"), browsing);
+    auto* viewsLayout = new QVBoxLayout(views);
+    for (const auto view : libraryBrowseViews) {
+        auto* check = new QCheckBox(browseViewName(view), views);
+        check->setChecked(options.visible(view));
+        check->setEnabled(view != BrowseView::Songs);
+        viewsLayout->addWidget(check);
+        m_visibleViews.append({view, check});
+    }
+    browseLayout->addWidget(views);
+
+    auto* behavior = new QGroupBox(tr("Browsing"), browsing);
+    auto* form = new QFormLayout(behavior);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
+    const auto combo = [behavior, form](const QString& title, const QStringList& choices, int index) {
+        auto* field = new QComboBox(behavior);
+        field->addItems(choices);
+        field->setCurrentIndex(index);
+        form->addRow(title, field);
+        return field;
+    };
+    m_navigation = combo(tr("Navigation"), {tr("Sidebar"), tr("Switcher")}, static_cast<int>(options.navigation));
+    m_albumOpen = combo(tr("Open albums"), {tr("Below Row"), tr("Separate Page")}, static_cast<int>(options.albumOpen));
+    m_albumSort = combo(tr("Album sort"), {tr("Artist"), tr("Title"), tr("Year"), tr("Recently Added")},
+                        static_cast<int>(options.albumSort));
+    m_startView = combo(tr("Start view"), {tr("Albums"), tr("Songs"), tr("Last Used")},
+                        static_cast<int>(options.startView));
+    m_coverSize = new QSpinBox(behavior);
+    m_coverSize->setRange(80, 320);
+    m_coverSize->setSuffix(tr(" px"));
+    m_coverSize->setValue(options.coverSize);
+    form->addRow(tr("Cover size"), m_coverSize);
+    m_tintedPanels = new QCheckBox(tr("Tint album panels"), behavior);
+    m_tintedPanels->setChecked(options.tintedPanels);
+    form->addRow(m_tintedPanels);
+    m_deviceSummary = new QCheckBox(tr("Show Summary when selecting an iPod"), behavior);
+    m_deviceSummary->setChecked(options.deviceSummary);
+    form->addRow(m_deviceSummary);
+    browseLayout->addWidget(behavior);
+    browseLayout->addStretch();
+    m_tabs->addTab(browsing, tr("Browsing"));
+    layout->addWidget(m_tabs);
     layout->addWidget(buttons);
 
     // Live preview of the theme.
@@ -245,6 +299,27 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     connect(m_theme, &QComboBox::currentIndexChanged, this, preview);
     connect(m_accent, &QComboBox::currentIndexChanged, this, preview);
     connect(this, &QDialog::rejected, this, [] { Preferences::load().applyTheme(); });
+}
+
+void PreferencesDialog::addLibraryFolders(QWidget* folders) {
+    auto* library = new QWidget(m_tabs);
+    auto* layout = new QVBoxLayout(library);
+    layout->addWidget(folders);
+    layout->addStretch();
+    m_tabs->addTab(library, tr("Library"));
+}
+
+BrowseSettings::Options PreferencesDialog::browseOptions() const {
+    BrowseSettings::Options options;
+    for (const auto& [view, check] : m_visibleViews) options.setVisible(view, check->isChecked());
+    options.navigation = static_cast<BrowseNavigation>(m_navigation->currentIndex());
+    options.albumOpen = static_cast<AlbumOpenMode>(m_albumOpen->currentIndex());
+    options.albumSort = static_cast<AlbumSort>(m_albumSort->currentIndex());
+    options.startView = static_cast<BrowseStartView>(m_startView->currentIndex());
+    options.coverSize = m_coverSize->value();
+    options.tintedPanels = m_tintedPanels->isChecked();
+    options.deviceSummary = m_deviceSummary->isChecked();
+    return options;
 }
 
 Preferences PreferencesDialog::preferences() const {

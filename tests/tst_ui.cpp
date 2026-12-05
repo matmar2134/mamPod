@@ -7,6 +7,7 @@
 #include "library/LibrarySession.h"
 
 #include "app/MainWindow.h"
+#include "app/DeviceSummaryPage.h"
 #include "app/PlaylistSidebar.h"
 #include "app/SmartPlaylistDialog.h"
 #include "app/AlbumInfoDialog.h"
@@ -44,6 +45,9 @@
 #include <QRadioButton>
 #include <QScopeGuard>
 #include <QSettings>
+#include <QScopeGuard>
+#include <QStackedWidget>
+#include <QTabBar>
 #include <QGroupBox>
 #include <QMenu>
 #include <QMenuBar>
@@ -68,6 +72,8 @@ class UiTest : public QObject {
 
 private Q_SLOTS:
     void initTestCase();
+    void browseNavigation();
+    void browseSettingsRoundTrip();
     void opensFolderAndShowsSongs();
     void librarySourcesAndCopy();
     void syncSettingsRoundTrip();
@@ -106,6 +112,11 @@ void UiTest::initTestCase() {
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_tmp.filePath(QStringLiteral("settings")));
     QSettings().setValue(QStringLiteral("confirmedWrites"), true);
     QSettings().setValue(QStringLiteral("updates/automatic"), false);
+    BrowseSettings browse;
+    auto options = browse.options();
+    options.startView = BrowseStartView::Songs;
+    options.deviceSummary = false;
+    browse.setOptions(options);
     qRegisterMetaType<SnapshotPtr>();
     qRegisterMetaType<ChangeSet>();
     qRegisterMetaType<ChangeResult>();
@@ -116,6 +127,127 @@ void UiTest::initTestCase() {
     qRegisterMetaType<SyncJob>();
     qRegisterMetaType<QList<SyncLink>>();
     qRegisterMetaType<QList<SyncPlaylistLink>>();
+}
+
+void UiTest::browseNavigation() {
+    const auto restore = qScopeGuard([] {
+        QSettings().remove(QStringLiteral("browse"));
+        BrowseSettings settings;
+        auto options = settings.options();
+        options.startView = BrowseStartView::Songs;
+        options.deviceSummary = false;
+        settings.setOptions(options);
+    });
+    QSettings().remove(QStringLiteral("browse"));
+    const QString dir = m_tmp.filePath(QStringLiteral("browse-ipod"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 2, &error), qPrintable(error));
+
+    MainWindow window;
+    window.show();
+    auto* sidebar = window.findChild<PlaylistSidebar*>();
+    auto* stack = window.findChild<QStackedWidget*>(QStringLiteral("browseStack"));
+    auto* tabs = window.findChild<QTabBar*>(QStringLiteral("browseSwitcher"));
+    QVERIFY(sidebar && stack && tabs);
+    QTRY_COMPARE(sidebar->currentItem() ? sidebar->currentItem()->text() : QString(), QStringLiteral("Albums"));
+    const QStringList libraryRows = {QStringLiteral("LIBRARY"), QStringLiteral("Recently Added"),
+                                     QStringLiteral("Artists"), QStringLiteral("Albums"), QStringLiteral("Songs"),
+                                     QStringLiteral("Genres"), QStringLiteral("PLAYLISTS")};
+    QStringList rows;
+    for (int i = 0; i < sidebar->count(); ++i) rows << sidebar->item(i)->text();
+    QCOMPARE(rows, libraryRows);
+    QVERIFY(!sidebar->item(0)->flags().testFlag(Qt::ItemIsSelectable));
+    QVERIFY(qobject_cast<QLabel*>(stack->currentWidget()));
+    QCOMPARE(qobject_cast<QLabel*>(stack->currentWidget())->text(), QStringLiteral("Albums view"));
+
+    const auto click = [sidebar](const QString& name) {
+        const auto items = sidebar->findItems(name, Qt::MatchExactly);
+        if (items.isEmpty()) return false;
+        sidebar->scrollToItem(items.first());
+        QTest::mouseClick(sidebar->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          sidebar->visualItemRect(items.first()).center());
+        return true;
+    };
+    QVERIFY(click(QStringLiteral("Artists")));
+    QVERIFY(qobject_cast<QLabel*>(stack->currentWidget()));
+    QCOMPARE(qobject_cast<QLabel*>(stack->currentWidget())->text(), QStringLiteral("Artists view"));
+
+    const auto findAction = [&window](const QString& text) -> QAction* {
+        for (auto* action : window.findChildren<QAction*>())
+            if (action->isCheckable() && action->text() == text) return action;
+        return nullptr;
+    };
+    auto* artists = findAction(QStringLiteral("Artists"));
+    QVERIFY(artists);
+    artists->trigger();
+    QVERIFY(sidebar->findItems(QStringLiteral("Artists"), Qt::MatchExactly).isEmpty());
+    QVERIFY(qobject_cast<QTableView*>(stack->currentWidget()));
+
+    auto* switcher = findAction(QStringLiteral("Switcher"));
+    QVERIFY(switcher);
+    switcher->trigger();
+    QVERIFY(sidebar->findItems(QStringLiteral("Albums"), Qt::MatchExactly).isEmpty());
+    QVERIFY(tabs->isVisible());
+    for (int i = 0; i < tabs->count(); ++i)
+        if (tabs->tabText(i) == QStringLiteral("Albums")) tabs->setCurrentIndex(i);
+    QVERIFY(qobject_cast<QLabel*>(stack->currentWidget()));
+    QCOMPARE(qobject_cast<QLabel*>(stack->currentWidget())->text(), QStringLiteral("Albums view"));
+
+    auto* sidebarMode = findAction(QStringLiteral("Sidebar"));
+    QVERIFY(sidebarMode);
+    sidebarMode->trigger();
+    window.openPath(dir);
+    QTRY_VERIFY(qobject_cast<DeviceSummaryPage*>(stack->currentWidget()));
+    const auto device = sidebar->findItems(QStringLiteral("Test iPod"), Qt::MatchExactly);
+    QCOMPARE(device.size(), 1);
+    const int deviceRow = sidebar->row(device.first());
+    QCOMPARE(sidebar->item(deviceRow - 1)->text(), QStringLiteral("DEVICES"));
+    QCOMPARE(sidebar->item(deviceRow + 1)->text().trimmed(), QStringLiteral("Albums"));
+    QCOMPARE(sidebar->item(deviceRow + 2)->text().trimmed(), QStringLiteral("Songs"));
+    QVERIFY(click(QStringLiteral("    Songs")));
+    QVERIFY(qobject_cast<QTableView*>(stack->currentWidget()));
+    QVERIFY(click(QStringLiteral("Test iPod")));
+    QVERIFY(qobject_cast<DeviceSummaryPage*>(stack->currentWidget()));
+}
+
+void UiTest::browseSettingsRoundTrip() {
+    const auto restore = qScopeGuard([] {
+        QSettings().remove(QStringLiteral("browse"));
+        BrowseSettings settings;
+        auto options = settings.options();
+        options.startView = BrowseStartView::Songs;
+        options.deviceSummary = false;
+        settings.setOptions(options);
+    });
+    QSettings().remove(QStringLiteral("browse"));
+    BrowseSettings settings;
+    QCOMPARE(settings.options(), BrowseSettings::Options{});
+    QCOMPARE(settings.initialView(), BrowseView::Albums);
+    QCOMPARE(settings.options().coverSize, 170);
+    QCOMPARE(settings.options().navigation, BrowseNavigation::Sidebar);
+    QCOMPARE(settings.options().albumOpen, AlbumOpenMode::BelowRow);
+    QCOMPARE(settings.options().albumSort, AlbumSort::Artist);
+    QVERIFY(settings.options().tintedPanels);
+    QVERIFY(settings.options().deviceSummary);
+    for (const BrowseView view : libraryBrowseViews) QVERIFY(settings.options().visible(view));
+    auto options = settings.options();
+    options.setVisible(BrowseView::Artists, false);
+    options.setVisible(BrowseView::Songs, false);
+    options.navigation = BrowseNavigation::Switcher;
+    options.albumOpen = AlbumOpenMode::Page;
+    options.startView = BrowseStartView::LastUsed;
+    options.coverSize = 215;
+    options.albumSort = AlbumSort::Year;
+    options.tintedPanels = false;
+    options.deviceSummary = false;
+    QSignalSpy changed(&settings, &BrowseSettings::changed);
+    settings.setOptions(options);
+    QCOMPARE(changed.size(), 1);
+    settings.rememberView(BrowseView::Genres);
+    const BrowseSettings reloaded;
+    QCOMPARE(reloaded.options(), options);
+    QCOMPARE(reloaded.initialView(), BrowseView::Genres);
+    QVERIFY(reloaded.options().visible(BrowseView::Songs));
 }
 
 void UiTest::opensFolderAndShowsSongs() {
@@ -167,7 +299,8 @@ void UiTest::librarySourcesAndCopy() {
     auto* sidebar = window.findChild<PlaylistSidebar*>();
     QVERIFY(table && sidebar);
     QTRY_VERIFY(window.windowTitle().startsWith(QStringLiteral("Library")));
-    QCOMPARE(sidebar->currentItem()->text(), QStringLiteral("Library"));
+    QCOMPARE(sidebar->currentItem()->text(), QStringLiteral("Songs"));
+    const int libraryRow = sidebar->currentRow();
     QCOMPARE(table->model()->rowCount(), 0);
 
     auto drop = [sidebar](int row, const QMimeData* mime) {
@@ -185,7 +318,7 @@ void UiTest::librarySourcesAndCopy() {
 
     QMimeData files;
     files.setUrls({QUrl::fromLocalFile(audio)});
-    QVERIFY(drop(0, &files));
+    QVERIFY(drop(libraryRow, &files));
     QTRY_COMPARE(table->model()->rowCount(), 1);
     const QModelIndex title = table->model()->index(0, TrackTableModel::Title);
     QCOMPARE(title.data().toString(), QStringLiteral("Library song"));
@@ -197,13 +330,13 @@ void UiTest::librarySourcesAndCopy() {
     QTRY_COMPARE(table->model()->rowCount(), 2);
     const int ipodRow = sidebar->currentRow();
     QVERIFY(ipodRow > 0);
-    sidebar->setCurrentRow(0);
+    sidebar->setCurrentRow(libraryRow);
     QCOMPARE(table->model()->rowCount(), 1);
     const std::unique_ptr<QMimeData> tracks(table->model()->mimeData({table->model()->index(0, 0)}));
     QVERIFY(drop(ipodRow, tracks.get()));
     sidebar->setCurrentRow(ipodRow);
     QTRY_COMPARE_WITH_TIMEOUT(table->model()->rowCount(), 3, 30000);  // copying is slow on CI
-    sidebar->setCurrentRow(0);
+    sidebar->setCurrentRow(libraryRow);
     QCOMPARE(table->model()->rowCount(), 1);
 
     table->selectRow(0);
@@ -821,7 +954,8 @@ void UiTest::preferencesPreviewAndKeys() {
     QVERIFY(dialog);
     QTRY_VERIFY(dialog->isVisible());
     QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
-    auto* appearance = dialog->findChild<QGroupBox*>();
+    auto* appearance = dialog->findChild<QGroupBox*>(QStringLiteral("appearanceSettings"));
+    QVERIFY(appearance);
     QCOMPARE(appearance->title(), "Appearance");
     const auto combos = appearance->findChildren<QComboBox*>();
     QCOMPARE(combos.size(), 2);
@@ -858,7 +992,9 @@ void UiTest::preferencesPreviewAndKeys() {
     preferences->trigger();
     dialog = window.findChild<PreferencesDialog*>();
     QVERIFY(dialog);
-    dialog->findChild<QComboBox*>()->setCurrentIndex(int(ThemeMode::Dark));
+    appearance = dialog->findChild<QGroupBox*>(QStringLiteral("appearanceSettings"));
+    QVERIFY(appearance);
+    appearance->findChild<QComboBox*>()->setCurrentIndex(int(ThemeMode::Dark));
     auto* buttons = dialog->findChild<QDialogButtonBox*>();
     QVERIFY(buttons->button(QDialogButtonBox::Ok)->isDefault());
     QTest::keyClick(dialog, Qt::Key_Return);

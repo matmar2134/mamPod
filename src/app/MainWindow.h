@@ -1,5 +1,7 @@
 #pragma once
 
+#include "app/BrowseSettings.h"
+
 #include "app/SmartPlaylistDialog.h"
 #include "device/ChangeSet.h"
 #include "library/Track.h"
@@ -20,12 +22,13 @@ class QMenu;
 class QProgressDialog;
 class QStackedWidget;
 class QTableView;
+class QTabBar;
 class QTemporaryDir;
 class QThread;
 
 namespace mampod {
 
-class DeviceInfoPanel;
+class DeviceSummaryPage;
 class DeviceSession;
 class LibrarySession;
 struct RebuildPlan;
@@ -75,6 +78,11 @@ private:
     void connectLibrary();
     void showSnapshot(const SnapshotPtr& snapshot, bool selectSource = false);
     void rebuildSidebar();
+    void buildViewMenu();
+    QWidget* createBrowsePage(BrowseView view, bool library);
+    void showBrowseView(BrowseView view, bool playlist);
+    bool songsViewActive() const;
+    void refreshSummaryOptions();
     void clearDevice(const QString& message);
     void showEmptyState(const QString& message);
 
@@ -162,7 +170,16 @@ private:
     QStackedWidget* m_stack = nullptr;
     QLabel* m_emptyLabel = nullptr;
     QLabel* m_macIpodWarning = nullptr;
-    DeviceInfoPanel* m_infoPanel = nullptr;
+    BrowseSettings m_browseSettings;
+    BrowseView m_libraryView = BrowseView::Albums;
+    BrowseView m_deviceView = BrowseView::DeviceSummary;
+    DeviceSummaryPage* m_summaryPage = nullptr;
+    QStackedWidget* m_browseStack = nullptr;
+    QTabBar* m_browseTabs = nullptr;
+    QWidget* m_browsePages[2][5] = {};
+    QString m_summarySettingsKey;
+    bool m_deviceRootSelected = true;
+    bool m_rebuildingSidebar = false;
     QLabel* m_artwork = nullptr;
     PlaylistSidebar* m_playlists = nullptr;
     QTableView* m_table = nullptr;

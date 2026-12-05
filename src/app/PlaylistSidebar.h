@@ -2,6 +2,8 @@
 
 #include <QListWidget>
 
+class QAction;
+
 namespace mampod {
 
 // Playlist list that accepts songs dragged from the track table.
@@ -17,6 +19,14 @@ public:
     static constexpr int WritableRole = Qt::UserRole + 5;
     static constexpr int MountPointRole = Qt::UserRole + 6;
 
+    static constexpr int BrowseViewRole = Qt::UserRole + 7;
+    static constexpr int SectionRole = Qt::UserRole + 8;
+    static constexpr int DeviceRowRole = Qt::UserRole + 9;
+    static constexpr int PlaylistKindRole = Qt::UserRole + 10;
+
+    QListWidgetItem* addSection(const QString& title);
+    void setEjectAction(QAction* action);
+
     explicit PlaylistSidebar(QWidget* parent = nullptr);
 
 Q_SIGNALS:
@@ -27,6 +37,10 @@ protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dragMoveEvent(QDragMoveEvent* event) override;
     void dropEvent(QDropEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
+
+private:
+    QAction* m_ejectAction = nullptr;
 };
 
 }  // namespace mampod

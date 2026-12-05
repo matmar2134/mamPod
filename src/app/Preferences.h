@@ -1,5 +1,6 @@
 #pragma once
 
+#include "app/BrowseSettings.h"
 #include "device/ChangeSet.h"
 
 #include <QColor>
@@ -8,6 +9,7 @@
 class QCheckBox;
 class QSpinBox;
 class QComboBox;
+class QTabWidget;
 
 namespace mampod {
 
@@ -33,8 +35,11 @@ class PreferencesDialog : public QDialog {
 public:
     explicit PreferencesDialog(QWidget* parent = nullptr);
     Preferences preferences() const;
+    BrowseSettings::Options browseOptions() const;
+    void addLibraryFolders(QWidget* folders);
 
 private:
+    QTabWidget* m_tabs;
     QComboBox* m_theme;
     QComboBox* m_accent;
     QComboBox* m_lossless;
@@ -44,6 +49,14 @@ private:
     QCheckBox* m_soundCheck;
     QSpinBox* m_threads;
     QCheckBox* m_checkForUpdates;
+    QList<QPair<BrowseView, QCheckBox*>> m_visibleViews;
+    QComboBox* m_navigation;
+    QComboBox* m_albumOpen;
+    QComboBox* m_albumSort;
+    QComboBox* m_startView;
+    QSpinBox* m_coverSize;
+    QCheckBox* m_tintedPanels;
+    QCheckBox* m_deviceSummary;
 };
 
 }  // namespace mampod

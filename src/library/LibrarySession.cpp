@@ -741,8 +741,21 @@ void LibrarySession::setSyncSettings(const QString& deviceKey, const QString& na
         Q_EMIT syncLinksFailed(m_db ? m_db->lastError() : tr("The library is not open."));
 }
 
-void LibrarySession::readSyncSettings(const QString& deviceKey) {
-    Q_EMIT syncSettingsRead(deviceKey, m_db ? m_db->syncSettings(deviceKey) : SyncSettings{});
+void LibrarySession::readSyncSettings(const QString& deviceKey, bool forSummary) {
+    if (forSummary) {
+        if (m_db) Q_EMIT summarySettingsRead(deviceKey, m_db->syncSettings(deviceKey));
+    } else {
+        Q_EMIT syncSettingsRead(deviceKey, m_db ? m_db->syncSettings(deviceKey) : SyncSettings{});
+    }
+}
+
+void LibrarySession::setSummaryConversion(const QString& deviceKey, const QString& name, bool convert, int bitrate) {
+    if (!m_db) return;
+    auto settings = m_db->syncSettings(deviceKey);
+    settings.convertLosslessToAac = convert;
+    settings.losslessAacBitrateKbps = bitrate;
+    setSyncSettings(deviceKey, name, settings);
+    readSyncSettings(deviceKey, true);
 }
 
 AddOptions LibrarySession::deviceAddOptions(const QString& deviceKey, const AddOptions& options) const {

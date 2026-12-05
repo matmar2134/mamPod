@@ -140,8 +140,10 @@ endif()
 add_library(mampod_ui STATIC
   src/app/BackupsDialog.cpp
   src/app/BackupsDialog.h
-  src/app/DeviceInfoPanel.cpp
-  src/app/DeviceInfoPanel.h
+  src/app/BrowseSettings.cpp
+  src/app/BrowseSettings.h
+  src/app/DeviceSummaryPage.cpp
+  src/app/DeviceSummaryPage.h
   src/app/MainWindow.cpp
   src/app/MainWindow.h
   src/app/AlbumInfoDialog.cpp

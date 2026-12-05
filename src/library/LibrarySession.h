@@ -101,7 +101,8 @@ public Q_SLOTS:
     bool importDeviceStats(const mampod::SnapshotPtr& ipod);
     // Imports device stats before emitting syncPlanned().
     void setSyncSettings(const QString& deviceKey, const QString& name, const mampod::SyncSettings& settings);
-    void readSyncSettings(const QString& deviceKey);
+    void readSyncSettings(const QString& deviceKey, bool forSummary = false);
+    void setSummaryConversion(const QString& deviceKey, const QString& name, bool convert, int bitrate);
     void planSync(const mampod::SnapshotPtr& ipod, const mampod::AddOptions& options, bool onConnect = false);
     // Stores links: adopted songs when a sync starts, then DeviceSession::syncSaved().
     void finishSync(const QString& deviceKey, const QList<mampod::SyncPlaylistLink>& playlistLinks);
@@ -127,6 +128,7 @@ Q_SIGNALS:
     void syncPlanned(const mampod::SyncSettings& settings, const mampod::SyncPlan& plan, const mampod::SyncJob& job,
                      const QList<mampod::SyncLink>& adopted);
     void syncLinksFailed(const QString& error);
+    void summarySettingsRead(const QString& deviceKey, const mampod::SyncSettings& settings);
     void syncSettingsRead(const QString& deviceKey, const mampod::SyncSettings& settings);
 
 private:

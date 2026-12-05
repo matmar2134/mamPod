@@ -118,6 +118,9 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     m_elapsed->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
     QSettings settings;
+    m_queue.setShuffle(settings.value(QStringLiteral("player/shuffle"), false).toBool());
+    m_queue.setRepeat(static_cast<PlaybackQueue::Repeat>(
+        qBound(0, settings.value(QStringLiteral("player/repeat"), 0).toInt(), 2)));
     m_volume->setRange(0, 100);
     m_volume->setValue(settings.value(QStringLiteral("player/volume"), 80).toInt());
     m_volume->setMaximumWidth(110);
@@ -220,11 +223,13 @@ void NowPlayingBar::playQueue(const QVector<Track>& queue, int start, const QStr
 void NowPlayingBar::setShuffle(bool enabled) {
     if (shuffled() == enabled) return;
     m_queue.setShuffle(enabled);
+    QSettings().setValue(QStringLiteral("player/shuffle"), enabled);
     Q_EMIT playbackOptionsChanged();
 }
 
 void NowPlayingBar::cycleRepeat() {
     m_queue.setRepeat(static_cast<PlaybackQueue::Repeat>((int(repeat()) + 1) % 3));
+    QSettings().setValue(QStringLiteral("player/repeat"), int(repeat()));
     Q_EMIT playbackOptionsChanged();
 }
 

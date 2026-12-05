@@ -54,7 +54,7 @@ bool saveArtworkJpeg(const QImage& image, const QString& path, QString* error) {
     return false;
 }
 
-QStringList folderArtworkFiles(const QString& folder) {
+QStringList folderArtworkFiles(const QString& folder, int minimumSide) {
     struct Match {
         QString path;
         int preference;
@@ -70,7 +70,7 @@ QStringList folderArtworkFiles(const QString& folder) {
             || !extensions.contains(file.suffix().toCaseFolded()))
             continue;
         const QImage image(file.absoluteFilePath());
-        if (image.width() >= 50 && image.height() >= 50)
+        if (image.width() >= minimumSide && image.height() >= minimumSide)
             matches.append({file.absoluteFilePath(), int(preference < 0 ? names.size() : preference),
                             qint64(image.width()) * image.height()});
     }

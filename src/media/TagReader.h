@@ -41,6 +41,7 @@ quint32 soundCheckValue(std::optional<double> gainDb);
 class TagReader {
 public:
     static QString mp4AudioType(const QString& path);
+    static QByteArray readArtwork(const QString& path);
     static bool read(const QString& path, AudioTags* tags, QString* error = nullptr);
 };
 

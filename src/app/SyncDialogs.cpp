@@ -1,6 +1,8 @@
 #include "app/SyncDialogs.h"
 
 #include <QCheckBox>
+#include <QComboBox>
+#include <QHBoxLayout>
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QLineEdit>
@@ -75,6 +77,8 @@ SyncSettingsDialog::SyncSettingsDialog(const QString& deviceName, const IpodSnap
       m_selected(new QRadioButton(tr("Selected playlists, artists, albums and genres"), this)),
       m_removeUnknown(new QCheckBox(tr("Remove songs that aren't in my library"), this)),
       m_syncOnConnect(new QCheckBox(tr("Offer to sync when this iPod connects"), this)),
+      m_convertLosslessToAac(new QCheckBox(tr("Convert lossless songs to AAC to save space"), this)),
+      m_losslessAacBitrate(new QComboBox(this)),
       m_playlists(new QListWidget(this)),
       m_artists(new QListWidget(this)),
       m_albums(new QListWidget(this)),
@@ -154,6 +158,23 @@ SyncSettingsDialog::SyncSettingsDialog(const QString& deviceName, const IpodSnap
     m_syncOnConnect->setObjectName(QStringLiteral("syncOnConnect"));
     m_syncOnConnect->setChecked(settings.syncOnConnect);
     layout->addWidget(m_syncOnConnect);
+
+    m_convertLosslessToAac->setObjectName(QStringLiteral("convertLosslessToAac"));
+    m_convertLosslessToAac->setChecked(settings.convertLosslessToAac);
+    layout->addWidget(m_convertLosslessToAac);
+    auto* bitrateRow = new QHBoxLayout;
+    auto* bitrateLabel = new QLabel(tr("AAC bitrate"), this);
+    bitrateLabel->setBuddy(m_losslessAacBitrate);
+    m_losslessAacBitrate->setObjectName(QStringLiteral("losslessAacBitrate"));
+    for (int kbps : {128, 192, 256, 320}) m_losslessAacBitrate->addItem(tr("%1 kbps").arg(kbps), kbps);
+    const int bitrateIndex = m_losslessAacBitrate->findData(settings.losslessAacBitrateKbps);
+    m_losslessAacBitrate->setCurrentIndex(bitrateIndex >= 0 ? bitrateIndex : m_losslessAacBitrate->findData(256));
+    m_losslessAacBitrate->setEnabled(settings.convertLosslessToAac);
+    connect(m_convertLosslessToAac, &QCheckBox::toggled, m_losslessAacBitrate, &QWidget::setEnabled);
+    bitrateRow->addWidget(bitrateLabel);
+    bitrateRow->addWidget(m_losslessAacBitrate);
+    bitrateRow->addStretch();
+    layout->addLayout(bitrateRow);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
@@ -166,6 +187,8 @@ SyncSettings SyncSettingsDialog::settings() const {
     if (m_selected->isChecked()) settings.mode = SyncMode::Selected;
     settings.removeUnknown = m_removeUnknown->isChecked();
     settings.syncOnConnect = m_syncOnConnect->isChecked();
+    settings.convertLosslessToAac = m_convertLosslessToAac->isChecked();
+    settings.losslessAacBitrateKbps = m_losslessAacBitrate->currentData().toInt();
     settings.playlists = checkedChoices<quint64>(m_playlists);
     settings.artists = checkedChoices<QString>(m_artists);
     settings.albums = checkedChoices<QString>(m_albums);
@@ -200,13 +223,24 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
     if (!plan.removeUnknown.isEmpty()) {
         group(tr("Not from your library — will be removed"), plan.removeUnknown, ipodSongs)->setExpanded(true);
     }
-    QList<quint64> alreadyOnIpod, changedFiles, tagUpdates;
-    for (const auto& adoption : plan.adopt) alreadyOnIpod.append(adoption.ipodTrackId);
-    for (const auto& link : plan.updateFiles) changedFiles.append(link.libraryTrackId);
+    QList<quint64> alreadyOnIpod, changedFiles, toAac, toLossless, tagUpdates;
+    for (const auto& adoption : plan.adopt) {
+        if (!plan.conversionUpdates.contains(adoption.libraryTrackId)) alreadyOnIpod.append(adoption.ipodTrackId);
+    }
+    for (const auto& link : plan.updateFiles) {
+        const auto conversion = plan.conversionUpdates.constFind(link.libraryTrackId);
+        if (conversion == plan.conversionUpdates.cend()) changedFiles.append(link.libraryTrackId);
+        else if (*conversion) toAac.append(link.libraryTrackId);
+        else toLossless.append(link.libraryTrackId);
+    }
     for (const auto& edit : plan.updateInfo) tagUpdates.append(edit.trackIds);
     group(tr("To add"), plan.add, librarySongs);
     group(tr("Already on the iPod — won't be copied again"), alreadyOnIpod, ipodSongs);
     group(tr("Changed files to replace"), changedFiles, librarySongs);
+    if (auto* groupItem = group(tr("Will be converted to AAC"), toAac, librarySongs))
+        groupItem->setExpanded(true);
+    if (auto* groupItem = group(tr("Will be copied as lossless"), toLossless, librarySongs))
+        groupItem->setExpanded(true);
     group(tr("Tag and artwork updates"), tagUpdates, ipodSongs);
     QList<quint64> statsUpdates;
     for (const auto& edit : plan.updateStats) statsUpdates.append(edit.trackIds);
@@ -243,6 +277,11 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
     const QString space = tr("%1 needed · %2 free")
         .arg(locale.formattedDataSize(needed), locale.formattedDataSize(plan.freeBytes));
     layout->addWidget(new QLabel(space, this));
+    if (plan.conversionBytesSaved != 0) {
+        const QString estimate = plan.conversionBytesSaved > 0
+            ? tr("Format changes save about %1") : tr("Format changes need about %1 more");
+        layout->addWidget(new QLabel(estimate.arg(locale.formattedDataSize(qAbs(plan.conversionBytesSaved))), this));
+    }
     auto* bar = new QProgressBar(this);
     bar->setAccessibleName(space);
     bar->setTextVisible(false);

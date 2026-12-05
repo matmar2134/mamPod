@@ -1362,7 +1362,18 @@ void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, co
 
     beginBusy(description, !changes.addFiles.isEmpty());
     m_saveTimer.start();
-    QMetaObject::invokeMethod(m_session, [s = m_session, changes, description] { s->applyChanges(changes, description); });
+    if (!changes.addFiles.isEmpty()) {
+        QMetaObject::invokeMethod(m_library, [library = m_library, session = m_session,
+                                              key = snapshot->device.backupKey,
+                                              transfer = ChangeSet(changes), description]() mutable {
+            transfer.addOptions = library->deviceAddOptions(key, transfer.addOptions);
+            QMetaObject::invokeMethod(session, [session, transfer = std::move(transfer), description] {
+                session->applyChanges(transfer, description);
+            });
+        });
+    } else {
+        QMetaObject::invokeMethod(m_session, [s = m_session, changes, description] { s->applyChanges(changes, description); });
+    }
 }
 
 void MainWindow::beginBusy(const QString& message, bool cancellable) {
@@ -2145,7 +2156,8 @@ void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan,
     const auto library = m_librarySnapshot;
     int answer = QDialog::Rejected;
     bool review = true;
-    if (onConnect && plan.removeUnknown.isEmpty()) {
+    if (onConnect && plan.removeUnknown.isEmpty() && plan.conversionUpdates.isEmpty() &&
+        !plan.conversionBytesSaved) {
         QString summary = tr("%1 to add, %2 to remove")
                               .arg(plan.add.size()).arg(plan.remove.size());
         if (!plan.updateFiles.isEmpty() || !plan.updateInfo.isEmpty())
@@ -2181,8 +2193,12 @@ void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan,
     if (!job.isEmpty() && !confirmFirstWrite()) return;
     if (ipod != m_deviceSnapshot || library != m_librarySnapshot || !m_syncAction->isEnabled()) return;
 
+    const quint64 playing = m_player->currentTrackId();
     if (m_player->mountPoint() == ipod->device.mountPoint &&
-        job.removeTracks.contains(m_player->currentTrackId())) m_player->stop();
+        (job.removeTracks.contains(playing) ||
+         std::any_of(job.replacements.begin(), job.replacements.end(), [playing](const SyncReplacement& replacement) {
+             return replacement.link.ipodTrackId == playing;
+         }))) m_player->stop();
     m_syncRunning = true;
     const QString message = tr("Syncing iPod…");
     beginBusy(message, true);

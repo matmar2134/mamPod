@@ -1,7 +1,5 @@
 #include "media/Transcoder.h"
 
-#include "media/TagReader.h"
-
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
@@ -43,11 +41,22 @@ bool Transcoder::isSupportedInput(const QString& path) {
     return nativeSuffixes().contains(s) || convertSuffixes().contains(s);
 }
 
-bool Transcoder::isLossless(const QString& path) {
+bool Transcoder::isLossless(const QString& path, const QString& audioType) {
     static const QStringList lossless{QStringLiteral("flac"), QStringLiteral("ape"), QStringLiteral("wv"),
                                       QStringLiteral("alac"), QStringLiteral("wav"), QStringLiteral("aif"),
                                       QStringLiteral("aiff"), QStringLiteral("tta"), QStringLiteral("dsf")};
-    return lossless.contains(suffixOf(path));
+    return audioType == u"Apple Lossless audio file" || lossless.contains(suffixOf(path));
+}
+
+AudioConversion Transcoder::conversionFor(const QString& path, const QString& audioType,
+                                         int sampleRate, const AddOptions& options) {
+    if (!isSupportedInput(path)) return {};
+    const bool lossless = isLossless(path, audioType);
+    if (lossless && options.losslessAacBitrateKbps > 0)
+        return {AudioTarget::Aac, options.losslessAacBitrateKbps, options.losslessAacBitrateKbps};
+    if (isNativeFormat(path) && sampleRate <= 48000) return {};
+    if (lossless && options.losslessTarget == LosslessTarget::Alac) return {AudioTarget::Alac};
+    return {AudioTarget::Aac, options.aacBitrateKbps};
 }
 
 QStringList Transcoder::inputFilters() {
@@ -118,31 +127,27 @@ std::optional<double> Transcoder::analyzeVolume(const QString& input, const std:
     return -18.0 - match.captured(1).toDouble();
 }
 
-QString Transcoder::convert(const QString& input, const QString& outputDir, const AddOptions& options,
-                            QString* error) {
+QString Transcoder::convert(const QString& input, const QString& outputDir, const AudioConversion& conversion,
+                            int sampleRate, QString* error) {
     const QString ffmpeg = ffmpegPath();
     if (ffmpeg.isEmpty()) {
         if (error) *error = QStringLiteral("ffmpeg was not found, so this format cannot be converted");
         return {};
     }
 
-    AudioTags tags;
-    TagReader::read(input, &tags);
-
-    const bool alac = isLossless(input) && options.losslessTarget == LosslessTarget::Alac;
     QStringList args{QStringLiteral("-nostdin"), QStringLiteral("-hide_banner"), QStringLiteral("-v"),
                      QStringLiteral("error"),    QStringLiteral("-y"),           QStringLiteral("-i"),
                      input,                      QStringLiteral("-map"),         QStringLiteral("0:a:0"),
                      QStringLiteral("-vn"),      QStringLiteral("-map_metadata"), QStringLiteral("0")};
     // The iPod classic plays up to 48 kHz; resample anything higher.
-    if (tags.sampleRate > 48000) args << QStringLiteral("-ar") << QStringLiteral("44100");
-    if (alac) {
+    if (sampleRate > 48000) args << QStringLiteral("-ar") << QStringLiteral("44100");
+    if (conversion.target == AudioTarget::Alac) {
         // iPod ALAC: 16-bit.
         args << QStringLiteral("-c:a") << QStringLiteral("alac") << QStringLiteral("-sample_fmt")
              << QStringLiteral("s16p");
     } else {
         args << QStringLiteral("-c:a") << QStringLiteral("aac") << QStringLiteral("-b:a")
-             << QStringLiteral("%1k").arg(options.aacBitrateKbps);
+             << QStringLiteral("%1k").arg(conversion.bitrateKbps);
     }
     // At most two channels.
     args << QStringLiteral("-ac") << QStringLiteral("2");

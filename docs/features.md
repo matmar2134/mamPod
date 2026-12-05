@@ -48,6 +48,7 @@
 ## Managing music on the iPod
 
 - **Add songs** from a menu or by dragging files and folders onto the window. Tags and embedded cover art are read automatically, and songs already on the iPod are skipped.
+- **Save space with AAC.** In **Device → Sync Settings…**, choose to convert lossless songs to AAC when copying them to this iPod. The library keeps the originals. The sync preview lists replacements and estimates the space saved or needed. This also works in Manual mode for songs copied from the library. Turn it off and sync again to use the usual formats from Preferences.
 - **Automatic conversion** of formats the iPod can't play (FLAC, Ogg Vorbis, Opus, WMA, APE, WavPack and more) to Apple Lossless or AAC. Hi-res files (above 48 kHz) become iPod-compatible files too.
 - **Several songs are converted at once**, one per physical core by default. Converted files are kept (up to 5 GB by default), so adding a song again doesn't convert it again.
 - **Edit song info** for one song or many at once: title, artist, album artist, album, genre, composer, comment, year, track and disc numbers, rating, compilation and artwork. With several songs selected, only the fields you change are applied. Most fields can also be edited in the table with F2.

@@ -78,7 +78,8 @@ QString fileTypeFor(const QString& path, const AudioTags& tags) {
     if (suffix == u"aif" || suffix == u"aiff") return QStringLiteral("AIFF audio file");
     if (suffix == u"m4p") return QStringLiteral("Protected AAC audio file");
     if (isVideoFile(path)) return QStringLiteral("MPEG-4 video file");
-    // M4A holds either AAC or Apple Lossless; lossless has a high bitrate.
+    if (!tags.mp4AudioType.isEmpty()) return tags.mp4AudioType;
+    // Fall back to bitrate when the codec could not be read.
     if (tags.bitrateKbps > 400) return QStringLiteral("Apple Lossless audio file");
     return QStringLiteral("AAC audio file");
 }
@@ -206,6 +207,8 @@ struct PreparedFile {
     QString key;                 // duplicateKey()
     QString fileToCopy;
     bool temporaryCopy = false;  // fileToCopy must be deleted afterwards
+    AudioConversion conversion;
+    int sourceSampleRate = 0;
 };
 
 PreparedFile prepareFile(const QString& source, const AddOptions& options, const QString& workDir,
@@ -225,18 +228,23 @@ PreparedFile prepareFile(const QString& source, const AddOptions& options, const
         return p;
     }
     p.fileToCopy = source;
-    // Convert anything the iPod cannot play, including hi-res files.
-    if (!Transcoder::isNativeFormat(source) || p.tags.sampleRate > 48000) {
+    p.sourceSampleRate = p.tags.sampleRate;
+    p.conversion = Transcoder::conversionFor(source, p.tags.mp4AudioType, p.sourceSampleRate, options);
+    if (p.conversion.target != AudioTarget::Copy) {
         if (workDir.isEmpty()) {
             p.error = DeviceSession::tr("no temporary folder for conversion");
             return p;
         }
         bool fromCache = false;
-        p.fileToCopy = ConversionCache::convert(source, options, workDir, &p.temporaryCopy, &fromCache, &p.error);
+        p.fileToCopy = ConversionCache::convert(source, p.conversion, p.sourceSampleRate,
+                                               options.conversionCacheBytes, workDir,
+                                               &p.temporaryCopy, &fromCache, &p.error);
         if (p.fileToCopy.isEmpty()) {
             if (p.error.isEmpty()) p.error = DeviceSession::tr("conversion failed");
             return p;
         }
+        p.tags.mp4AudioType = p.conversion.target == AudioTarget::Alac
+                                  ? QStringLiteral("Apple Lossless audio file") : QStringLiteral("AAC audio file");
         AudioTags converted;
         if (TagReader::read(p.fileToCopy, &converted)) {
             p.tags.bitrateKbps = converted.bitrateKbps;
@@ -478,7 +486,7 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
             if (run.idsByFile[i] == 0) continue;
             const QFileInfo source(changes.addFiles[i]);
             linked.append({run.idsByFile[i], changes.addLibraryIds[i], source.size(),
-                           source.lastModified().toMSecsSinceEpoch()});
+                           source.lastModified().toMSecsSinceEpoch(), 0, 0, 0, false, run.losslessAacBitrates[i]});
         }
         if (!linked.isEmpty()) Q_EMIT syncSaved(m_snapshot->device.backupKey, linked, {});
     }
@@ -582,6 +590,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
                                        const QList<std::optional<double>>& volumeGains) {
     QList<quint64> added;
     run.idsByFile.resize(files.size());
+    run.losslessAacBitrates.resize(files.size());
     run.existingByFile.resize(files.size());
     if (files.isEmpty()) return added;
 
@@ -656,9 +665,15 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
         }
         // A cached conversion can be trimmed away while it waits: convert again.
         if (!QFileInfo::exists(p.fileToCopy)) {
+            if (p.conversion.target == AudioTarget::Copy) {
+                result->warnings << tr("%1: the source file is missing").arg(name);
+                continue;
+            }
             QString error;
             bool fromCache = false;
-            p.fileToCopy = ConversionCache::convert(source, options, workPath, &p.temporaryCopy, &fromCache, &error);
+            p.fileToCopy = ConversionCache::convert(source, p.conversion, p.sourceSampleRate,
+                                                   options.conversionCacheBytes, workPath,
+                                                   &p.temporaryCopy, &fromCache, &error);
             if (p.fileToCopy.isEmpty()) {
                 result->warnings << tr("%1: %2").arg(name, error);
                 continue;
@@ -735,6 +750,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
             result->warnings << tr("%1: could not set artwork").arg(name);
         if (p.temporaryCopy) QFile::remove(p.fileToCopy);
         run.idsByFile[next] = t->dbid;
+        run.losslessAacBitrates[next] = p.conversion.losslessAacBitrateKbps;
     }
     run.processed = next;
 
@@ -850,7 +866,8 @@ void DeviceSession::sync(const SyncJob& job) {
             if (run.idsByFile[i] == 0) continue;
             const int index = start + i;
             if (index < replacementCount) {
-                const SyncLink& link = job.replacements[index].link;
+                SyncLink link = job.replacements[index].link;
+                link.losslessAacBitrateKbps = run.losslessAacBitrates[i];
                 linked.append(link);
                 tracksByLibrary.insert(link.libraryTrackId, link.ipodTrackId);
                 ++replaced;
@@ -867,7 +884,7 @@ void DeviceSession::sync(const SyncJob& job) {
                 if (a.lastSkipped.isValid()) track->last_skipped = a.lastSkipped.toSecsSinceEpoch();
             }
             linked.append({run.idsByFile[i], a.libraryTrackId, a.sourceSize, a.sourceModifiedMs,
-                           a.playCount, a.skipCount, a.rating});
+                           a.playCount, a.skipCount, a.rating, false, run.losslessAacBitrates[i]});
             tracksByLibrary.insert(a.libraryTrackId, run.idsByFile[i]);
         }
         outOfSpace = run.outOfSpace;

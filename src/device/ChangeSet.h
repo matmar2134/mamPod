@@ -69,6 +69,8 @@ struct AddOptions {
     qint64 conversionCacheBytes = 0;
     // Songs converted at the same time (0 = CpuInfo::defaultConversionThreads()).
     int conversionThreads = 0;
+    // Per-iPod AAC bitrate for lossless sources. Zero uses the usual add policy.
+    int losslessAacBitrateKbps = 0;
     bool setSoundCheck = true;
 };
 

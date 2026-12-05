@@ -97,6 +97,7 @@ public Q_SLOTS:
     void requestArtwork(quint64 trackId, int size);
     void applyChanges(const mampod::ChangeSet& changes, const QString& description);
 
+    AddOptions deviceAddOptions(const QString& deviceKey, const AddOptions& options) const;
     bool importDeviceStats(const mampod::SnapshotPtr& ipod);
     // Imports device stats before emitting syncPlanned().
     void setSyncSettings(const QString& deviceKey, const QString& name, const mampod::SyncSettings& settings);

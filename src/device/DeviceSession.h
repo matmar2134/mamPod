@@ -103,6 +103,7 @@ private:
     // after the deadline, and how far it got.
     struct AddRun {
         QVector<quint64> idsByFile;
+        QVector<int> losslessAacBitrates;
         QStringList copiedFiles;
         QStringList retiredFiles;
         // Files skipped because the song is already on the iPod: that song.

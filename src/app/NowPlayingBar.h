@@ -10,6 +10,7 @@
 class QAudioOutput;
 class QFrame;
 class QLabel;
+class QListWidget;
 class QMediaPlayer;
 class QSlider;
 class QToolButton;
@@ -59,6 +60,8 @@ private:
     void setCardText(const QString& title, const QString& subtitle);
     void elideCardText();
     void updateIcons();
+    void refreshQueue();
+    void showQueue();
     void updateCover();
     static QString formatTime(qint64 ms);
 
@@ -67,6 +70,12 @@ private:
     QToolButton* m_prev;
     QToolButton* m_play;
     QToolButton* m_next;
+    QToolButton* m_shuffleButton;
+    QToolButton* m_repeatButton;
+    QToolButton* m_queueButton;
+    QFrame* m_queuePopup = nullptr;
+    QListWidget* m_queueList = nullptr;
+    QLabel* m_clearQueue = nullptr;
     QFrame* m_card;
     QLabel* m_cover;
     QLabel* m_title;

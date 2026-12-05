@@ -60,7 +60,6 @@ Roughly in order. Suggestions are welcome in [Issues](https://github.com/matmar2
 - **Identify untagged songs** by their sound, with AcoustID, for files with no usable tags.
 - **Sound Check:** even out volume between songs on the iPod, using ReplayGain tags or by measuring the songs.
 - **Save space on the iPod:** optionally convert lossless songs to AAC when copying them to the iPod, while the library keeps the originals.
-- **Update notices:** tell you when a new version of mamPod is out.
 - **Browse by album:** an album grid and an artist/album column browser beside the song list.
 - **Organize the library folder:** optionally rename and move music files into `Artist/Album/01 Title` folders.
 - **Scrobbling:** send plays straight to Last.fm and ListenBrainz.

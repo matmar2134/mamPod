@@ -194,6 +194,11 @@ private:
     int panelWidth() const { return qMax(1, viewport()->width() - 2 * gap); }
     int coverSize() const { return qMin(m_owner->m_coverSize, panelWidth()); }
     int columns() const { return qMax(1, (panelWidth() + gap) / (coverSize() + gap)); }
+    int columnLeft(int column) const {
+        const int count = columns();
+        const int unused = panelWidth() - count * coverSize() - (count - 1) * gap;
+        return gap + column * (coverSize() + gap) + (count > 1 ? column * unused / (count - 1) : 0);
+    }
     int textHeight() const { return fontMetrics().height() + 2; }
     int rowHeight() const { return coverSize() + 2 * textHeight() + gap + 4; }
 
@@ -207,7 +212,7 @@ private:
         int y = gap + (index / columns()) * rowHeight();
         if (panel >= 0 && y >= panel)
             y += caretHeight + m_panelHeight + gap;
-        const int x = gap + (index % columns()) * (coverSize() + gap);
+        const int x = columnLeft(index % columns());
         return {x, y - verticalScrollBar()->value(), coverSize(), rowHeight() - gap};
     }
 
@@ -217,8 +222,7 @@ private:
     }
 
     int hit(const QPoint& pos) const {
-        const int column = (pos.x() - gap) / (coverSize() + gap);
-        if (pos.x() < gap || column >= columns()) return -1;
+        if (pos.x() < gap || pos.x() >= viewport()->width() - gap) return -1;
         int y = pos.y() + verticalScrollBar()->value();
         const int panel = panelTop();
         if (panel >= 0 && y >= panel) {
@@ -226,8 +230,12 @@ private:
             if (y < panel) return -1;
         }
         if (y < gap) return -1;
-        const int index = ((y - gap) / rowHeight()) * columns() + column;
-        return index < m_owner->m_visible.size() && tileRect(index).contains(pos) ? index : -1;
+        const int count = columns();
+        const int first = ((y - gap) / rowHeight()) * count;
+        const int last = qMin(first + count, m_owner->m_visible.size());
+        for (int index = first; index < last; ++index)
+            if (tileRect(index).contains(pos)) return index;
+        return -1;
     }
 
     template<typename Visitor>

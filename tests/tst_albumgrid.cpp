@@ -43,6 +43,14 @@ QWidget* tiles(AlbumGridView& view) {
     return view.findChild<QWidget*>(QStringLiteral("albumTiles"));
 }
 
+QPoint secondCoverPoint(QWidget* grid, int x, int y) {
+    constexpr int margin = 12;
+    constexpr int cover = 120;
+    const int span = grid->width() - 2 * margin - cover;
+    const int intervals = span / (cover + margin);
+    return QPoint(margin + span / intervals + x, y);
+}
+
 AlbumDetailWidget* detail(AlbumGridView& view) {
     return view.findChild<AlbumDetailWidget*>();
 }
@@ -120,16 +128,16 @@ void AlbumGridTest::inlinePanelReflows() {
     AlbumGridView view(nullptr);
     prepare(view);
     QWidget* grid = tiles(view);
-    QTest::mouseClick(grid, Qt::LeftButton, {}, QPoint(168, 40));
+    QTest::mouseClick(grid, Qt::LeftButton, {}, secondCoverPoint(grid, 24, 40));
     QCOMPARE(view.selectedTrackIds(), (QList<quint64>{1, 2, 7}));
     QVERIFY(detail(view)->isVisible());
     QCOMPARE(detail(view)->parentWidget(), grid);
     QCOMPARE(detail(view)->width(), grid->width() - 24);
     const int firstRowPanel = detail(view)->y();
     QVERIFY(firstRowPanel > 132);
-    QTest::mouseClick(grid, Qt::LeftButton, {}, QPoint(168, 40));
+    QTest::mouseClick(grid, Qt::LeftButton, {}, secondCoverPoint(grid, 24, 40));
     QVERIFY(!detail(view)->isVisible());
-    QTest::mouseClick(grid, Qt::LeftButton, {}, QPoint(168, 40));
+    QTest::mouseClick(grid, Qt::LeftButton, {}, secondCoverPoint(grid, 24, 40));
     view.resize(225, 700);
     QCoreApplication::processEvents();
     QVERIFY(detail(view)->y() > firstRowPanel + 120);
@@ -151,15 +159,15 @@ void AlbumGridTest::pageAndActions() {
     QSignalSpy artwork(&view, &AlbumGridView::findArtworkRequested);
 
     auto* grid = tiles(view);
-    QTest::mouseDClick(grid, Qt::LeftButton, {}, QPoint(168, 40));
+    QTest::mouseDClick(grid, Qt::LeftButton, {}, secondCoverPoint(grid, 24, 40));
     QCOMPARE(play.size(), 1);
     QCOMPARE(play.takeFirst().at(0).value<QList<quint64>>(), (QList<quint64>{1, 2, 7}));
-    QTest::mouseMove(grid, QPoint(229, 107));
-    QTest::mouseClick(grid, Qt::LeftButton, {}, QPoint(229, 107));
+    QTest::mouseMove(grid, secondCoverPoint(grid, 85, 107));
+    QTest::mouseClick(grid, Qt::LeftButton, {}, secondCoverPoint(grid, 85, 107));
     QCOMPARE(play.size(), 1);
     play.clear();
 
-    QTest::mouseClick(grid, Qt::LeftButton, {}, QPoint(168, 40));
+    QTest::mouseClick(grid, Qt::LeftButton, {}, secondCoverPoint(grid, 24, 40));
     QVERIFY(!grid->isVisible());
     QVERIFY(detail(view)->isVisible());
     QVERIFY(detail(view)->height() >= detail(view)->heightForWidth(detail(view)->width()));
@@ -185,7 +193,7 @@ void AlbumGridTest::pageAndActions() {
     click(QStringLiteral("backToAlbums"));
     QVERIFY(grid->isVisible());
     QVERIFY(!detail(view)->isVisible());
-    const QPoint tile(168, 40);
+    const QPoint tile = secondCoverPoint(grid, 24, 40);
     QContextMenuEvent coverMenu(QContextMenuEvent::Mouse, tile, grid->mapToGlobal(tile));
     QApplication::sendEvent(grid, &coverMenu);
     QCOMPARE(menu.size(), 2);
@@ -195,7 +203,8 @@ void AlbumGridTest::pageAndActions() {
 void AlbumGridTest::trackSelectionAndPlayback() {
     AlbumGridView view(nullptr);
     prepare(view, 800);
-    QTest::mouseClick(tiles(view), Qt::LeftButton, {}, QPoint(168, 40));
+    auto* grid = tiles(view);
+    QTest::mouseClick(grid, Qt::LeftButton, {}, secondCoverPoint(grid, 24, 40));
     auto* tracks = detail(view)->findChild<QListWidget*>();
     QVERIFY(tracks->isVisible());
     QCoreApplication::processEvents();

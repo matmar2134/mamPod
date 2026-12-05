@@ -1,4 +1,4 @@
-﻿#include "app/AlbumCategoryPage.h"
+#include "app/AlbumCategoryPage.h"
 #include "app/MainWindow.h"
 
 #include "app/BackupsDialog.h"
@@ -445,6 +445,9 @@ void MainWindow::buildMenus() {
     playlist->addAction(m_renamePlaylistAction);
     playlist->addAction(m_deletePlaylistAction);
 
+    buildViewMenu();
+    m_controlsMenu = menuBar()->addMenu(tr("&Controls"));
+    m_controlsMenu->setObjectName(QStringLiteral("playbackControlsMenu"));
     QMenu* device = menuBar()->addMenu(tr("&Device"));
     device->addAction(m_reloadAction);
     device->addAction(m_renameDeviceAction);
@@ -457,7 +460,6 @@ void MainWindow::buildMenus() {
     device->addSeparator();
     device->addAction(m_ejectAction);
 
-    buildViewMenu();
 
     QMenu* help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("&Getting Started"), this, [] {
@@ -660,11 +662,7 @@ void MainWindow::buildUi() {
         showArtworkFor(selected ? selected->id : (playingHere ? m_player->currentTrackId() : 0));
     });
 
-    // Table-only shortcuts, so typing in the search box is unaffected.
-    auto* playPause = new QAction(this);
-    playPause->setShortcut(Qt::Key_Space);
-    playPause->setShortcutContext(Qt::WidgetShortcut);
-    m_table->addAction(playPause);
+    // Table-only shortcut for playing the selected song.
     auto* enter = new QAction(this);
     enter->setShortcuts({Qt::Key_Return, Qt::Key_Enter});
     enter->setShortcutContext(Qt::WidgetShortcut);
@@ -767,7 +765,30 @@ void MainWindow::buildUi() {
     // The playing song's cover and title sit at the bottom of the sidebar.
     if (auto* sidebarLayout = qobject_cast<QVBoxLayout*>(m_playlists->parentWidget()->layout()))
         sidebarLayout->addWidget(m_player->infoCard());
-    connect(playPause, &QAction::triggered, m_player, &NowPlayingBar::togglePlayPause);
+    const auto addPlaybackAction = [this](const QString& label, const QKeySequence& shortcut, auto slot) {
+        auto* action = m_controlsMenu->addAction(label, m_player, slot);
+        action->setShortcut(shortcut);
+        addAction(action);
+    };
+    addPlaybackAction(tr("Play/Pause"), Qt::Key_Space, &NowPlayingBar::togglePlayPause);
+    addPlaybackAction(tr("Next"), QKeySequence(Qt::CTRL | Qt::Key_Right), &NowPlayingBar::next);
+    addPlaybackAction(tr("Previous"), QKeySequence(Qt::CTRL | Qt::Key_Left), &NowPlayingBar::previous);
+    m_controlsMenu->addSeparator();
+    auto* shuffle = m_controlsMenu->addAction(tr("Shuffle"), m_player, &NowPlayingBar::setShuffle);
+    shuffle->setObjectName(QStringLiteral("shufflePlaybackAction"));
+    shuffle->setCheckable(true);
+    auto* repeat = m_controlsMenu->addAction(tr("Repeat"), m_player, &NowPlayingBar::cycleRepeat);
+    repeat->setObjectName(QStringLiteral("repeatPlaybackAction"));
+    repeat->setCheckable(true);
+    const auto updatePlaybackMenu = [this, shuffle, repeat] {
+        shuffle->setChecked(m_player->shuffled());
+        const auto mode = m_player->repeat();
+        repeat->setChecked(mode != PlaybackQueue::Repeat::Off);
+        repeat->setText(mode == PlaybackQueue::Repeat::One ? tr("Repeat One")
+                        : mode == PlaybackQueue::Repeat::All ? tr("Repeat All") : tr("Repeat Off"));
+    };
+    connect(m_player, &NowPlayingBar::playbackOptionsChanged, this, updatePlaybackMenu);
+    updatePlaybackMenu();
     connect(m_player, &NowPlayingBar::currentTrackChanged, this, [this](quint64 id) {
         if (m_snapshot && m_player->mountPoint() == m_snapshot->device.mountPoint &&
             !m_table->selectionModel()->hasSelection() && id != 0) showArtworkFor(id);
@@ -3049,8 +3070,17 @@ void MainWindow::showTrackMenu(const QPoint& pos) {
 }
 
 void MainWindow::showTrackMenuAt(const QPoint& globalPos) {
+    if (!m_snapshot) return;
     QMenu menu(this);
     menu.addAction(m_playAction);
+    const auto tracks = selectedTracks();
+    const auto mountPoint = m_snapshot->device.mountPoint;
+    menu.addAction(tr("Play Next"), this, [this, tracks, mountPoint] {
+        m_player->enqueue(tracks, mountPoint, true);
+    })->setEnabled(!tracks.isEmpty());
+    menu.addAction(tr("Add to Up Next"), this, [this, tracks, mountPoint] {
+        m_player->enqueue(tracks, mountPoint, false);
+    })->setEnabled(!tracks.isEmpty());
     menu.addAction(m_editAction);
     menu.addSeparator();
 

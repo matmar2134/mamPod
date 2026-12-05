@@ -20,6 +20,7 @@ class QAction;
 class QComboBox;
 class QImage;
 class QLabel;
+class QMenu;
 class QPushButton;
 class QLineEdit;
 class QMenu;
@@ -193,6 +194,7 @@ private:
     BrowseView m_libraryView = BrowseView::Albums;
     BrowseView m_deviceView = BrowseView::DeviceSummary;
     DeviceSummaryPage* m_summaryPage = nullptr;
+    QMenu* m_controlsMenu = nullptr;
     QWidget* m_playlistHeader = nullptr;
     QLabel* m_playlistTitle = nullptr;
     QLabel* m_playlistCount = nullptr;

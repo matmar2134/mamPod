@@ -3,6 +3,7 @@
 #include "app/AlbumGridView.h"
 #include "app/BrowseSettings.h"
 
+class QLabel;
 class QListWidget;
 class QListWidgetItem;
 class QScrollArea;
@@ -35,6 +36,7 @@ private:
     struct Category {
         QString name;
         QList<int> albums;
+        qsizetype songs = 0;
     };
     CoverCache* m_cache;
     BrowseView m_view;
@@ -48,6 +50,8 @@ private:
     qsizetype m_next = 0;
     QListWidget* m_list;
     QScrollArea* m_scroll;
+    QLabel* m_heading;
+    QLabel* m_counts;
     QVBoxLayout* m_layout;
     QPointer<AlbumDetailWidget> m_selected;
     QList<AlbumDetailWidget*> m_details;

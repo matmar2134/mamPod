@@ -4,6 +4,7 @@
 
 #include <QDrag>
 #include <QGridLayout>
+#include <QHelpEvent>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
@@ -13,6 +14,7 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QStyledItemDelegate>
+#include <QToolTip>
 #include <QVBoxLayout>
 
 #include <algorithm>
@@ -26,7 +28,24 @@ enum TrackRole { NumberRole = Qt::UserRole, DurationRole, ArtistRole };
 
 class TrackDelegate : public QStyledItemDelegate {
 public:
-    using QStyledItemDelegate::QStyledItemDelegate;
+    explicit TrackDelegate(bool compact, QObject* parent) : QStyledItemDelegate(parent), m_compact(compact) {}
+
+    bool helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option,
+                   const QModelIndex& index) override {
+        if (!event || event->type() != QEvent::ToolTip) return false;
+        const auto title = index.data().toString();
+        const auto artist = index.data(ArtistRole).toString();
+        const auto full = trackText(index);
+        const int width = titleRect(option, index).width();
+        const auto metrics = option.fontMetrics;
+        if (metrics.horizontalAdvance(m_compact ? full : title) > width ||
+            (!m_compact && metrics.horizontalAdvance(artist) > width)) {
+            QToolTip::showText(event->globalPos(), full.toHtmlEscaped(), view->viewport(), option.rect);
+            return true;
+        }
+        QToolTip::hideText();
+        return false;
+    }
 
     void paint(QPainter* painter, const QStyleOptionViewItem& option,
                const QModelIndex& index) const override {
@@ -53,21 +72,36 @@ public:
         const int durationWidth = option.fontMetrics.horizontalAdvance(duration) + 8;
         const QRect number(row.left() + 4, row.top(), 28, row.height());
         const QRect time(row.right() - durationWidth, row.top(), durationWidth - 4, row.height());
-        const QRect title = row.adjusted(39, 0, -durationWidth - 7, 0);
+        const QRect title = titleRect(option, index);
         painter->setPen(muted);
         painter->drawText(number, Qt::AlignVCenter | Qt::AlignRight, index.data(NumberRole).toString());
         painter->drawText(time, Qt::AlignVCenter | Qt::AlignRight, duration);
-        if (!artist.isEmpty()) {
+        if (!m_compact && !artist.isEmpty()) {
             painter->drawText(title.adjusted(0, title.height() / 2 - 1, 0, 0),
                               Qt::AlignLeft | Qt::AlignVCenter,
                               option.fontMetrics.elidedText(artist, Qt::ElideRight, title.width()));
         }
         painter->setPen(option.palette.color(role));
-        painter->drawText(artist.isEmpty() ? title : title.adjusted(0, 0, 0, -title.height() / 2),
+        painter->drawText(m_compact || artist.isEmpty() ? title : title.adjusted(0, 0, 0, -title.height() / 2),
                           Qt::AlignLeft | Qt::AlignVCenter,
-                          option.fontMetrics.elidedText(index.data().toString(), Qt::ElideRight, title.width()));
+                          option.fontMetrics.elidedText(m_compact ? trackText(index) : index.data().toString(),
+                                                        Qt::ElideRight, title.width()));
         painter->restore();
     }
+
+private:
+    static QString trackText(const QModelIndex& index) {
+        const auto title = index.data().toString();
+        const auto artist = index.data(ArtistRole).toString();
+        return artist.isEmpty() ? title : AlbumDetailWidget::tr("%1 — %2").arg(title, artist);
+    }
+
+    static QRect titleRect(const QStyleOptionViewItem& option, const QModelIndex& index) {
+        const int durationWidth = option.fontMetrics.horizontalAdvance(index.data(DurationRole).toString()) + 8;
+        return option.rect.adjusted(41, 1, -durationWidth - 11, -1);
+    }
+
+    const bool m_compact;
 };
 
 QPushButton* makeButton(const QString& text, const QString& name, QWidget* parent) {
@@ -126,8 +160,8 @@ private:
     AlbumDetailWidget* m_detail;
 };
 
-AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent)
-    : QWidget(parent), m_cache(cache), m_cover(new QLabel(this)), m_title(new QLabel(this)),
+AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool compactTracks)
+    : QWidget(parent), m_compactTracks(compactTracks), m_cache(cache), m_cover(new QLabel(this)), m_title(new QLabel(this)),
       m_meta(new MetaLabel(this)), m_badge(new QLabel(tr("On iPod"), this)),
       m_findArtwork(makeButton(tr("Missing artwork"), QStringLiteral("findAlbumArtwork"), this)),
       m_add(makeButton(tr("Add to iPod"), QStringLiteral("addAlbumToDevice"), this)),
@@ -189,7 +223,7 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent)
     m_tracks->setFrameShape(QFrame::NoFrame);
     m_tracks->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_tracks->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_tracks->setItemDelegate(new TrackDelegate(m_tracks));
+    m_tracks->setItemDelegate(new TrackDelegate(m_compactTracks, m_tracks));
     m_tracks->viewport()->setAutoFillBackground(false);
     m_tracks->setStyleSheet(QStringLiteral("QListWidget { background: transparent; }"));
     layout->addWidget(m_tracks);
@@ -272,8 +306,6 @@ void AlbumDetailWidget::setAlbum(const AlbumGroup& album, const IpodSnapshot& sn
         if (track->trackNumber > 0) item->setData(NumberRole, track->trackNumber);
         item->setData(DurationRole, TrackTableModel::formatLength(track->lengthMs));
         if (compilation) item->setData(ArtistRole, track->artist);
-        item->setToolTip(compilation && !track->artist.isEmpty()
-                        ? tr("%1 — %2").arg(track->title, track->artist) : track->title);
     }
     m_title->setText(album.album);
     QStringList meta;
@@ -393,10 +425,15 @@ void AlbumDetailWidget::updateColors() {
     update();
 }
 
+int AlbumDetailWidget::trackRowHeight() const {
+    const int line = fontMetrics().height();
+    return m_compactTracks ? qMax(25, line + 6) : 2 * line + 6;
+}
+
 int AlbumDetailWidget::heightForWidth(int width) const {
     const int columns = width >= twoColumnWidth ? 2 : 1;
     const int rows = (m_tracks->count() + columns - 1) / columns;
-    const int rowHeight = 2 * fontMetrics().height() + 6;
+    const int rowHeight = trackRowHeight();
     const bool stacked = width < 500;
     const int headerWidth = qMax(1, width - 2 * padding - (stacked ? 0 : m_coverSize + padding));
     const int infoHeight = m_title->heightForWidth(headerWidth) + m_meta->sizeHint().height()
@@ -409,7 +446,7 @@ int AlbumDetailWidget::heightForWidth(int width) const {
 void AlbumDetailWidget::updateTrackLayout(int width) {
     const int columns = width >= twoColumnWidth ? 2 : 1;
     const int rows = (m_tracks->count() + columns - 1) / columns;
-    const int rowHeight = 2 * fontMetrics().height() + 6;
+    const int rowHeight = trackRowHeight();
     const QSize grid(qMax(1, (width - 2 * padding) / columns), rowHeight);
     m_tracks->setGridSize(grid);
     for (int row = 0; row < m_tracks->count(); ++row)

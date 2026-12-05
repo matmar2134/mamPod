@@ -3,6 +3,7 @@
 #include "app/AlbumDetailWidget.h"
 
 #include <QHBoxLayout>
+#include <QLabel>
 #include <QListWidget>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -17,7 +18,7 @@ namespace mampod {
 
 AlbumCategoryPage::AlbumCategoryPage(CoverCache* cache, BrowseView view, QWidget* parent)
     : QWidget(parent), m_cache(cache), m_view(view), m_list(new QListWidget(this)),
-      m_scroll(new QScrollArea(this)) {
+      m_scroll(new QScrollArea(this)), m_heading(new QLabel(this)), m_counts(new QLabel(this)) {
     setObjectName(view == BrowseView::Artists ? QStringLiteral("artistsPage") : QStringLiteral("genresPage"));
     m_list->setAccessibleName(browseViewName(view));
     m_list->setMaximumWidth(240);
@@ -30,7 +31,19 @@ AlbumCategoryPage::AlbumCategoryPage(CoverCache* cache, BrowseView view, QWidget
 
     auto* layout = new QHBoxLayout(this);
     layout->addWidget(m_list);
-    layout->addWidget(m_scroll, 1);
+    auto* right = new QVBoxLayout;
+    QFont headingFont = font();
+    headingFont.setBold(true);
+    headingFont.setPixelSize(22);
+    m_heading->setFont(headingFont);
+    for (auto* label : {m_heading, m_counts}) {
+        label->setTextFormat(Qt::PlainText);
+        label->setWordWrap(true);
+        label->hide();
+        right->addWidget(label);
+    }
+    right->addWidget(m_scroll, 1);
+    layout->addLayout(right, 1);
     connect(m_list, &QListWidget::currentItemChanged, this, &AlbumCategoryPage::selectCategory);
     connect(m_scroll->verticalScrollBar(), &QScrollBar::valueChanged, this, [this](int position) {
         if (position >= m_scroll->verticalScrollBar()->maximum() - m_scroll->viewport()->height())
@@ -43,6 +56,8 @@ void AlbumCategoryPage::setAlbums(const QList<AlbumGroup>& albums, const Snapsho
     m_albums = albums;
     m_categories.clear();
     m_displayedCategory.clear();
+    m_heading->hide();
+    m_counts->hide();
 
     QHash<quint64, const Track*> tracks;
     tracks.reserve(snapshot->tracks.size());
@@ -56,9 +71,10 @@ void AlbumCategoryPage::setAlbums(const QList<AlbumGroup>& albums, const Snapsho
             if (m_view == BrowseView::Artists && name.isEmpty()) name = track->artist.trimmed();
             if (name.isEmpty()) name = m_view == BrowseView::Genres ? tr("Unknown Genre") : tr("Unknown Artist");
             const QString key = name.toCaseFolded();
+            auto& category = m_categories[key];
+            ++category.songs;
             if (seen.contains(key)) continue;
             seen.insert(key);
-            auto& category = m_categories[key];
             if (category.name.isEmpty()) category.name = name;
             category.albums.append(i);
         }
@@ -92,6 +108,7 @@ void AlbumCategoryPage::filter() {
         const auto& category = m_categories.value(key);
         auto* item = new QListWidgetItem(tr("%1 (%2)").arg(category.name).arg(category.albums.size()), m_list);
         item->setData(Qt::UserRole, key);
+        item->setSizeHint(QSize(0, m_list->fontMetrics().height() + 10));
         if (key == remembered) selected = item;
     }
     if (!selected) selected = m_list->item(0);
@@ -109,7 +126,18 @@ void AlbumCategoryPage::selectCategory(QListWidgetItem* item) {
     m_selected.clear();
     for (auto* detail : std::exchange(m_details, {})) delete detail;
     m_next = 0;
-    if (item) m_pending = m_categories.value(key).albums;
+    m_heading->setVisible(item != nullptr);
+    m_counts->setVisible(item != nullptr);
+    if (item) {
+        const auto& category = m_categories.value(key);
+        m_pending = category.albums;
+        m_heading->setText(category.name);
+        const auto albumCount = category.albums.size();
+        const auto songCount = category.songs;
+        m_counts->setText(tr("%1, %2")
+            .arg(albumCount == 1 ? tr("1 album") : tr("%1 albums").arg(albumCount),
+                 songCount == 1 ? tr("1 song") : tr("%1 songs").arg(songCount)));
+    }
     m_scroll->verticalScrollBar()->setValue(0);
     appendAlbums();
     Q_EMIT selectionChanged();
@@ -121,7 +149,7 @@ void AlbumCategoryPage::appendAlbums() {
     const qsizetype end = qMin(m_next + 8, m_pending.size());
     for (; m_next < end; ) {
         const int index = m_pending.at(m_next++);
-        auto* detail = new AlbumDetailWidget(m_cache, m_scroll->widget());
+        auto* detail = new AlbumDetailWidget(m_cache, m_scroll->widget(), true);
         detail->setCoverSize(120);
         detail->setTinted(m_tinted);
         detail->setCanAddToDevice(m_canAdd);

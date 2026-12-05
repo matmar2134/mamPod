@@ -16,7 +16,7 @@ namespace mampod {
 class AlbumDetailWidget : public QWidget {
     Q_OBJECT
 public:
-    explicit AlbumDetailWidget(CoverCache* cache, QWidget* parent = nullptr);
+    explicit AlbumDetailWidget(CoverCache* cache, QWidget* parent = nullptr, bool compactTracks = false);
 
     void setAlbum(const AlbumGroup& album, const IpodSnapshot& snapshot, bool library);
     void setCanAddToDevice(bool enabled);
@@ -46,6 +46,7 @@ private:
     void updateColors();
     void updateTrackLayout(int width);
 
+    const bool m_compactTracks;
     QPointer<CoverCache> m_cache;
     CoverRequest m_request;
     QList<quint64> m_ids;
@@ -57,6 +58,7 @@ private:
     QSet<quint64> m_onDeviceIds;
     QLabel* m_cover;
     QLabel* m_title;
+    int trackRowHeight() const;
     class MetaLabel;
     MetaLabel* m_meta;
     QLabel* m_badge;

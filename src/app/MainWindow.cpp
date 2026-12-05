@@ -1441,7 +1441,7 @@ void MainWindow::rebuildSidebar() {
             m_deviceView = options.deviceSummary ? BrowseView::DeviceSummary : BrowseView::Songs;
         if (!options.visible(m_deviceView)) m_deviceView = BrowseView::Songs;
         if (libraryMaster >= 0) {
-            m_playlists->addSection(tr("Library"));
+            m_playlists->addSection(tr("Library"), QStringLiteral("browse/librarySectionExpanded"));
             if (switcher) {
                 add(library, libraryMaster, tr("Library"), Icon::Note, false,
                     static_cast<int>(m_libraryView));
@@ -1458,11 +1458,12 @@ void MainWindow::rebuildSidebar() {
         const auto device = m_deviceSnapshot;
         const int deviceMaster = masterIndex(device);
         if (deviceMaster >= 0) {
-            m_playlists->addSection(tr("Devices"));
+            m_playlists->addSection(tr("Devices"), QStringLiteral("browse/devicesSectionExpanded"));
             const QString name = device->device.name.isEmpty() ? tr("iPod") : device->device.name;
             const auto root = options.deviceSummary ? BrowseView::DeviceSummary : BrowseView::Songs;
             const int rootRow = m_playlists->count();
             add(device, deviceMaster, name, Icon::Device, false, static_cast<int>(root), true);
+            m_playlists->setDeviceRoot(m_playlists->item(rootRow));
             if (!switcher) {
                 for (const auto view : {BrowseView::Albums, BrowseView::Artists, BrowseView::Songs,
                                         BrowseView::Genres, BrowseView::RecentlyAdded})
@@ -1480,7 +1481,7 @@ void MainWindow::rebuildSidebar() {
         }
 
         if (library) {
-            m_playlists->addSection(tr("Playlists"));
+            m_playlists->addSection(tr("Playlists"), QStringLiteral("browse/playlistsSectionExpanded"));
             for (int i = 0; i < library->playlists.size(); ++i) {
                 const auto& playlist = library->playlists[i];
                 if (i == libraryMaster || playlist.kind == Playlist::Kind::Duplicates) continue;
@@ -1491,6 +1492,7 @@ void MainWindow::rebuildSidebar() {
 
         if (playlistSelection >= 0) selected = playlistSelection;
         m_playlists->setCurrentRow(selected);
+        m_playlists->applyExpansion();
     }
     if (selected >= 0) {
         const QScopedValueRollback rebuilding(m_rebuildingSidebar, true);

@@ -27,7 +27,12 @@ public:
     enum class Icon { Clock, Person, Albums, Note, Tag, Device, Playlist, Smart, Duplicates };
     static constexpr int IconRole = Qt::UserRole + 11;
 
-    QListWidgetItem* addSection(const QString& title);
+    static constexpr int ExpansionKeyRole = Qt::UserRole + 12;
+    static constexpr int ExpandedRole = Qt::UserRole + 13;
+
+    QListWidgetItem* addSection(const QString& title, const QString& key);
+    void setDeviceRoot(QListWidgetItem* item);
+    void applyExpansion();
     void setEjectAction(QAction* action);
 
     explicit PlaylistSidebar(QWidget* parent = nullptr);

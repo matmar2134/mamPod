@@ -9,6 +9,7 @@
 #include <QPixmap>
 #include <cmath>
 #include <QStyle>
+#include <QSettings>
 #include <QStyledItemDelegate>
 #include <QMimeData>
 #include <QUrl>
@@ -19,6 +20,25 @@ namespace {
 QRect ejectRect(const QRect& row, Qt::LayoutDirection direction) {
     const int width = 28;
     return QStyle::visualRect(direction, row, QRect(row.right() - width + 1, row.top(), width, row.height()));
+}
+
+QRect disclosureRect(const QRect& row, Qt::LayoutDirection direction, bool device) {
+    const int offset = device ? 28 : 0;
+    return QStyle::visualRect(direction, row, QRect(row.right() - offset - 23, row.top(), 24, row.height()));
+}
+
+void drawDisclosure(QPainter* painter, const QStyleOptionViewItem& option, bool device, bool expanded) {
+    const auto center = disclosureRect(option.rect, option.direction, device).center();
+    const auto role = option.state.testFlag(QStyle::State_Selected) ? QPalette::HighlightedText
+                    : device ? QPalette::Text : QPalette::PlaceholderText;
+    painter->save();
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setPen(QPen(option.palette.color(role), 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    const int side = option.direction == Qt::RightToLeft ? -1 : 1;
+    painter->drawPolyline(expanded
+        ? QPolygon{center + QPoint(-3, -2), center + QPoint(0, 1), center + QPoint(3, -2)}
+        : QPolygon{center + QPoint(-side, -3), center + QPoint(2 * side, 0), center + QPoint(-side, 3)});
+    painter->restore();
 }
 
 QIcon sidebarIcon(PlaylistSidebar::Icon icon, const QColor& color, qreal scale) {
@@ -93,6 +113,7 @@ public:
             initStyleOption(&heading, index);
             heading.palette.setColor(QPalette::Text, heading.palette.color(QPalette::PlaceholderText));
             option.widget->style()->drawControl(QStyle::CE_ItemViewItem, &heading, painter, option.widget);
+            drawDisclosure(painter, option, false, index.data(PlaylistSidebar::ExpandedRole).toBool());
             return;
         }
         const auto role = option.state.testFlag(QStyle::State_Selected) ? QPalette::HighlightedText : QPalette::Text;
@@ -108,11 +129,12 @@ public:
         const bool device = index.data(PlaylistSidebar::DeviceRowRole).toBool();
         const QRect button = ejectRect(option.rect, option.direction);
         if (device) {
-            const int width = option.rect.width() - button.width() - label.decorationSize.width() - 12;
+            const int width = option.rect.width() - button.width() - 24 - label.decorationSize.width() - 12;
             label.text = label.fontMetrics.elidedText(label.text, Qt::ElideRight, width);
         }
         option.widget->style()->drawControl(QStyle::CE_ItemViewItem, &label, painter, option.widget);
         if (!device) return;
+        drawDisclosure(painter, option, true, index.data(PlaylistSidebar::ExpandedRole).toBool());
         const auto group = m_eject->isEnabled() ? QPalette::Active : QPalette::Disabled;
         const QPoint center = button.center();
         painter->save();
@@ -153,15 +175,40 @@ PlaylistSidebar::PlaylistSidebar(QWidget* parent) : QListWidget(parent) {
     setDragDropMode(QAbstractItemView::DropOnly);
 }
 
-QListWidgetItem* PlaylistSidebar::addSection(const QString& title) {
+QListWidgetItem* PlaylistSidebar::addSection(const QString& title, const QString& key) {
     auto* item = new QListWidgetItem(title.toUpper(), this);
     item->setFlags(Qt::ItemIsEnabled);
     item->setData(SectionRole, true);
+    item->setData(ExpansionKeyRole, key);
+    item->setData(ExpandedRole, QSettings().value(key, true));
     QFont font = item->font().resolve(this->font());
     font.setBold(true);
     font.setPointSizeF(font.pointSizeF() * 0.85);
     item->setFont(font);
     return item;
+}
+
+void PlaylistSidebar::setDeviceRoot(QListWidgetItem* item) {
+    const auto key = QStringLiteral("browse/deviceExpanded");
+    item->setData(ExpansionKeyRole, key);
+    item->setData(ExpandedRole, QSettings().value(key, true));
+}
+
+void PlaylistSidebar::applyExpansion() {
+    bool sectionExpanded = true;
+    bool deviceExpanded = true;
+    for (int row = 0; row < count(); ++row) {
+        auto* entry = item(row);
+        if (entry->data(SectionRole).toBool()) {
+            sectionExpanded = entry->data(ExpandedRole).toBool();
+            deviceExpanded = true;
+        } else if (entry->data(DeviceRowRole).toBool()) {
+            entry->setHidden(!sectionExpanded);
+            deviceExpanded = entry->data(ExpandedRole).toBool();
+        } else {
+            entry->setHidden(!sectionExpanded || !deviceExpanded);
+        }
+    }
 }
 
 void PlaylistSidebar::setEjectAction(QAction* action) {
@@ -172,7 +219,19 @@ void PlaylistSidebar::setEjectAction(QAction* action) {
 
 void PlaylistSidebar::mousePressEvent(QMouseEvent* event) {
     const QPoint pos = event->position().toPoint();
-    const auto* item = itemAt(pos);
+    auto* item = itemAt(pos);
+    if (item && event->button() == Qt::LeftButton) {
+        const auto key = item->data(ExpansionKeyRole);
+        const bool device = item->data(DeviceRowRole).toBool();
+        if (key.isValid() && (!device || disclosureRect(visualItemRect(item), layoutDirection(), true).contains(pos))) {
+            const bool expanded = !item->data(ExpandedRole).toBool();
+            item->setData(ExpandedRole, expanded);
+            QSettings().setValue(key.toString(), expanded);
+            applyExpansion();
+            event->accept();
+            return;
+        }
+    }
     if (m_ejectAction && m_ejectAction->isEnabled() && event->button() == Qt::LeftButton &&
         item && item->data(DeviceRowRole).toBool() && ejectRect(visualItemRect(item), layoutDirection()).contains(pos)) {
         m_ejectAction->trigger();

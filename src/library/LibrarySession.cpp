@@ -782,7 +782,10 @@ bool LibrarySession::importDeviceStats(const SnapshotPtr& ipod) {
 }
 
 void LibrarySession::planSync(const SnapshotPtr& ipod, const AddOptions& options, bool onConnect) {
-    if (!m_db || !m_snapshot || !ipod) return;
+    if (!m_db || !m_snapshot || !ipod) {
+        Q_EMIT syncPlanned({}, {}, {}, {});
+        return;
+    }
     const QString key = ipod->device.backupKey;
     const SyncSettings settings = m_db->syncSettings(key);
     if (!importDeviceStats(ipod) || (onConnect && !settings.syncOnConnect)) {

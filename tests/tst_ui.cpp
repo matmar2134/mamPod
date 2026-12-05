@@ -677,8 +677,12 @@ void UiTest::syncsWithFakeIpod() {
     QTRY_VERIFY(analyze->isEnabled());
     analyze->trigger();
     QTRY_VERIFY(window.statusBar()->currentMessage().contains(QStringLiteral("No songs need volume analysis.")));
+    QSignalSpy connectionPlan(window.m_library, &LibrarySession::syncPlanned);
     window.openPath(dir);
+    QTRY_VERIFY(!connectionPlan.isEmpty());
+    QVERIFY(!connectionPlan.first().first().value<SyncSettings>().syncOnConnect);
     QTRY_VERIFY(sync->isEnabled());
+    QVERIFY(window.statusBar()->currentMessage() != QStringLiteral("Preparing to sync…"));
     QCOMPARE(table->model()->rowCount(), 2);
 
     enum Step { SetMode, OnConnect, TestCancel, Confirm, CheckAgain, Idle };

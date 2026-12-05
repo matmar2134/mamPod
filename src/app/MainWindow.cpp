@@ -897,7 +897,7 @@ void MainWindow::connectLibrary() {
                 m_libraryFolders = folders;
                 if (m_librarySnapshot) m_coverCache->invalidate(true, ids(m_librarySnapshot->tracks));
                 if (snapshot) showSnapshot(snapshot);
-                const bool quiet = m_quietLibraryJob;
+                const bool quiet = !m_quietLibraryMessage.isEmpty();
                 finishLibraryJob();
                 statusBar()->showMessage(result.message, 10000);
                 if (!result.ok || (!quiet && !result.warnings.isEmpty())) {
@@ -2640,8 +2640,9 @@ void MainWindow::planSyncOnConnect() {
 
 void MainWindow::requestSyncPlan(bool onConnect) {
     m_syncOnConnectDevice.reset();
-    m_syncPlanningOnConnect = onConnect;
     const auto ipod = m_deviceSnapshot;
+    if (!ipod) return;
+    m_syncPlanningOnConnect = onConnect;
     m_syncPlanningDevice = ipod;
     const QString message = tr("Preparing to sync…");
     beginBusy(message, false);
@@ -2733,7 +2734,7 @@ void MainWindow::chooseLibraryFolder() {
 
 void MainWindow::startLibraryJob(const QString& message, bool cancellable, bool quiet) {
     m_libraryBusy = true;
-    m_quietLibraryJob = quiet;
+    m_quietLibraryMessage = quiet ? message : QString();
     if (quiet) {
         statusBar()->showMessage(message);
         updateActions();
@@ -2760,7 +2761,9 @@ void MainWindow::finishLibraryJob() {
         m_libraryProgress = nullptr;
     }
     m_libraryBusy = false;
-    m_quietLibraryJob = false;
+    const QString quietMessage = std::exchange(m_quietLibraryMessage, {});
+    if (!quietMessage.isEmpty() && statusBar()->currentMessage() == quietMessage)
+        statusBar()->clearMessage();
     updateActions();
     Q_EMIT libraryStateChanged();
 }

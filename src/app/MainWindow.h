@@ -265,7 +265,7 @@ private:
     QStringList m_libraryFolders;
     bool m_selectDeviceOnOpen = false;
     bool m_libraryBusy = false;
-    bool m_quietLibraryJob = false;
+    QString m_quietLibraryMessage;
     QProgressDialog* m_libraryProgress = nullptr;
     quint64 m_artworkTrackId = 0;
     bool m_busy = false;

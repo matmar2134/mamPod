@@ -360,6 +360,11 @@ void AlbumGridView::setAlbums(QList<AlbumGroup> albums, const IpodSnapshot& snap
     QHash<quint64, const Track*> tracks;
     tracks.reserve(snapshot.tracks.size());
     for (const Track& track : snapshot.tracks) tracks.insert(track.id, &track);
+    const int gridScroll = m_grid->verticalScrollBar()->value();
+    auto* pageScroll = qobject_cast<QScrollArea*>(m_stack->widget(1))->verticalScrollBar();
+    const int detailScroll = pageScroll->value();
+    const AlbumGroup selected = m_selected >= 0 ? entry(m_selected).album : AlbumGroup{};
+    const AlbumGroup opened = m_open >= 0 ? entry(m_open).album : AlbumGroup{};
     m_snapshot = std::make_shared<const IpodSnapshot>(snapshot);
     m_library = library;
     m_open = -1;
@@ -378,8 +383,35 @@ void AlbumGridView::setAlbums(QList<AlbumGroup> albums, const IpodSnapshot& snap
         }
         m_entries.append(Entry{std::move(album), std::move(cover), std::move(added)});
     }
+    const auto restore = [&albums = m_entries](const AlbumGroup& previous) {
+        if (previous.trackIds.isEmpty()) return -1;
+        const QSet<quint64> ids(previous.trackIds.begin(), previous.trackIds.end());
+        for (int i = 0; i < albums.size(); ++i) {
+            const auto& album = albums.at(i).album;
+            if (album.album.compare(previous.album, Qt::CaseInsensitive) == 0 &&
+                album.artist.compare(previous.artist, Qt::CaseInsensitive) == 0 &&
+                std::any_of(album.trackIds.cbegin(), album.trackIds.cend(), [&ids](quint64 id) {
+                    return ids.contains(id);
+                })) return i;
+        }
+        return -1;
+    };
+    m_visible.clear();
+    const int selectedEntry = restore(selected);
+    const int openEntry = restore(opened);
+    if (selectedEntry >= 0) {
+        m_selected = m_visible.size();
+        m_visible.append(selectedEntry);
+    }
+    if (openEntry >= 0) {
+        m_open = m_visible.size();
+        m_visible.append(openEntry);
+        const QSignalBlocker blocker(m_detail);
+        m_detail->setAlbum(m_entries.at(openEntry).album, *m_snapshot, m_library);
+    }
     rebuild();
-    m_grid->verticalScrollBar()->setValue(0);
+    m_grid->verticalScrollBar()->setValue(gridScroll);
+    pageScroll->setValue(detailScroll);
 }
 
 void AlbumGridView::setFilterText(QString text) {
@@ -390,7 +422,9 @@ void AlbumGridView::setFilterText(QString text) {
 }
 
 void AlbumGridView::setCoverSize(int px) {
-    m_coverSize = qBound(120, px, 260);
+    px = qBound(120, px, 260);
+    if (m_coverSize == px) return;
+    m_coverSize = px;
     m_grid->relayout();
     m_grid->reveal(m_open >= 0 ? m_open : m_selected);
 }
@@ -413,12 +447,16 @@ void AlbumGridView::setOpenMode(OpenMode mode) {
 }
 
 void AlbumGridView::setCanAddToDevice(bool enabled) {
+    if (m_canAdd == enabled) return;
+    m_canAdd = enabled;
     m_detail->setCanAddToDevice(enabled);
     m_grid->relayout();
 }
 
 void AlbumGridView::setOnDeviceTrackIds(QSet<quint64> ids) {
-    m_detail->setOnDeviceTrackIds(std::move(ids));
+    if (m_deviceIds == ids) return;
+    m_deviceIds = std::move(ids);
+    m_detail->setOnDeviceTrackIds(m_deviceIds);
     m_grid->relayout();
 }
 

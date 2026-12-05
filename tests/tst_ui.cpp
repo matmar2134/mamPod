@@ -7,6 +7,9 @@
 #include "library/LibrarySession.h"
 
 #include "app/MainWindow.h"
+#include "app/AlbumCategoryPage.h"
+#include "app/AlbumDetailWidget.h"
+#include <QElapsedTimer>
 #include "app/DeviceSummaryPage.h"
 #include "app/PlaylistSidebar.h"
 #include "app/SmartPlaylistDialog.h"
@@ -73,6 +76,7 @@ class UiTest : public QObject {
 private Q_SLOTS:
     void initTestCase();
     void browseNavigation();
+    void browseLargeLibrary();
     void browseSettingsRoundTrip();
     void opensFolderAndShowsSongs();
     void librarySourcesAndCopy();
@@ -157,8 +161,7 @@ void UiTest::browseNavigation() {
     for (int i = 0; i < sidebar->count(); ++i) rows << sidebar->item(i)->text();
     QCOMPARE(rows, libraryRows);
     QVERIFY(!sidebar->item(0)->flags().testFlag(Qt::ItemIsSelectable));
-    QVERIFY(qobject_cast<QLabel*>(stack->currentWidget()));
-    QCOMPARE(qobject_cast<QLabel*>(stack->currentWidget())->text(), QStringLiteral("Albums view"));
+    QVERIFY(qobject_cast<AlbumGridView*>(stack->currentWidget()));
 
     const auto click = [sidebar](const QString& name) {
         const auto items = sidebar->findItems(name, Qt::MatchExactly);
@@ -169,8 +172,12 @@ void UiTest::browseNavigation() {
         return true;
     };
     QVERIFY(click(QStringLiteral("Artists")));
-    QVERIFY(qobject_cast<QLabel*>(stack->currentWidget()));
-    QCOMPARE(qobject_cast<QLabel*>(stack->currentWidget())->text(), QStringLiteral("Artists view"));
+    QCOMPARE(stack->currentWidget()->objectName(), QStringLiteral("artistsPage"));
+    QVERIFY(click(QStringLiteral("Genres")));
+    QCOMPARE(stack->currentWidget()->objectName(), QStringLiteral("genresPage"));
+    QVERIFY(click(QStringLiteral("Recently Added")));
+    QVERIFY(stack->currentWidget()->findChild<AlbumGridView*>());
+    QVERIFY(click(QStringLiteral("Artists")));
 
     const auto findAction = [&window](const QString& text) -> QAction* {
         for (auto* action : window.findChildren<QAction*>())
@@ -190,8 +197,7 @@ void UiTest::browseNavigation() {
     QVERIFY(tabs->isVisible());
     for (int i = 0; i < tabs->count(); ++i)
         if (tabs->tabText(i) == QStringLiteral("Albums")) tabs->setCurrentIndex(i);
-    QVERIFY(qobject_cast<QLabel*>(stack->currentWidget()));
-    QCOMPARE(qobject_cast<QLabel*>(stack->currentWidget())->text(), QStringLiteral("Albums view"));
+    QVERIFY(qobject_cast<AlbumGridView*>(stack->currentWidget()));
 
     auto* sidebarMode = findAction(QStringLiteral("Sidebar"));
     QVERIFY(sidebarMode);
@@ -204,10 +210,117 @@ void UiTest::browseNavigation() {
     QCOMPARE(sidebar->item(deviceRow - 1)->text(), QStringLiteral("DEVICES"));
     QCOMPARE(sidebar->item(deviceRow + 1)->text().trimmed(), QStringLiteral("Albums"));
     QCOMPARE(sidebar->item(deviceRow + 2)->text().trimmed(), QStringLiteral("Songs"));
+    QVERIFY(click(QStringLiteral("    Albums")));
+    auto* deviceGrid = qobject_cast<AlbumGridView*>(stack->currentWidget());
+    QVERIFY(deviceGrid);
+    auto coverDevice = std::make_shared<IpodSnapshot>(*window.m_deviceSnapshot);
+    coverDevice->tracks.first().hasArtwork = true;
+    coverDevice->tracks.first().missing = false;
+    coverDevice->tracks.first().album = QStringLiteral("Device cover test");
+    QSignalSpy covers(window.m_session, &DeviceSession::coversReady);
+    window.showSnapshot(coverDevice);
+    QTRY_VERIFY(!covers.isEmpty());
+    const auto images = covers.first().at(0).value<QHash<quint64, QImage>>();
+    QVERIFY(images.contains(coverDevice->tracks.first().id));
     QVERIFY(click(QStringLiteral("    Songs")));
     QVERIFY(qobject_cast<QTableView*>(stack->currentWidget()));
     QVERIFY(click(QStringLiteral("Test iPod")));
     QVERIFY(qobject_cast<DeviceSummaryPage*>(stack->currentWidget()));
+}
+
+void UiTest::browseLargeLibrary() {
+    MainWindow window;
+    window.resize(1000, 720);
+    window.show();
+    QTRY_VERIFY(window.m_librarySnapshot);
+    auto snapshot = std::make_shared<IpodSnapshot>();
+    snapshot->device = window.m_librarySnapshot->device;
+    Playlist all;
+    all.kind = Playlist::Kind::Master;
+    all.name = QStringLiteral("Songs");
+    for (int i = 0; i < 15000; ++i) {
+        Track track;
+        track.id = i + 1;
+        track.album = QStringLiteral("Album %1").arg(i / 10, 4, 10, u'0');
+        track.artist = QStringLiteral("Artist %1").arg(i / 100);
+        track.genre = i < 500 ? QStringLiteral("Jazz") : QStringLiteral("Rock");
+        track.title = QStringLiteral("Song %1").arg(i);
+        track.localPath = QStringLiteral("C:/music/song%1.mp3").arg(i);
+        all.trackIndexes.append(i);
+        snapshot->tracks.append(track);
+    }
+    snapshot->playlists.append(all);
+
+    window.showSnapshot(snapshot);
+    QElapsedTimer timer;
+    timer.start();
+    window.showBrowseView(BrowseView::Albums, false);
+    QVERIFY2(timer.elapsed() < 300, qPrintable(QString::number(timer.elapsed())));
+    auto* grid = qobject_cast<AlbumGridView*>(window.m_browseStack->currentWidget());
+    QVERIFY(grid);
+    auto* tiles = grid->findChild<QWidget*>(QStringLiteral("albumTiles"));
+    QVERIFY(tiles);
+
+    window.m_search->setText(QStringLiteral("Album 0001"));
+    QTest::mouseClick(tiles, Qt::LeftButton, {}, QPoint(20, 20));
+    QCOMPARE(grid->selectedTrackIds().size(), 10);
+    QCOMPARE(grid->selectedTrackIds().first(), quint64(11));
+    QCOMPARE(window.ids(window.selectedTracks()), grid->selectedTrackIds());
+    QVERIFY(window.m_editAction->isEnabled());
+    QVERIFY(window.m_deleteAction->isEnabled());
+
+    const auto menuActions = [](auto open) {
+        QStringList actions;
+        QTimer::singleShot(0, qApp, [&actions] {
+            if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+                for (auto* action : menu->actions()) actions.append(action->text());
+                menu->close();
+            }
+        });
+        open();
+        return actions;
+    };
+    const auto albumActions = menuActions([&] {
+        Q_EMIT grid->contextMenuRequested(grid->selectedTrackIds(), tiles->mapToGlobal(QPoint(20, 20)));
+    });
+    QVERIFY(!albumActions.isEmpty());
+    window.m_search->clear();
+    window.showBrowseView(BrowseView::Songs, false);
+    auto* table = window.findChild<TrackTableView*>();
+    QVERIFY(table);
+    table->selectRow(0);
+    const auto songActions = menuActions([&] {
+        Q_EMIT table->customContextMenuRequested(table->visualRect(table->model()->index(0, 0)).center());
+    });
+    QCOMPARE(songActions, albumActions);
+
+    QSignalSpy rebuilt(grid, &AlbumGridView::selectionChanged);
+    timer.restart();
+    window.showBrowseView(BrowseView::Albums, false);
+    QVERIFY(timer.elapsed() < 300);
+    QVERIFY(rebuilt.isEmpty());
+
+    auto settings = window.m_browseSettings.options();
+    const auto restore = qScopeGuard([&] { window.m_browseSettings.setOptions(settings); });
+    auto updated = settings;
+    updated.albumOpen = AlbumOpenMode::Page;
+    updated.coverSize = 240;
+    window.m_browseSettings.setOptions(updated);
+    auto* back = grid->findChild<QPushButton*>(QStringLiteral("backToAlbums"));
+    QVERIFY(back && back->isVisible());
+
+    window.m_search->setText(QStringLiteral("no album matches"));
+    QVERIFY(grid->selectedTrackIds().isEmpty());
+    QVERIFY(!window.m_editAction->isEnabled());
+    window.showBrowseView(BrowseView::Genres, false);
+    auto* category = qobject_cast<AlbumCategoryPage*>(window.m_browseStack->currentWidget());
+    QVERIFY(category);
+    auto* categories = category->findChild<QListWidget*>();
+    QCOMPARE(categories->count(), 0);
+    window.m_search->setText(QStringLiteral("Jazz"));
+    QCOMPARE(categories->count(), 1);
+    const auto panels = category->findChildren<AlbumDetailWidget*>();
+    QVERIFY(!panels.isEmpty() && panels.size() < 50);
 }
 
 void UiTest::browseSettingsRoundTrip() {

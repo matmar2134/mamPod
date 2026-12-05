@@ -66,6 +66,8 @@ private:
     int m_selected = -1;
     int m_open = -1;
     bool m_library = false;
+    bool m_canAdd = false;
+    QSet<quint64> m_deviceIds;
     Grid* m_grid;
     QWidget* m_page;
     QStackedLayout* m_stack;

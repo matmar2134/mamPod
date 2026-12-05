@@ -2,6 +2,12 @@
 
 [Back to the README](../README.md) · What's coming next is in the [roadmap](../README.md#roadmap).
 
+## Browsing
+
+Use **Albums** to browse covers and open an album in the grid or on a dedicated page. **Artists** and **Genres** show album details beside a searchable list. **Recently Added** shows albums with songs added in the past 90 days, or the latest 50 albums when fewer than 12 qualify. These views are available for the library and connected iPods.
+
+The search box filters the current browse view. Use **View** to change the cover size, album order, panel tint, and how albums open. Album and track selections use the same actions and context menu as the song list.
+
 ## Music library
 
 - Browse, search, play and edit the music on your computer, with playlists and album art.

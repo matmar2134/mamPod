@@ -152,6 +152,8 @@ add_library(mampod_ui STATIC
   src/app/ArtworkDialog.h
   src/app/AlbumDetailWidget.cpp
   src/app/AlbumDetailWidget.h
+  src/app/AlbumCategoryPage.cpp
+  src/app/AlbumCategoryPage.h
   src/app/AlbumGridView.cpp
   src/app/AlbumGridView.h
   src/app/CoverCache.cpp

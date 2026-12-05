@@ -21,6 +21,7 @@ public:
     void setAlbum(const AlbumGroup& album, const IpodSnapshot& snapshot, bool library);
     void setCanAddToDevice(bool enabled);
     void setOnDeviceTrackIds(QSet<quint64> ids);
+    void setCoverSize(int size);
     void setTinted(bool enabled);
     QList<quint64> selectedTrackIds() const;
     QColor panelColor() const;
@@ -49,6 +50,7 @@ private:
     CoverRequest m_request;
     QList<quint64> m_ids;
     QString m_mountPoint;
+    int m_coverSize = 150;
     bool m_tinted = false;
     bool m_library = false;
     bool m_canAdd = false;

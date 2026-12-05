@@ -20,7 +20,6 @@
 namespace mampod {
 namespace {
 
-constexpr int coverSize = 150;
 constexpr int padding = 12;
 constexpr int twoColumnWidth = 640;
 enum TrackRole { NumberRole = Qt::UserRole, DurationRole, ArtistRole };
@@ -110,7 +109,7 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent)
 
     m_header = new QHBoxLayout;
     m_header->setSpacing(padding);
-    m_cover->setFixedSize(coverSize, coverSize);
+    m_cover->setFixedSize(m_coverSize, m_coverSize);
     m_header->addWidget(m_cover, 0, Qt::AlignTop);
     auto* info = new QVBoxLayout;
     info->setContentsMargins(0, 0, 0, 0);
@@ -200,6 +199,13 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent)
     updateColors();
 }
 
+void AlbumDetailWidget::setCoverSize(int size) {
+    m_coverSize = size;
+    m_cover->setFixedSize(size, size);
+    updateCover();
+    updateGeometry();
+}
+
 void AlbumDetailWidget::setAlbum(const AlbumGroup& album, const IpodSnapshot& snapshot, bool library) {
     QHash<quint64, int> positions;
     for (qsizetype i = 0; i < album.trackIds.size(); ++i)
@@ -248,7 +254,7 @@ void AlbumDetailWidget::setAlbum(const AlbumGroup& album, const IpodSnapshot& sn
     if (album.year > 0) meta.append(QString::number(album.year));
     meta.append(tr("%n song(s)", nullptr, m_ids.size()) + tr(", %1 min").arg((duration + 30000) / 60000));
     m_meta->setText(meta.join(QStringLiteral(" · ")));
-    m_findArtwork->setVisible(album.missingArtwork());
+    m_findArtwork->setVisible(library && album.missingArtwork());
     setCanAddToDevice(m_canAdd);
     setOnDeviceTrackIds(m_onDeviceIds);
     updateTrackLayout(width());
@@ -291,15 +297,15 @@ QColor AlbumDetailWidget::panelColor() const {
 
 void AlbumDetailWidget::updateCover() {
     QPixmap pixmap;
-    if (m_cache && m_request.trackId) pixmap = m_cache->cover(m_request, coverSize);
+    if (m_cache && m_request.trackId) pixmap = m_cache->cover(m_request, m_coverSize);
     const qreal dpr = devicePixelRatioF();
-    QPixmap image(QSize(coverSize, coverSize) * dpr);
+    QPixmap image(QSize(m_coverSize, m_coverSize) * dpr);
     image.setDevicePixelRatio(dpr);
     image.fill(Qt::transparent);
     QPainter painter(&image);
     painter.setRenderHint(QPainter::Antialiasing);
     QPainterPath path;
-    path.addRoundedRect(QRectF(0, 0, coverSize, coverSize), 6, 6);
+    path.addRoundedRect(QRectF(0, 0, m_coverSize, m_coverSize), 6, 6);
     painter.setClipPath(path);
     painter.fillPath(path, palette().base());
     if (pixmap.isNull()) {
@@ -307,10 +313,10 @@ void AlbumDetailWidget::updateCover() {
         note.setPixelSize(50);
         painter.setFont(note);
         painter.setPen(palette().color(QPalette::Mid));
-        painter.drawText(QRect(0, 0, coverSize, coverSize), Qt::AlignCenter, QStringLiteral("♫"));
+        painter.drawText(QRect(0, 0, m_coverSize, m_coverSize), Qt::AlignCenter, QStringLiteral("♫"));
     } else {
         const QSizeF size = pixmap.deviceIndependentSize();
-        painter.drawPixmap(QPointF((coverSize - size.width()) / 2, (coverSize - size.height()) / 2), pixmap);
+        painter.drawPixmap(QPointF((m_coverSize - size.width()) / 2, (m_coverSize - size.height()) / 2), pixmap);
     }
     painter.end();
     m_cover->setPixmap(image);
@@ -352,11 +358,11 @@ int AlbumDetailWidget::heightForWidth(int width) const {
     const int rows = (m_tracks->count() + columns - 1) / columns;
     const int rowHeight = 2 * fontMetrics().height() + 6;
     const bool stacked = width < 500;
-    const int headerWidth = qMax(1, width - 2 * padding - (stacked ? 0 : coverSize + padding));
+    const int headerWidth = qMax(1, width - 2 * padding - (stacked ? 0 : m_coverSize + padding));
     const int infoHeight = m_title->heightForWidth(headerWidth) + m_meta->heightForWidth(headerWidth)
                          + 2 * (fontMetrics().height() + 12) + 15
                          + (width < 340 ? fontMetrics().height() + 12 : 0);
-    const int header = stacked ? coverSize + padding + infoHeight : qMax(coverSize, infoHeight);
+    const int header = stacked ? m_coverSize + padding + infoHeight : qMax(m_coverSize, infoHeight);
     return header + 3 * padding + rows * rowHeight;
 }
 

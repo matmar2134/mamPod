@@ -128,7 +128,7 @@ GitHub Actions builds and tests everything on Windows:
 
 | Workflow | When | What |
 | --- | --- | --- |
-| [CI](../.github/workflows/ci.yml) | Every pull request | Packages the app, runs the automated tests with the bundled converter, and checks startup and playback with a Windows-only `PATH`. The **Build and test (Windows)** job is required to merge. |
+| [CI](../.github/workflows/ci.yml) | Every pull request | Packages the app, runs the automated tests with the bundled converter, and checks startup and playback with a Windows-only `PATH`. The **Build and test (Windows)** job is required to merge. **Build and test (Linux)** builds and runs the same tests on Fedora, to keep the shared code portable. |
 | [Release](../.github/workflows/release.yml) | Every merge to `main` | Runs the tests again and builds the installer (`.msi`, with [WiX](https://wixtoolset.org) via `scripts/build-msi.ps1`) and the zip. Deploys them to **staging** (the `staging` pre-release, replaced each time). Then waits for **approval** before deploying to **production** (release `v<version>`). |
 
 To publish a release:

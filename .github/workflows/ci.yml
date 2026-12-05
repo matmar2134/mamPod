@@ -1,8 +1,13 @@
-# Builds mamPod and runs the automated tests on Windows.
+# Builds mamPod and runs the automated tests on Windows and Linux.
 #
-# Runs on every pull request; branch protection on `main` requires this job
-# ("Build and test (Windows)") to pass before a pull request can be merged.
-# The release workflow reuses it, so every published build is tested too.
+# Runs on every pull request; branch protection on `main` requires
+# "Build and test (Windows)" to pass before a pull request can be merged.
+# The release workflow reuses this workflow, so every published build is
+# tested too.
+#
+# mamPod is only released for Windows. The Linux job keeps the shared code
+# portable: it builds everything and runs the same tests on Fedora, whose
+# packages are new enough (Qt 6.8+, TagLib 2).
 name: CI
 
 on:
@@ -80,6 +85,40 @@ jobs:
       - name: Check startup and playback with a clean PATH
         shell: pwsh
         run: ./scripts/check-windows-package.ps1 -FixtureFfmpeg $env:FIXTURE_FFMPEG
+
+      - name: Show test results
+        if: always()
+        run: cat build/tests/results-*.txt
+
+  build-and-test-linux:
+    name: Build and test (Linux)
+    runs-on: ubuntu-latest
+    container: fedora:latest
+    timeout-minutes: 60
+    steps:
+      # Git must be installed before checkout, or the submodule isn't fetched.
+      - name: Install the toolchain and libraries
+        run: >-
+          dnf install -y --setopt=install_weak_deps=False
+          git patch gcc-c++ cmake ninja-build pkgconf-pkg-config
+          qt6-qtbase-devel qt6-qtmultimedia-devel qt6-qttools-devel
+          glib2-devel gdk-pixbuf2-devel libplist-devel libxml2-devel
+          sqlite-devel zlib-ng-compat-devel taglib-devel ffmpeg-free
+
+      - name: Check out (with the libgpod submodule)
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Build
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+
+      - name: Run tests
+        env:
+          MAMPOD_REQUIRE_FFMPEG: "1"
+        run: ctest --test-dir build --output-on-failure --no-tests=error
 
       - name: Show test results
         if: always()

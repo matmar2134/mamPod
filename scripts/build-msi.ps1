@@ -25,7 +25,7 @@ try {
     & $Wix build installer/mamPod.wxs `
         -arch x64 `
         -ext WixToolset.UI.wixext -ext WixToolset.Util.wixext `
-        -d "Version=$Version" -d "DistDir=$dist" -d "LicenseRtf=installer/license.rtf" -d "IconFile=resources/icons/mamPod.ico" `
+        -d "Version=$Version" -d "DistDir=$dist" -d "LicenseRtf=installer/license.rtf" -d "IconFile=resources/icons/mamPod.ico" -d "DialogBmp=installer/dialog.bmp" -d "BannerBmp=installer/banner.bmp" `
         -o $Output
     if ($LASTEXITCODE -ne 0) { throw "wix build failed with exit code $LASTEXITCODE" }
     Remove-Item ([IO.Path]::ChangeExtension($Output, ".wixpdb")) -ErrorAction SilentlyContinue

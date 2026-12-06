@@ -64,15 +64,35 @@
     <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
     <WixVariable Id="WixUILicenseRtf" Value="$(LicenseRtf)" />
 
-    <!-- Offer to start mamPod on the last page. -->
-    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Start mamPod" />
-    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <!-- mamPod's own artwork (scripts/make-installer-art.py). -->
+    <WixVariable Id="WixUIDialogBmp" Value="$(DialogBmp)" />
+    <WixVariable Id="WixUIBannerBmp" Value="$(BannerBmp)" />
+
+    <!-- Offer to start mamPod on the last page. The stock finish page puts
+         this checkbox over the artwork, where Windows paints it as a grey
+         box, so mamPod uses its own copy with the checkbox down in the
+         button bar instead. -->
+    <Property Id="LAUNCHMAMPOD" Value="1" />
     <Property Id="WixShellExecTarget" Value="[#MamPodExe]" />
     <CustomAction Id="LaunchMamPod" DllEntry="WixShellExec" Impersonate="yes"
                   BinaryRef="Wix4UtilCA_X64" />
     <UI>
-      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchMamPod"
-               Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed" />
+      <Dialog Id="MamPodExitDialog" Width="370" Height="270" Title="!(loc.ExitDialog_Title)">
+        <Control Id="Finish" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIFinish)">
+          <Publish Event="DoAction" Value="LaunchMamPod" Condition="LAUNCHMAMPOD = 1 and NOT Installed" />
+          <Publish Event="EndDialog" Value="Return" Order="999" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Disabled="yes" Text="!(loc.WixUICancel)" />
+        <Control Id="Bitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="234" TabSkip="no" Text="!(loc.ExitDialogBitmap)" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="135" Y="20" Width="220" Height="60" Transparent="yes" NoPrefix="yes" Text="!(loc.ExitDialogTitle)" />
+        <Control Id="Description" Type="Text" X="135" Y="70" Width="220" Height="40" Transparent="yes" NoPrefix="yes" Text="!(loc.ExitDialogDescription)" />
+        <Control Id="LaunchCheckBox" Type="CheckBox" X="15" Y="243" Width="150" Height="17" Hidden="yes" Property="LAUNCHMAMPOD" CheckBoxValue="1" Text="Start mamPod" ShowCondition="NOT Installed" />
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="override ExitDialog" Sequence="1" Condition="0" />
+        <Show Dialog="MamPodExitDialog" OnExit="success" />
+      </InstallUISequence>
     </UI>
   </Package>
 </Wix>

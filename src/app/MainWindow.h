@@ -1,5 +1,10 @@
 #pragma once
 
+#include "app/BrowseSettings.h"
+#include "library/AlbumGroups.h"
+
+#include <optional>
+
 #include "app/SmartPlaylistDialog.h"
 #include "device/ChangeSet.h"
 #include "library/Track.h"
@@ -19,14 +24,19 @@ class QLineEdit;
 class QMenu;
 class QProgressDialog;
 class QStackedWidget;
+class QToolBar;
 class QTableView;
+class QTabBar;
 class QTemporaryDir;
 class QThread;
 
+class UiTest;
+
 namespace mampod {
 
-class DeviceInfoPanel;
+class DeviceSummaryPage;
 class DeviceSession;
+class CoverCache;
 class LibrarySession;
 struct RebuildPlan;
 struct SyncSettings;
@@ -55,11 +65,15 @@ protected:
     void dropEvent(QDropEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
+    void updateToolbarStyle();
 
 Q_SIGNALS:
     void libraryStateChanged();
 
 private:
+    QToolBar* m_toolbar = nullptr;
+    QAction* m_searchIcon = nullptr;
+    friend class ::UiTest;
     void updateTablePalette();
     // Setup
     void buildActions();
@@ -75,12 +89,20 @@ private:
     void connectLibrary();
     void showSnapshot(const SnapshotPtr& snapshot, bool selectSource = false);
     void rebuildSidebar();
+    void buildViewMenu();
+    QWidget* createBrowsePage(BrowseView view, bool library);
+    void showBrowseView(BrowseView view, bool playlist);
+    bool songsViewActive() const;
+    void refreshSummaryOptions();
     void clearDevice(const QString& message);
     void showEmptyState(const QString& message);
 
     // Selection helpers
     const Playlist* currentPlaylist() const;
     QVector<Track> selectedTracks() const;
+    QVector<Track> tracksForIds(const QList<quint64>& trackIds) const;
+    void playBrowseTracks(const QList<quint64>& trackIds, int start, bool shuffle);
+    void filterBrowsePage(const QString& text);
     QVector<Track> visibleTracks() const;
     QList<quint64> ids(const QVector<Track>& tracks) const;
 
@@ -90,6 +112,7 @@ private:
     void updateActions();
     void showArtworkFor(quint64 trackId);
     void updateArtwork(bool library, quint64 trackId, const QImage& image);
+    bool selectionArtworkVisible() const;
     void playSelected();
     void addSongs(const QStringList& paths, const SnapshotPtr& target, quint64 playlistId);
     void addLibrarySongsToIpod(const QList<quint64>& trackIds, quint64 playlistId);
@@ -140,6 +163,7 @@ private:
     void checkForUpdates(bool manual);
     void dismissUpdateNotice();
     void showTrackMenu(const QPoint& pos);
+    void showTrackMenuAt(const QPoint& globalPos);
     void showPlaylistMenu(const QPoint& pos);
 
     // Writing
@@ -151,6 +175,7 @@ private:
 
     QThread* m_thread;
     DeviceSession* m_session;
+    CoverCache* m_coverCache;
     QThread* m_libraryThread;
     LibrarySession* m_library;
     DeviceWatcher* m_watcher;
@@ -162,7 +187,25 @@ private:
     QStackedWidget* m_stack = nullptr;
     QLabel* m_emptyLabel = nullptr;
     QLabel* m_macIpodWarning = nullptr;
-    DeviceInfoPanel* m_infoPanel = nullptr;
+    BrowseSettings m_browseSettings;
+    BrowseView m_libraryView = BrowseView::Albums;
+    BrowseView m_deviceView = BrowseView::DeviceSummary;
+    DeviceSummaryPage* m_summaryPage = nullptr;
+    QStackedWidget* m_browseStack = nullptr;
+    QTabBar* m_browseTabs = nullptr;
+    QWidget* m_browsePages[2][5] = {};
+    SnapshotPtr m_browsePageSnapshots[2][5];
+    SnapshotPtr m_groupedSnapshots[2];
+    QList<AlbumGroup> m_groupedAlbums[2];
+    QHash<quint64, int> m_browseTrackIndexes[2];
+    QSet<quint64> m_onDeviceTrackIds;
+    std::optional<QList<quint64>> m_browseActionIds;
+    QList<quint64> m_artworkSelection;
+    QList<quint64> m_libraryCoverEdits;
+    QList<quint64> m_deviceCoverEdits;
+    QString m_summarySettingsKey;
+    bool m_deviceRootSelected = true;
+    bool m_rebuildingSidebar = false;
     QLabel* m_artwork = nullptr;
     PlaylistSidebar* m_playlists = nullptr;
     QTableView* m_table = nullptr;
@@ -227,7 +270,7 @@ private:
     QStringList m_libraryFolders;
     bool m_selectDeviceOnOpen = false;
     bool m_libraryBusy = false;
-    bool m_quietLibraryJob = false;
+    QString m_quietLibraryMessage;
     QProgressDialog* m_libraryProgress = nullptr;
     quint64 m_artworkTrackId = 0;
     bool m_busy = false;

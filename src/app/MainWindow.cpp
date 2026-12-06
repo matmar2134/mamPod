@@ -1,7 +1,10 @@
+#include "app/AlbumCategoryPage.h"
+#include <random>
 #include "app/MainWindow.h"
 
 #include "app/BackupsDialog.h"
-#include "app/DeviceInfoPanel.h"
+#include "app/DeviceSummaryPage.h"
+#include "app/LineIcons.h"
 #include "app/NowPlayingBar.h"
 #include "app/PlaylistSidebar.h"
 #include "app/SmartPlaylistDialog.h"
@@ -56,9 +59,13 @@
 #include <QPushButton>
 #include <QTreeWidget>
 #include <QSettings>
+#include <QScopedValueRollback>
 #include <QSplitter>
 #include <QSpinBox>
+#include <QActionGroup>
 #include <QStackedWidget>
+#include <type_traits>
+#include <QTabBar>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QStyle>
@@ -208,6 +215,7 @@ MainWindow::MainWindow(QWidget* parent)
     : QMainWindow(parent),
       m_thread(new QThread(this)),
       m_session(new DeviceSession),
+      m_coverCache(new CoverCache(this)),
       m_libraryThread(new QThread(this)),
       m_library(new LibrarySession),
       m_watcher(new DeviceWatcher(this)),
@@ -223,7 +231,10 @@ MainWindow::MainWindow(QWidget* parent)
 
     buildActions();
     buildMenus();
+    m_libraryView = m_browseSettings.initialView();
+    m_deviceView = m_browseSettings.options().deviceSummary ? BrowseView::DeviceSummary : BrowseView::Songs;
     buildUi();
+    connect(&m_browseSettings, &BrowseSettings::changed, this, &MainWindow::rebuildSidebar);
     m_updateChecker = new UpdateChecker(this);
     QTimer::singleShot(4000, this, [this] { checkForUpdates(false); });
     connectSession();
@@ -266,7 +277,35 @@ void MainWindow::changeEvent(QEvent* event) {
     if (m_table && (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange ||
                     event->type() == QEvent::ThemeChange)) {
         updateTablePalette();
+        updateToolbarStyle();
     }
+}
+
+void MainWindow::updateToolbarStyle() {
+    if (!m_toolbar) return;
+    const QPalette pal = palette();
+    m_reloadAction->setIcon(lineIcon(LineIcon::Reload, pal));
+    m_ejectAction->setIcon(lineIcon(LineIcon::Eject, pal));
+    m_addFilesAction->setIcon(lineIcon(LineIcon::Add, pal));
+    m_syncAction->setIcon(lineIcon(LineIcon::Sync, pal));
+    QPalette muted = pal;
+    muted.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
+    if (m_searchIcon) m_searchIcon->setIcon(lineIcon(LineIcon::Search, muted));
+
+    const auto rgba = [](QColor color, qreal alpha) {
+        return QStringLiteral("rgba(%1, %2, %3, %4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(alpha);
+    };
+    const QColor text = pal.color(QPalette::WindowText);
+    // Flat, rounded buttons that only show a surface on hover, and a pill-shaped search field.
+    m_toolbar->setStyleSheet(QStringLiteral(
+        "QToolBar#mainToolbar { border: none; border-bottom: 1px solid %1; padding: 5px 8px; spacing: 4px; }"
+        "QToolBar#mainToolbar > QToolButton { border: none; border-radius: 6px; padding: 5px 9px; }"
+        "QToolBar#mainToolbar > QToolButton:hover { background: %2; }"
+        "QToolBar#mainToolbar > QToolButton:pressed { background: %3; }"
+        "QLineEdit#searchField { border: 1px solid %1; border-radius: 14px; padding: 4px 8px; background: %4; }"
+        "QLineEdit#searchField:focus { border-color: %5; }")
+        .arg(rgba(text, 0.14), rgba(text, 0.09), rgba(text, 0.16), pal.color(QPalette::Base).name(),
+             pal.color(QPalette::Highlight).name()));
 }
 
 MainWindow::~MainWindow() {
@@ -297,14 +336,11 @@ void MainWindow::buildActions() {
             loadDevice(m_deviceCombo->currentData().toString());
         }
     }, QKeySequence::Refresh);
-    m_reloadAction->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
     m_renameDeviceAction = make(tr("&Rename iPod…"), &MainWindow::renameDevice);
     m_syncAction = make(tr("Sync &iPod…"), &MainWindow::planSync);
-    m_syncAction->setIcon(style()->standardIcon(QStyle::SP_BrowserReload));
     m_syncSettingsAction = make(tr("&Sync Settings…"), &MainWindow::requestSyncSettings);
 
     m_addFilesAction = make(tr("&Add Songs…"), &MainWindow::chooseFilesToAdd, QKeySequence(tr("Ctrl+Shift+A")));
-    m_addFilesAction->setIcon(style()->standardIcon(QStyle::SP_FileDialogNewFolder));
     m_addFolderAction = make(tr("Add &Folder…"), &MainWindow::chooseFolderToAdd);
     m_addLibraryFolderAction = make(tr("Add Folder to Library…"), &MainWindow::chooseLibraryFolder);
     m_rescanLibraryAction = make(tr("Rescan Library"), [this] {
@@ -344,8 +380,8 @@ void MainWindow::buildActions() {
         startLibraryJob(tr("Analyzing volume\u2026"));
         QMetaObject::invokeMethod(m_library, [library = m_library, selected] { library->analyzeVolume(selected); });
     });
-    m_findArtworkAction = make(tr("Find Album &Artwork…"), [this] { findArtwork(false); });
-    m_albumInfoAction = make(tr("Look Up Album I&nfo…"), [this] { showAlbumInfoDialog(false); });
+    m_findArtworkAction = make(tr("Find Album &Artwork…"), [this] { findArtwork(!songsViewActive() && !selectedTracks().isEmpty()); });
+    m_albumInfoAction = make(tr("Look Up Album I&nfo…"), [this] { showAlbumInfoDialog(!songsViewActive() && !selectedTracks().isEmpty()); });
     m_deleteAction = make(tr("&Delete from iPod…"), &MainWindow::deleteSelected);
     m_removeFromPlaylistAction = make(tr("Remove from Play&list"), &MainWindow::removeSelectionFromPlaylist);
 
@@ -365,7 +401,6 @@ void MainWindow::buildActions() {
     m_backupsAction = make(tr("Back&ups…"), &MainWindow::showBackups);
     m_rebuildAction = make(tr("Rebuild &Database…"), &MainWindow::rebuildDatabase);
     m_ejectAction = make(tr("&Eject"), &MainWindow::ejectDevice, QKeySequence(tr("Ctrl+E")));
-    m_ejectAction->setIcon(style()->standardIcon(QStyle::SP_DialogCloseButton));
     m_preferencesAction = make(tr("Pre&ferences…"), &MainWindow::showPreferences, QKeySequence::Preferences);
     if (m_preferencesAction->shortcut().isEmpty()) m_preferencesAction->setShortcut(QKeySequence(tr("Ctrl+,")));
 }
@@ -423,6 +458,8 @@ void MainWindow::buildMenus() {
     device->addSeparator();
     device->addAction(m_ejectAction);
 
+    buildViewMenu();
+
     QMenu* help = menuBar()->addMenu(tr("&Help"));
     help->addAction(tr("&Getting Started"), this, [] {
         QDesktopServices::openUrl(QUrl(QStringLiteral("https://github.com/matmar2134/mamPod#getting-started")));
@@ -445,9 +482,15 @@ void MainWindow::buildUi() {
 
     // --- Toolbar -----------------------------------------------------------
     QToolBar* toolbar = addToolBar(tr("Main"));
+    m_toolbar = toolbar;
+    toolbar->setObjectName(QStringLiteral("mainToolbar"));
     toolbar->setMovable(false);
     toolbar->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    toolbar->addWidget(new QLabel(tr(" Device: "), toolbar));
+    toolbar->setIconSize(QSize(16, 16));
+    auto* deviceLabel = new QLabel(tr("Device"), toolbar);
+    deviceLabel->setForegroundRole(QPalette::PlaceholderText);
+    deviceLabel->setContentsMargins(4, 0, 6, 0);
+    toolbar->addWidget(deviceLabel);
     m_deviceCombo = new QComboBox(toolbar);
     m_deviceCombo->setMinimumContentsLength(14);
     m_deviceCombo->setPlaceholderText(tr("No iPod connected"));
@@ -466,7 +509,11 @@ void MainWindow::buildUi() {
     m_search->setPlaceholderText(tr("Search songs, artists, albums…"));
     m_search->setClearButtonEnabled(true);
     m_search->setMaximumWidth(320);
+    m_search->setMinimumWidth(220);
+    m_search->setObjectName(QStringLiteral("searchField"));
+    m_searchIcon = m_search->addAction(QIcon(), QLineEdit::LeadingPosition);
     toolbar->addWidget(m_search);
+    updateToolbarStyle();
 
     auto* focusSearch = new QAction(this);
     focusSearch->setShortcut(QKeySequence::Find);
@@ -474,7 +521,10 @@ void MainWindow::buildUi() {
     addAction(focusSearch);
 
     connect(m_search, &QLineEdit::textChanged, m_proxy, &TrackFilterProxy::setSearchText);
-    connect(m_search, &QLineEdit::textChanged, this, &MainWindow::updateStatus);
+    connect(m_search, &QLineEdit::textChanged, this, [this](const QString& text) {
+        filterBrowsePage(text);
+        updateStatus();
+    });
     connect(m_deviceCombo, &QComboBox::activated, this, [this](int index) {
         loadDevice(m_deviceCombo->itemData(index).toString());
     });
@@ -483,24 +533,30 @@ void MainWindow::buildUi() {
     auto* sidebar = new QWidget(this);
     auto* sidebarLayout = new QVBoxLayout(sidebar);
     sidebarLayout->setContentsMargins(0, 0, 0, 0);
-    m_infoPanel = new DeviceInfoPanel(sidebar);
-    m_infoPanel->addSyncSettingsAction(m_syncSettingsAction);
     m_artwork = new QLabel(sidebar);
     m_artwork->setAlignment(Qt::AlignCenter);
     m_artwork->setFixedHeight(kArtworkSize);
     m_artwork->setMinimumWidth(1);
     m_artwork->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     m_artwork->setForegroundRole(QPalette::PlaceholderText);
+    m_artwork->hide();
     m_playlists = new PlaylistSidebar(sidebar);
     m_playlists->setFrameShape(QFrame::NoFrame);
     m_playlists->setContextMenuPolicy(Qt::CustomContextMenu);
-    sidebarLayout->addWidget(m_infoPanel);
+    m_playlists->setEjectAction(m_ejectAction);
     sidebarLayout->addWidget(m_playlists, 1);
     sidebarLayout->addWidget(m_artwork);
     connect(m_playlists, &QListWidget::currentRowChanged, this, [this](int row) {
         selectPlaylist(row);
         if (m_snapshot) QSettings().setValue(QStringLiteral("source"), m_snapshot->device.isLibrary
                                                  ? QStringLiteral("Library") : QStringLiteral("iPod"));
+    });
+    connect(m_playlists, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        if (item->data(PlaylistSidebar::DeviceRowRole).toBool() &&
+            m_browseSettings.options().navigation == BrowseNavigation::Switcher &&
+            m_deviceView != static_cast<BrowseView>(item->data(PlaylistSidebar::BrowseViewRole).toInt())) {
+            selectPlaylist(m_playlists->row(item));
+        }
     });
     connect(m_playlists, &QWidget::customContextMenuRequested, this, &MainWindow::showPlaylistMenu);
     connect(m_playlists, &PlaylistSidebar::filesDropped, this,
@@ -621,7 +677,49 @@ void MainWindow::buildUi() {
 
     auto* splitter = new QSplitter(this);
     splitter->addWidget(sidebar);
-    splitter->addWidget(m_table);
+    auto* content = new QWidget;
+    auto* contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(0, 0, 0, 0);
+    m_browseTabs = new QTabBar(content);
+    m_browseTabs->setObjectName(QStringLiteral("browseSwitcher"));
+    m_browseTabs->setExpanding(false);
+    m_browseTabs->setStyleSheet(QStringLiteral(
+        "QTabBar::tab { background: palette(alternate-base); color: palette(text); padding: 5px 12px; }"
+        "QTabBar::tab:first { border-top-left-radius: 7px; border-bottom-left-radius: 7px; }"
+        "QTabBar::tab:last { border-top-right-radius: 7px; border-bottom-right-radius: 7px; }"
+        "QTabBar::tab:hover { background: palette(midlight); }"
+        "QTabBar::tab:selected { background: palette(highlight); color: palette(highlighted-text); }"));
+    m_browseTabs->hide();
+    contentLayout->addWidget(m_browseTabs, 0, Qt::AlignHCenter);
+    m_browseStack = new QStackedWidget(content);
+    m_browseStack->setObjectName(QStringLiteral("browseStack"));
+    m_browseStack->addWidget(m_table);
+    m_summaryPage = new DeviceSummaryPage(m_syncAction, m_syncSettingsAction, m_ejectAction,
+                                          {m_backupAction, m_backupsAction},
+                                          {m_renameDeviceAction, m_reloadAction, m_rebuildAction, m_openAction},
+                                          m_browseStack);
+    m_browseStack->addWidget(m_summaryPage);
+    contentLayout->addWidget(m_browseStack, 1);
+    splitter->addWidget(content);
+    connect(m_browseTabs, &QTabBar::currentChanged, this, [this](int index) {
+        if (index < 0 || !m_snapshot) return;
+        const auto view = static_cast<BrowseView>(m_browseTabs->tabData(index).toInt());
+        if (!m_snapshot->device.isLibrary) m_deviceRootSelected = view == BrowseView::DeviceSummary;
+        showBrowseView(view, false);
+        updateActions();
+    });
+    connect(m_summaryPage, &DeviceSummaryPage::conversionChanged, this, [this](bool convert, int bitrate) {
+        if (!m_syncSettingsAction->isEnabled() || !m_deviceSnapshot) return;
+        const auto ipod = m_deviceSnapshot;
+        QMetaObject::invokeMethod(m_library, [library = m_library, ipod, convert, bitrate] {
+            library->setSummaryConversion(ipod->device.backupKey, ipod->device.name, convert, bitrate);
+        });
+    });
+    connect(m_summaryPage, &DeviceSummaryPage::soundCheckChanged, this, [](bool enabled) {
+        auto preferences = Preferences::load();
+        preferences.addOptions.setSoundCheck = enabled;
+        preferences.save();
+    });
     splitter->setStretchFactor(1, 1);
     splitter->setSizes({270, 1050});
 
@@ -636,10 +734,15 @@ void MainWindow::buildUi() {
     m_stack->addWidget(splitter);
 
     m_player = new NowPlayingBar(this);
+    m_player->setCoverCache(m_coverCache);
+    // The playing song's cover and title sit at the bottom of the sidebar.
+    if (auto* sidebarLayout = qobject_cast<QVBoxLayout*>(m_playlists->parentWidget()->layout()))
+        sidebarLayout->addWidget(m_player->infoCard());
     connect(playPause, &QAction::triggered, m_player, &NowPlayingBar::togglePlayPause);
-    connect(m_player, &NowPlayingBar::currentTrackChanged, this, [this](quint64 id) {
-        if (m_snapshot && m_player->mountPoint() == m_snapshot->device.mountPoint &&
-            !m_table->selectionModel()->hasSelection() && id != 0) showArtworkFor(id);
+    // While a song plays, the now-playing card shows its cover (small, or large
+    // on click), so the selected-song artwork panel steps aside.
+    connect(m_player, &NowPlayingBar::currentTrackChanged, this, [this](quint64) {
+        m_artwork->setVisible(selectionArtworkVisible());
     });
 
     auto* central = new QWidget(this);
@@ -669,6 +772,10 @@ void MainWindow::buildUi() {
 }
 
 void MainWindow::connectSession() {
+    m_coverCache->setDeviceLoader([session = m_session](const QList<quint64>& ids, int size) {
+        QMetaObject::invokeMethod(session, [session, ids, size] { session->requestCovers(ids, size); });
+    });
+    connect(m_session, &DeviceSession::coversReady, m_coverCache, &CoverCache::deviceCoversLoaded);
     connect(m_session, &DeviceSession::opened, this, [this](const SnapshotPtr& snapshot) {
         const bool openingDevice = !m_loadingMountPoint.isEmpty();
         m_loadingMountPoint.clear();
@@ -712,6 +819,7 @@ void MainWindow::connectSession() {
                     finishLibraryJob();
                 }
                 endBusy();
+                m_coverCache->invalidate(false, std::exchange(m_deviceCoverEdits, {}));
                 if (snapshot && showDevice) showSnapshot(snapshot);
                 if (!result.ok) {
                     showResultDetails(this, tr("Changes Not Saved"), result.message, result.warnings,
@@ -776,6 +884,13 @@ void MainWindow::connectLibrary() {
         statusBar()->showMessage(message, 10000);
     });
     connect(m_library, &LibrarySession::syncPlanned, this, &MainWindow::previewSync);
+    connect(m_library, &LibrarySession::summarySettingsRead, this,
+            [this](const QString& key, const SyncSettings& settings) {
+                if (!m_deviceSnapshot || m_deviceSnapshot->device.backupKey != key) return;
+                m_summarySettingsKey = key;
+                m_summaryPage->setOptions(settings);
+                updateActions();
+            });
     connect(m_library, &LibrarySession::syncSettingsRead, this,
             [this](const QString& key, const SyncSettings& settings) {
                 auto ipod = std::exchange(m_syncSettingsDevice, {});
@@ -821,8 +936,9 @@ void MainWindow::connectLibrary() {
     connect(m_library, &LibrarySession::scanFinished, this,
             [this](const LibraryScanResult& result, const SnapshotPtr& snapshot, const QStringList& folders) {
                 m_libraryFolders = folders;
+                if (m_librarySnapshot) m_coverCache->invalidate(true, ids(m_librarySnapshot->tracks));
                 if (snapshot) showSnapshot(snapshot);
-                const bool quiet = m_quietLibraryJob;
+                const bool quiet = !m_quietLibraryMessage.isEmpty();
                 finishLibraryJob();
                 statusBar()->showMessage(result.message, 10000);
                 if (!result.ok || (!quiet && !result.warnings.isEmpty())) {
@@ -888,6 +1004,7 @@ void MainWindow::connectLibrary() {
     });
     connect(m_library, &LibrarySession::changesApplied, this, [this](const ChangeResult& result,
                                                                     const SnapshotPtr& snapshot) {
+        m_coverCache->invalidate(true, std::exchange(m_libraryCoverEdits, {}));
         if (snapshot) showSnapshot(snapshot);
         finishLibraryJob();
         statusBar()->showMessage(result.message, 10000);
@@ -977,6 +1094,19 @@ void MainWindow::clearDevice(const QString& message) {
     if (m_deviceSnapshot && m_player->mountPoint() == m_deviceSnapshot->device.mountPoint) m_player->stop();
     if (m_snapshot == m_deviceSnapshot) m_snapshot = m_librarySnapshot;
     m_deviceSnapshot.reset();
+    m_coverCache->clearDevice();
+    m_onDeviceTrackIds.clear();
+    m_groupedSnapshots[1].reset();
+    m_groupedAlbums[1].clear();
+    m_browseTrackIndexes[1].clear();
+    for (int i = 0; i < 5; ++i) {
+        delete std::exchange(m_browsePages[1][i], nullptr);
+        m_browsePageSnapshots[1][i].reset();
+    }
+    m_summarySettingsKey.clear();
+    m_summaryPage->clearOptions();
+    m_deviceRootSelected = true;
+    m_deviceView = m_browseSettings.options().deviceSummary ? BrowseView::DeviceSummary : BrowseView::Songs;
     m_syncOnConnectDevice.reset();
     rebuildSidebar();
     if (!m_snapshot) {
@@ -993,7 +1123,31 @@ void MainWindow::showSnapshot(const SnapshotPtr& snapshot, bool selectSource) {
     SnapshotPtr& source = snapshot->device.isLibrary ? m_librarySnapshot : m_deviceSnapshot;
     if (!m_snapshot || m_snapshot == source || selectSource) m_snapshot = snapshot;
     if (selectSource) QSettings().setValue(QStringLiteral("source"), QStringLiteral("iPod"));
+    if (source != snapshot) {
+        auto& indexes = m_browseTrackIndexes[snapshot->device.isLibrary ? 0 : 1];
+        indexes.clear();
+        indexes.reserve(snapshot->tracks.size());
+        for (int i = 0; i < snapshot->tracks.size(); ++i) indexes.insert(snapshot->tracks.at(i).id, i);
+    }
     source = snapshot;
+    m_onDeviceTrackIds.clear();
+    if (m_librarySnapshot && m_deviceSnapshot) {
+        const auto key = [](const Track& track) {
+            return track.artist.simplified().toCaseFolded() + QChar(31)
+                 + track.album.simplified().toCaseFolded() + QChar(31)
+                 + track.title.simplified().toCaseFolded();
+        };
+        QMultiHash<QString, qint64> copied;
+        for (const auto& track : m_deviceSnapshot->tracks)
+            if (!track.missing) copied.insert(key(track), track.lengthMs);
+        for (const auto& track : m_librarySnapshot->tracks) {
+            if (track.missing) continue;
+            const auto durations = copied.values(key(track));
+            if (std::any_of(durations.begin(), durations.end(), [&track](qint64 duration) {
+                    return qAbs(duration - track.lengthMs) <= 3000;
+                })) m_onDeviceTrackIds.insert(track.id);
+        }
+    }
     rebuildSidebar();
 
     const DeviceInfo& d = snapshot->device;
@@ -1003,46 +1157,389 @@ void MainWindow::showSnapshot(const SnapshotPtr& snapshot, bool selectSource) {
     }
 }
 
+void MainWindow::buildViewMenu() {
+    auto* viewMenu = menuBar()->addMenu(tr("&View"));
+    auto* showViews = viewMenu->addMenu(tr("Show Views"));
+    for (const auto view : libraryBrowseViews) {
+        auto* action = showViews->addAction(browseViewName(view));
+        action->setCheckable(true);
+        action->setEnabled(view != BrowseView::Songs);
+        const auto refresh = [this, action, view] {
+            const QSignalBlocker block(action);
+            action->setChecked(m_browseSettings.options().visible(view));
+        };
+        refresh();
+        connect(&m_browseSettings, &BrowseSettings::changed, action, refresh);
+        connect(action, &QAction::toggled, this, [this, view](bool visible) {
+            auto options = m_browseSettings.options();
+            options.setVisible(view, visible);
+            m_browseSettings.setOptions(options);
+        });
+    }
+    const auto choices = [this, viewMenu](const QString& title, const QStringList& labels, auto member) {
+        auto* menu = viewMenu->addMenu(title);
+        using Value = decltype(BrowseSettings::Options{}.*member);
+        auto* group = new QActionGroup(menu);
+        for (int i = 0; i < labels.size(); ++i) {
+            auto* action = group->addAction(menu->addAction(labels[i]));
+            action->setCheckable(true);
+            const auto refresh = [this, action, member, i] {
+                action->setChecked(static_cast<int>(m_browseSettings.options().*member) == i);
+            };
+            refresh();
+            connect(&m_browseSettings, &BrowseSettings::changed, action, refresh);
+            connect(action, &QAction::triggered, this, [this, member, i] {
+                auto options = m_browseSettings.options();
+                options.*member = static_cast<std::remove_cvref_t<Value>>(i);
+                m_browseSettings.setOptions(options);
+            });
+        }
+    };
+    choices(tr("Navigation"), {tr("Sidebar"), tr("Switcher")}, &BrowseSettings::Options::navigation);
+    choices(tr("Open Albums"), {tr("Below Row"), tr("Separate Page")}, &BrowseSettings::Options::albumOpen);
+    choices(tr("Album Sort"), {tr("Artist"), tr("Title"), tr("Year"), tr("Recently Added")},
+            &BrowseSettings::Options::albumSort);
+    auto* tinted = viewMenu->addAction(tr("Tinted Album Panels"));
+    tinted->setCheckable(true);
+    tinted->setChecked(m_browseSettings.options().tintedPanels);
+    connect(&m_browseSettings, &BrowseSettings::changed, tinted, [this, tinted] {
+        const QSignalBlocker block(tinted);
+        tinted->setChecked(m_browseSettings.options().tintedPanels);
+    });
+    connect(tinted, &QAction::toggled, this, [this](bool checked) {
+        auto options = m_browseSettings.options();
+        options.tintedPanels = checked;
+        m_browseSettings.setOptions(options);
+    });
+    viewMenu->addSeparator();
+    const auto zoom = [this, viewMenu](const QString& title, const QKeySequence& shortcut, int step) {
+        auto* action = viewMenu->addAction(title);
+        action->setShortcut(shortcut);
+        connect(action, &QAction::triggered, this, [this, step] {
+            auto options = m_browseSettings.options();
+            options.coverSize += step;
+            m_browseSettings.setOptions(options);
+        });
+    };
+    zoom(tr("Zoom Covers In"), QKeySequence(Qt::CTRL | Qt::Key_Equal), 10);
+    zoom(tr("Zoom Covers Out"), QKeySequence(Qt::CTRL | Qt::Key_Minus), -10);
+}
+
+QWidget* MainWindow::createBrowsePage(BrowseView view, bool library) {
+    const auto wire = [this, library](auto* page) {
+        using Page = std::remove_pointer_t<decltype(page)>;
+        connect(page, &Page::selectionChanged, this, &MainWindow::updateActions);
+        connect(page, &Page::playRequested, this, &MainWindow::playBrowseTracks);
+        connect(page, &Page::addToDeviceRequested, this, [this, library](const auto& ids) {
+            if (library) addLibrarySongsToIpod(ids, 0);
+        });
+        connect(page, &Page::findArtworkRequested, this, [this, library](const auto& ids) {
+            if (!library) return;
+            const QScopedValueRollback selection(m_browseActionIds, std::optional(ids));
+            findArtwork(true);
+        });
+        connect(page, &Page::contextMenuRequested, this, [this](const auto& ids, QPoint pos) {
+            {
+                const QScopedValueRollback selection(m_browseActionIds, std::optional(ids));
+                updateActions();
+                showTrackMenuAt(pos);
+            }
+            updateActions();
+        });
+    };
+    QWidget* page;
+    if (view == BrowseView::Artists || view == BrowseView::Genres) {
+        auto* category = new AlbumCategoryPage(m_coverCache, view, m_browseStack);
+        wire(category);
+        const auto apply = [this, category] { category->setTinted(m_browseSettings.options().tintedPanels); };
+        connect(&m_browseSettings, &BrowseSettings::changed, category, apply);
+        apply();
+        page = category;
+    } else {
+        auto* grid = new AlbumGridView(m_coverCache, m_browseStack);
+        wire(grid);
+        const auto apply = [this, grid, view] {
+            const auto& options = m_browseSettings.options();
+            grid->setCoverSize(options.coverSize);
+            grid->setSort(view == BrowseView::RecentlyAdded ? AlbumGridView::Sort::RecentlyAdded
+                                                           : static_cast<AlbumGridView::Sort>(options.albumSort));
+            grid->setOpenMode(static_cast<AlbumGridView::OpenMode>(options.albumOpen));
+            grid->setTinted(options.tintedPanels);
+        };
+        connect(&m_browseSettings, &BrowseSettings::changed, grid, apply);
+        apply();
+        page = grid;
+        if (view == BrowseView::RecentlyAdded) {
+            page = new QWidget(m_browseStack);
+            auto* layout = new QVBoxLayout(page);
+            layout->addWidget(new QLabel(tr("Recently added albums"), page));
+            layout->addWidget(grid, 1);
+        }
+    }
+    page->addAction(m_deleteAction);
+    page->addAction(m_removeFromPlaylistAction);
+    return page;
+}
+
+static AlbumGridView* browseGrid(QWidget* page) {
+    if (!page) return nullptr;
+    if (auto* grid = qobject_cast<AlbumGridView*>(page)) return grid;
+    return page->findChild<AlbumGridView*>();
+}
+
+void MainWindow::filterBrowsePage(const QString& text) {
+    auto* page = m_browseStack->currentWidget();
+    if (auto* category = qobject_cast<AlbumCategoryPage*>(page)) category->setFilterText(text);
+    else if (auto* grid = browseGrid(page)) grid->setFilterText(text);
+}
+
+bool MainWindow::songsViewActive() const {
+    return m_browseStack && m_browseStack->currentWidget() == m_table;
+}
+
+void MainWindow::refreshSummaryOptions() {
+    if (!m_deviceSnapshot || !m_librarySnapshot || !m_library) return;
+    const QString key = m_deviceSnapshot->device.backupKey;
+    QMetaObject::invokeMethod(m_library, [library = m_library, key] { library->readSyncSettings(key, true); });
+}
+
+void MainWindow::showBrowseView(BrowseView view, bool playlist) {
+    const bool library = m_snapshot->device.isLibrary;
+    const auto& options = m_browseSettings.options();
+    if (!playlist) {
+        if (library) m_libraryView = view;
+        else m_deviceView = view;
+        if (!m_rebuildingSidebar) m_browseSettings.rememberView(view);
+    }
+
+    QWidget* page = m_table;
+    if (view == BrowseView::DeviceSummary) {
+        m_summaryPage->setDevice(*m_snapshot);
+        m_summaryPage->setSoundCheck(Preferences::load().addOptions.setSoundCheck);
+        refreshSummaryOptions();
+        page = m_summaryPage;
+    } else if (view != BrowseView::Songs) {
+        auto*& browsePage = m_browsePages[library ? 0 : 1][static_cast<int>(view)];
+        if (!browsePage) {
+            browsePage = createBrowsePage(view, library);
+            m_browseStack->addWidget(browsePage);
+        }
+        page = browsePage;
+        const int source = library ? 0 : 1;
+        auto& displayed = m_browsePageSnapshots[source][static_cast<int>(view)];
+        if (displayed != m_snapshot) {
+            if (m_groupedSnapshots[source] != m_snapshot) {
+                m_groupedAlbums[source] = groupAlbums(*m_snapshot);
+                m_groupedSnapshots[source] = m_snapshot;
+            }
+            auto albums = m_groupedAlbums[source];
+            if (auto* category = qobject_cast<AlbumCategoryPage*>(page)) {
+                category->setAlbums(albums, m_snapshot);
+            } else if (auto* grid = browseGrid(page)) {
+                if (view == BrowseView::RecentlyAdded) {
+                    QHash<quint64, QDateTime> added;
+                    for (const auto& track : m_snapshot->tracks) added.insert(track.id, track.added);
+                    QHash<quint64, QDateTime> dates;
+                    for (const auto& album : albums) {
+                        QDateTime date;
+                        for (quint64 id : album.trackIds) date = qMax(date, added.value(id));
+                        dates.insert(album.trackIds.first(), date);
+                    }
+                    const auto cutoff = QDateTime::currentDateTime().addDays(-90);
+                    const auto recent = [&dates, &cutoff](const AlbumGroup& album) {
+                        return dates.value(album.trackIds.first()) >= cutoff;
+                    };
+                    if (std::count_if(albums.cbegin(), albums.cend(), recent) >= 12) {
+                        albums.removeIf([&recent](const AlbumGroup& album) { return !recent(album); });
+                    } else if (albums.size() > 50) {
+                        std::partial_sort(albums.begin(), albums.begin() + 50, albums.end(),
+                                          [&dates](const AlbumGroup& a, const AlbumGroup& b) {
+                            return dates.value(a.trackIds.first()) > dates.value(b.trackIds.first());
+                        });
+                        albums.resize(50);
+                    }
+                }
+                grid->setAlbums(std::move(albums), *m_snapshot, library);
+            }
+            displayed = m_snapshot;
+        }
+    }
+    m_browseStack->setCurrentWidget(page);
+    m_artwork->setVisible(selectionArtworkVisible());
+    filterBrowsePage(m_search->text());
+    updateActions();
+
+    const QSignalBlocker block(m_browseTabs);
+    const bool switcher = !playlist && options.navigation == BrowseNavigation::Switcher;
+    m_browseTabs->setVisible(switcher);
+    if (switcher) {
+        QList<BrowseView> entries;
+        const auto addTab = [&entries, &options](BrowseView entry) {
+            if (options.visible(entry)) entries.append(entry);
+        };
+        if (library) {
+            for (const auto entry : libraryBrowseViews) addTab(entry);
+        } else {
+            for (const auto entry : {BrowseView::DeviceSummary, BrowseView::Albums, BrowseView::Artists,
+                                    BrowseView::Songs, BrowseView::Genres, BrowseView::RecentlyAdded}) addTab(entry);
+        }
+        bool sameTabs = m_browseTabs->count() == entries.size();
+        for (int i = 0; sameTabs && i < entries.size(); ++i)
+            sameTabs = m_browseTabs->tabData(i).toInt() == static_cast<int>(entries[i]);
+        if (!sameTabs) {
+            while (m_browseTabs->count()) m_browseTabs->removeTab(0);
+            for (const auto entry : entries) {
+                const int tab = m_browseTabs->addTab(browseViewName(entry));
+                m_browseTabs->setTabData(tab, static_cast<int>(entry));
+            }
+        }
+        m_browseTabs->setCurrentIndex(entries.indexOf(view));
+    }
+    updateStatus();
+}
+
 void MainWindow::rebuildSidebar() {
-    int select = -1;
-    const QSettings settings;
+    using Icon = PlaylistSidebar::Icon;
+    const auto& options = m_browseSettings.options();
+    const auto* previous = m_playlists->currentItem();
+    const auto previousPlaylist = previous && !previous->data(PlaylistSidebar::BrowseViewRole).isValid() &&
+                                  m_snapshot && previous->data(PlaylistSidebar::LibraryRole).toBool() ==
+                                                    m_snapshot->device.isLibrary
+                                  ? previous->data(PlaylistSidebar::PlaylistIndexRole) : QVariant{};
+    const auto previousIdentity = previousPlaylist.isValid() ? previous->data(PlaylistSidebar::PlaylistIdRole)
+                                                             : QVariant{};
+    const auto previousKind = previousPlaylist.isValid() ? previous->data(PlaylistSidebar::PlaylistKindRole)
+                                                         : QVariant{};
+    int selected = -1;
+    int playlistSelection = -1;
     {
         const QSignalBlocker block(m_playlists);
         m_playlists->clear();
-        for (const SnapshotPtr& source : {m_librarySnapshot, m_deviceSnapshot}) {
-            if (!source) continue;
-            const DeviceInfo& d = source->device;
-            const QString key = d.isLibrary ? QStringLiteral("libraryPlaylist") : QStringLiteral("ipodPlaylist");
-            const QString saved = settings.value(key).toString();
-            for (int i = 0; i < source->playlists.size(); ++i) {
-                const Playlist& pl = source->playlists[i];
-                const bool master = pl.kind == Playlist::Kind::Master;
-                QString label = pl.name;
-                if (master) label = d.isLibrary ? tr("Library") : (d.name.isEmpty() ? tr("iPod") : d.name);
-                else label.prepend(QStringLiteral("    "));
-                if (pl.kind == Playlist::Kind::Smart) label += tr("  (smart)");
-                auto* item = new QListWidgetItem(label, m_playlists);
-                item->setData(PlaylistSidebar::PlaylistIndexRole, i);
-                item->setData(PlaylistSidebar::PlaylistIdRole, QVariant::fromValue(pl.id));
-                item->setData(PlaylistSidebar::EditableRole, pl.isEditable());
-                item->setData(PlaylistSidebar::LibraryRole, d.isLibrary);
-                item->setData(PlaylistSidebar::MasterRole, master);
-                item->setData(PlaylistSidebar::WritableRole, d.canWrite);
-                item->setData(PlaylistSidebar::MountPointRole, d.mountPoint);
-                item->setToolTip(songs(static_cast<int>(pl.trackIndexes.size())));
-                QFont font = item->font();
-                font.setBold(master);
-                font.setItalic(pl.kind == Playlist::Kind::Duplicates);
-                item->setFont(font);
-                const QString identity = QStringLiteral("%1/%2").arg(static_cast<int>(pl.kind)).arg(pl.id);
-                if (source == m_snapshot && (identity == saved || (master && select < 0))) {
-                    select = m_playlists->count() - 1;
+        const auto add = [this, &selected, &playlistSelection, &options, &previousIdentity, &previousKind](
+                             const SnapshotPtr& source, int index, const QString& text, Icon icon,
+                             bool indent, QVariant browse = {}, bool deviceRow = false) {
+            const auto& playlist = source->playlists[index];
+            const auto& device = source->device;
+            const bool master = playlist.kind == Playlist::Kind::Master;
+            auto* item = new QListWidgetItem(indent ? QStringLiteral("    ") + text : text, m_playlists);
+            item->setData(PlaylistSidebar::IconRole, static_cast<int>(icon));
+            item->setData(PlaylistSidebar::PlaylistIndexRole, index);
+            item->setData(PlaylistSidebar::PlaylistIdRole, QVariant::fromValue(playlist.id));
+            item->setData(PlaylistSidebar::PlaylistKindRole, static_cast<int>(playlist.kind));
+            item->setData(PlaylistSidebar::EditableRole, playlist.isEditable());
+            item->setData(PlaylistSidebar::LibraryRole, device.isLibrary);
+            item->setData(PlaylistSidebar::MasterRole, master);
+            item->setData(PlaylistSidebar::WritableRole, device.canWrite);
+            item->setData(PlaylistSidebar::MountPointRole, device.mountPoint);
+            item->setData(PlaylistSidebar::BrowseViewRole, browse);
+            item->setData(PlaylistSidebar::DeviceRowRole, deviceRow);
+            item->setToolTip(deviceRow ? tr("%1 · Eject using the button on this row").arg(text)
+                                       : playlist.kind == Playlist::Kind::Smart
+                                             ? tr("Smart playlist · %1").arg(songs(static_cast<int>(playlist.trackIndexes.size())))
+                                             : songs(static_cast<int>(playlist.trackIndexes.size())));
+            auto font = item->font().resolve(m_playlists->font());
+            font.setBold(deviceRow || (master && options.navigation == BrowseNavigation::Switcher));
+            font.setItalic(playlist.kind == Playlist::Kind::Duplicates);
+            item->setFont(font);
+
+            if (source != m_snapshot) return;
+            if (!browse.isValid() && previousIdentity.isValid() && previousIdentity.toULongLong() == playlist.id &&
+                previousKind.toInt() == static_cast<int>(playlist.kind)) {
+                playlistSelection = m_playlists->row(item);
+            }
+            if (browse.isValid()) {
+                const auto preferred = device.isLibrary ? m_libraryView : m_deviceView;
+                if (browse.toInt() == static_cast<int>(preferred) ||
+                    (options.navigation == BrowseNavigation::Switcher && master) ||
+                    (deviceRow && m_deviceRootSelected)) {
+                    selected = m_playlists->row(item);
                 }
             }
+        };
+        const auto masterIndex = [](const SnapshotPtr& source) {
+            if (!source) return -1;
+            for (int i = 0; i < source->playlists.size(); ++i)
+                if (source->playlists[i].kind == Playlist::Kind::Master) return i;
+            return -1;
+        };
+        const auto addBrowse = [&add, &options](const SnapshotPtr& source, int index, BrowseView view, bool indent) {
+            if (!options.visible(view)) return;
+            auto icon = Icon::Note;
+            switch (view) {
+            case BrowseView::RecentlyAdded: icon = Icon::Clock; break;
+            case BrowseView::Artists: icon = Icon::Person; break;
+            case BrowseView::Albums: icon = Icon::Albums; break;
+            case BrowseView::Genres: icon = Icon::Tag; break;
+            default: break;
+            }
+            add(source, index, browseViewName(view), icon, indent, static_cast<int>(view));
+        };
+
+        const auto library = m_librarySnapshot;
+        const int libraryMaster = masterIndex(library);
+        const bool switcher = options.navigation == BrowseNavigation::Switcher;
+        if (!options.visible(m_libraryView)) m_libraryView = BrowseView::Songs;
+        if (m_deviceRootSelected && options.navigation == BrowseNavigation::Sidebar)
+            m_deviceView = options.deviceSummary ? BrowseView::DeviceSummary : BrowseView::Songs;
+        if (!options.visible(m_deviceView)) m_deviceView = BrowseView::Songs;
+        if (libraryMaster >= 0) {
+            m_playlists->addSection(tr("Library"), QStringLiteral("browse/librarySectionExpanded"));
+            if (switcher) {
+                add(library, libraryMaster, tr("Library"), Icon::Note, false,
+                    static_cast<int>(m_libraryView));
+            } else {
+                for (const auto view : libraryBrowseViews) addBrowse(library, libraryMaster, view, false);
+            }
+            for (int i = 0; i < library->playlists.size(); ++i) {
+                const auto& playlist = library->playlists[i];
+                if (playlist.kind == Playlist::Kind::Duplicates)
+                    add(library, i, playlist.name, Icon::Duplicates, false);
+            }
         }
-        m_playlists->setCurrentRow(select);
+
+        const auto device = m_deviceSnapshot;
+        const int deviceMaster = masterIndex(device);
+        if (deviceMaster >= 0) {
+            m_playlists->addSection(tr("Devices"), QStringLiteral("browse/devicesSectionExpanded"));
+            const QString name = device->device.name.isEmpty() ? tr("iPod") : device->device.name;
+            const auto root = options.deviceSummary ? BrowseView::DeviceSummary : BrowseView::Songs;
+            const int rootRow = m_playlists->count();
+            add(device, deviceMaster, name, Icon::Device, false, static_cast<int>(root), true);
+            m_playlists->setDeviceRoot(m_playlists->item(rootRow));
+            if (!switcher) {
+                for (const auto view : {BrowseView::Albums, BrowseView::Artists, BrowseView::Songs,
+                                        BrowseView::Genres, BrowseView::RecentlyAdded})
+                    addBrowse(device, deviceMaster, view, true);
+                if (m_snapshot == device && m_deviceRootSelected)
+                    selected = rootRow;
+            }
+            for (int i = 0; i < device->playlists.size(); ++i) {
+                const auto& playlist = device->playlists[i];
+                if (i == deviceMaster) continue;
+                const auto icon = playlist.kind == Playlist::Kind::Duplicates ? Icon::Duplicates
+                                : playlist.kind == Playlist::Kind::Smart ? Icon::Smart : Icon::Playlist;
+                add(device, i, playlist.name, icon, true);
+            }
+        }
+
+        if (library) {
+            m_playlists->addSection(tr("Playlists"), QStringLiteral("browse/playlistsSectionExpanded"));
+            for (int i = 0; i < library->playlists.size(); ++i) {
+                const auto& playlist = library->playlists[i];
+                if (i == libraryMaster || playlist.kind == Playlist::Kind::Duplicates) continue;
+                add(library, i, playlist.name,
+                    playlist.kind == Playlist::Kind::Smart ? Icon::Smart : Icon::Playlist, false);
+            }
+        }
+
+        if (playlistSelection >= 0) selected = playlistSelection;
+        m_playlists->setCurrentRow(selected);
+        m_playlists->applyExpansion();
     }
-    if (select >= 0) selectPlaylist(select);
+    if (selected >= 0) {
+        const QScopedValueRollback rebuilding(m_rebuildingSidebar, true);
+        selectPlaylist(selected);
+    }
 }
 
 void MainWindow::showEmptyState(const QString& message) {
@@ -1051,13 +1548,14 @@ void MainWindow::showEmptyState(const QString& message) {
     m_statusLabel->clear();
     m_modeLabel->clear();
     m_artwork->clear();
+    m_artwork->hide();
     setWindowTitle(QStringLiteral("mamPod"));
 }
 
 // --- Selection helpers --------------------------------------------------------
 
 const Playlist* MainWindow::currentPlaylist() const {
-    if (!m_snapshot) return nullptr;
+    if (!m_snapshot || !songsViewActive()) return nullptr;
     const QListWidgetItem* item = m_playlists->currentItem();
     if (!item) return nullptr;
     const int index = item->data(PlaylistSidebar::PlaylistIndexRole).toInt();
@@ -1067,12 +1565,41 @@ const Playlist* MainWindow::currentPlaylist() const {
 QVector<Track> MainWindow::selectedTracks() const {
     QVector<Track> result;
     if (!m_snapshot) return result;
+    if (m_browseActionIds) return tracksForIds(*m_browseActionIds);
+    if (!songsViewActive()) {
+        auto* page = m_browseStack->currentWidget();
+        if (auto* category = qobject_cast<AlbumCategoryPage*>(page)) return tracksForIds(category->selectedTrackIds());
+        if (auto* grid = browseGrid(page)) return tracksForIds(grid->selectedTrackIds());
+        return result;
+    }
     QModelIndexList rows = m_table->selectionModel()->selectedRows();
     std::sort(rows.begin(), rows.end(), [](const QModelIndex& a, const QModelIndex& b) { return a.row() < b.row(); });
     for (const QModelIndex& index : rows) {
         if (const Track* t = m_model->trackAt(m_proxy->mapToSource(index).row())) result.append(*t);
     }
     return result;
+}
+
+QVector<Track> MainWindow::tracksForIds(const QList<quint64>& trackIds) const {
+    QVector<Track> tracks;
+    if (!m_snapshot) return tracks;
+    tracks.reserve(trackIds.size());
+    for (quint64 id : trackIds) {
+        const int index = m_browseTrackIndexes[m_snapshot->device.isLibrary ? 0 : 1].value(id, -1);
+        if (index >= 0) tracks.append(m_snapshot->tracks.at(index));
+    }
+    return tracks;
+}
+
+void MainWindow::playBrowseTracks(const QList<quint64>& trackIds, int start, bool shuffle) {
+    auto tracks = tracksForIds(trackIds);
+    if (tracks.isEmpty()) return;
+    if (shuffle) {
+        std::mt19937 generator(std::random_device{}());
+        std::shuffle(tracks.begin(), tracks.end(), generator);
+        start = 0;
+    }
+    m_player->playQueue(tracks, qBound(0, start, int(tracks.size()) - 1), m_snapshot->device.mountPoint);
 }
 
 QVector<Track> MainWindow::visibleTracks() const {
@@ -1096,16 +1623,20 @@ QList<quint64> MainWindow::ids(const QVector<Track>& tracks) const {
 
 void MainWindow::selectPlaylist(int row) {
     const QListWidgetItem* item = m_playlists->item(row);
-    if (!item) return;
+    if (!item || !item->data(PlaylistSidebar::PlaylistIndexRole).isValid()) return;
     const bool library = item->data(PlaylistSidebar::LibraryRole).toBool();
     m_snapshot = library ? m_librarySnapshot : m_deviceSnapshot;
     if (!m_snapshot) return;
     const DeviceInfo& d = m_snapshot->device;
     const int index = item->data(PlaylistSidebar::PlaylistIndexRole).toInt();
     const Playlist& pl = m_snapshot->playlists[index];
-    QSettings settings;
-    settings.setValue(library ? QStringLiteral("libraryPlaylist") : QStringLiteral("ipodPlaylist"),
-                      QStringLiteral("%1/%2").arg(static_cast<int>(pl.kind)).arg(pl.id));
+    const auto browse = item->data(PlaylistSidebar::BrowseViewRole);
+    const bool deviceRoot = item->data(PlaylistSidebar::DeviceRowRole).toBool();
+    if (!library) m_deviceRootSelected = deviceRoot;
+    auto view = browse.isValid() ? static_cast<BrowseView>(browse.toInt()) : BrowseView::Songs;
+    if (deviceRoot && m_rebuildingSidebar && m_browseSettings.options().navigation == BrowseNavigation::Switcher)
+        view = m_deviceView;
+    showBrowseView(view, !browse.isValid());
     if (m_displayedSnapshot != m_snapshot || m_displayedPlaylist != index) {
         // A newer version of the list on screen (after an edit, an add or a
         // scan): keep the selection, the current song and the scroll position.
@@ -1158,8 +1689,6 @@ void MainWindow::selectPlaylist(int row) {
             m_table->horizontalScrollBar()->setValue(scrollX);
         }
     }
-    m_infoPanel->setVisible(!library);
-    if (!library) m_infoPanel->setDevice(d, static_cast<int>(m_snapshot->tracks.size()));
 
     if (!d.canWrite) {
         m_modeLabel->setText(tr("Read-only: %1").arg(d.writeBlocker));
@@ -1177,7 +1706,10 @@ void MainWindow::selectPlaylist(int row) {
 }
 
 void MainWindow::updateStatus() {
-    if (!m_snapshot) return;
+    if (!m_snapshot || !songsViewActive()) {
+        m_statusLabel->clear();
+        return;
+    }
     qint64 ms = 0;
     qint64 bytes = 0;
     const int rows = m_proxy->rowCount();
@@ -1196,23 +1728,35 @@ void MainWindow::updateStatus() {
 
 void MainWindow::updateActions() {
     const bool library = m_snapshot && m_snapshot->device.isLibrary;
+    const bool songsActive = songsViewActive();
     const bool open = m_snapshot && (library || !m_busy);
     const bool deviceOpen = m_deviceSnapshot && !m_busy;
     const bool deviceWritable = deviceOpen && m_deviceSnapshot->device.canWrite;
     const bool syncAvailable = m_librarySnapshot && !m_libraryBusy && m_loadingMountPoint.isEmpty();
     m_syncAction->setEnabled(deviceWritable && syncAvailable && !m_syncSettingsDevice);
     m_syncSettingsAction->setEnabled(deviceOpen && syncAvailable && !m_syncSettingsDevice);
+    m_summaryPage->setOptionsAvailable(m_syncSettingsAction->isEnabled() && !m_summarySettingsKey.isEmpty());
     const bool writable = open && m_snapshot->device.canWrite && (!library || !m_libraryBusy);
     m_addFolderAction->setVisible(!library);
     m_addLibraryFolderAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
     m_rescanLibraryAction->setEnabled(m_librarySnapshot && !m_libraryBusy && !m_libraryFolders.isEmpty());
     m_importITunesAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
     m_importPlaylistAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
-    m_addToIpodAction->setEnabled(library && deviceWritable && m_table->selectionModel()->hasSelection());
+    const bool selected = songsActive ? m_table->selectionModel()->hasSelection() : !selectedTracks().isEmpty();
+    m_addToIpodAction->setEnabled(library && deviceWritable && selected);
+    if (auto* page = m_browseStack->currentWidget(); page && !songsActive) {
+        const bool canAdd = library && deviceWritable;
+        const auto deviceIds = library ? m_onDeviceTrackIds : QSet<quint64>{};
+        if (auto* category = qobject_cast<AlbumCategoryPage*>(page)) category->setDeviceState(canAdd, deviceIds);
+        else if (auto* grid = browseGrid(page)) {
+            grid->setCanAddToDevice(canAdd);
+            grid->setOnDeviceTrackIds(deviceIds);
+        }
+    }
     m_deleteAction->setText(library ? tr("&Remove from Library…") : tr("&Delete from iPod…"));
     m_exportSelectedAction->setText(library ? tr("Copy Selected Songs to Folder…") : tr("Copy Selected Songs to Computer…"));
     m_exportAllAction->setText(library ? tr("Copy All Songs to Folder…") : tr("Copy All Songs to Computer…"));
-    const bool hasSelection = open && m_table->selectionModel()->hasSelection();
+    const bool hasSelection = open && selected;
     const Playlist* pl = open ? currentPlaylist() : nullptr;
     m_removeExtraCopiesAction->setEnabled(writable && library && pl && pl->kind == Playlist::Kind::Duplicates);
     m_analyzeVolumeAction->setEnabled(m_snapshot && m_snapshot == m_librarySnapshot &&
@@ -1262,6 +1806,7 @@ void MainWindow::showArtworkFor(quint64 trackId) {
     m_artworkTrackId = trackId;
     if (!m_snapshot || trackId == 0) {
         m_artwork->clear();
+        m_artwork->hide();  // give the sidebar its space back
         return;
     }
     if (m_snapshot->device.isLibrary) {
@@ -1279,10 +1824,21 @@ void MainWindow::updateArtwork(bool library, quint64 trackId, const QImage& imag
     } else {
         m_artwork->setPixmap(QPixmap::fromImage(image));
     }
+    m_artwork->setVisible(selectionArtworkVisible());
+}
+
+bool MainWindow::selectionArtworkVisible() const {
+    // The album views show covers themselves; the panel is for the song list,
+    // and only while nothing plays (the now-playing card has its own cover).
+    return m_artworkTrackId && m_browseStack->currentWidget() == m_table && m_player && m_player->currentTrackId() == 0;
 }
 
 void MainWindow::playSelected() {
     if (!m_snapshot) return;
+    if (!songsViewActive()) {
+        playBrowseTracks(ids(selectedTracks()), 0, false);
+        return;
+    }
     const QModelIndex current = m_table->currentIndex();
     if (!current.isValid()) return;
     m_player->playQueue(visibleTracks(), current.row(), m_snapshot->device.mountPoint);
@@ -1312,8 +1868,16 @@ void MainWindow::apply(const ChangeSet& changes, const QString& description) {
 void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, const QString& description) {
     const SnapshotPtr snapshot = target;
     if (!snapshot || changes.isEmpty()) return;
+    const auto artworkEdits = [&changes] {
+        QList<quint64> edited;
+        for (const auto& edit : changes.edits)
+            if (!edit.artworkFile.isEmpty() || edit.removeArtwork || !edit.artworkFromSong.isEmpty())
+                edited.append(edit.trackIds);
+        return edited;
+    };
     if (snapshot->device.isLibrary) {
         if (snapshot != m_librarySnapshot || m_libraryBusy || !snapshot->device.canWrite) return;
+        m_libraryCoverEdits = artworkEdits();
         startLibraryJob(description, !changes.addFiles.isEmpty());
         QMetaObject::invokeMethod(m_library, [s = m_library, changes, description] {
             s->applyChanges(changes, description);
@@ -1359,6 +1923,7 @@ void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, co
     if (m_player->mountPoint() == snapshot->device.mountPoint &&
         changes.deleteTracks.contains(m_player->currentTrackId())) m_player->stop();
 
+    m_deviceCoverEdits = artworkEdits();
     beginBusy(description, !changes.addFiles.isEmpty());
     m_saveTimer.start();
     if (!changes.addFiles.isEmpty()) {
@@ -1583,6 +2148,7 @@ void MainWindow::removeExtraCopies() {
 void MainWindow::findArtwork(bool selectedAlbums) {
     if (!m_findArtworkAction->isEnabled()) return;
     m_artworkForSelection = selectedAlbums;
+    m_artworkSelection = selectedAlbums && m_snapshot == m_librarySnapshot ? ids(selectedTracks()) : QList<quint64>{};
     // Songs scanned by older versions don't know yet whether they have
     // artwork; check them once, so "Albums without artwork" is right.
     const bool unchecked = std::any_of(m_librarySnapshot->tracks.begin(), m_librarySnapshot->tracks.end(),
@@ -1599,9 +2165,7 @@ void MainWindow::findArtwork(bool selectedAlbums) {
 void MainWindow::showArtworkDialog(bool selectedAlbums) {
     if (!m_librarySnapshot) return;
     QSet<quint64> selected;
-    if (selectedAlbums && m_snapshot == m_librarySnapshot) {
-        for (const Track& t : selectedTracks()) selected.insert(t.id);
-    }
+    if (selectedAlbums) selected = QSet<quint64>(m_artworkSelection.begin(), m_artworkSelection.end());
     const SnapshotPtr library = m_librarySnapshot;
     ArtworkDialog dialog(library, selected, this);
     if (dialog.exec() != QDialog::Accepted || library != m_librarySnapshot || m_libraryBusy) return;
@@ -2112,6 +2676,7 @@ void MainWindow::editSyncSettings(const SnapshotPtr& ipod, const SyncSettings& s
     if (dialog.exec() != QDialog::Accepted || ipod != m_deviceSnapshot) return;
     QMetaObject::invokeMethod(m_library, [library = m_library, ipod, settings = dialog.settings()] {
         library->setSyncSettings(ipod->device.backupKey, ipod->device.name, settings);
+        library->readSyncSettings(ipod->device.backupKey, true);
     });
 }
 
@@ -2126,8 +2691,9 @@ void MainWindow::planSyncOnConnect() {
 
 void MainWindow::requestSyncPlan(bool onConnect) {
     m_syncOnConnectDevice.reset();
-    m_syncPlanningOnConnect = onConnect;
     const auto ipod = m_deviceSnapshot;
+    if (!ipod) return;
+    m_syncPlanningOnConnect = onConnect;
     m_syncPlanningDevice = ipod;
     const QString message = tr("Preparing to sync…");
     beginBusy(message, false);
@@ -2219,7 +2785,7 @@ void MainWindow::chooseLibraryFolder() {
 
 void MainWindow::startLibraryJob(const QString& message, bool cancellable, bool quiet) {
     m_libraryBusy = true;
-    m_quietLibraryJob = quiet;
+    m_quietLibraryMessage = quiet ? message : QString();
     if (quiet) {
         statusBar()->showMessage(message);
         updateActions();
@@ -2246,7 +2812,9 @@ void MainWindow::finishLibraryJob() {
         m_libraryProgress = nullptr;
     }
     m_libraryBusy = false;
-    m_quietLibraryJob = false;
+    const QString quietMessage = std::exchange(m_quietLibraryMessage, {});
+    if (!quietMessage.isEmpty() && statusBar()->currentMessage() == quietMessage)
+        statusBar()->clearMessage();
     updateActions();
     Q_EMIT libraryStateChanged();
 }
@@ -2279,7 +2847,7 @@ void MainWindow::showPreferences() {
     }
     buttons->addStretch();
     layout->addLayout(buttons);
-    static_cast<QVBoxLayout*>(dialog->layout())->insertWidget(1, group);
+    dialog->addLibraryFolders(group);
 
     auto updateRemove = [this, folders, remove] {
         remove->setEnabled(!m_libraryBusy && folders->currentItem());
@@ -2316,7 +2884,9 @@ void MainWindow::showPreferences() {
     connect(dialog, &QDialog::accepted, this, [this, dialog] {
         const Preferences p = dialog->preferences();
         p.save();
+        m_browseSettings.setOptions(dialog->browseOptions());
         p.applyTheme();
+        m_summaryPage->setSoundCheck(p.addOptions.setSoundCheck);
         if (!p.checkForUpdatesAutomatically) dismissUpdateNotice();
     });
     dialog->show();
@@ -2426,6 +2996,10 @@ void MainWindow::showAbout() {
 
 void MainWindow::showTrackMenu(const QPoint& pos) {
     if (!m_snapshot || !m_table->indexAt(pos).isValid()) return;
+    showTrackMenuAt(m_table->viewport()->mapToGlobal(pos));
+}
+
+void MainWindow::showTrackMenuAt(const QPoint& globalPos) {
     QMenu menu(this);
     menu.addAction(m_playAction);
     menu.addAction(m_editAction);
@@ -2456,15 +3030,26 @@ void MainWindow::showTrackMenu(const QPoint& pos) {
     menu.addAction(m_removeFromPlaylistAction);
     menu.addSeparator();
     menu.addAction(m_exportSelectedAction);
+    menu.addAction(tr("Show in Folder"), this, [this] {
+        const auto tracks = selectedTracks();
+        if (tracks.isEmpty() || !m_snapshot) return;
+        const QFileInfo file(tracks.first().filePath(m_snapshot->device.mountPoint));
+        if (file.exists()) QDesktopServices::openUrl(QUrl::fromLocalFile(file.absolutePath()));
+    })->setEnabled(!selectedTracks().isEmpty());
     menu.addSeparator();
     menu.addAction(m_deleteAction);
-    menu.exec(m_table->viewport()->mapToGlobal(pos));
+    menu.exec(globalPos);
 }
 
 void MainWindow::showPlaylistMenu(const QPoint& pos) {
     if (!m_snapshot) return;
-    if (QListWidgetItem* item = m_playlists->itemAt(pos)) m_playlists->setCurrentItem(item);
+    if (QListWidgetItem* item = m_playlists->itemAt(pos)) {
+        if (item->data(PlaylistSidebar::SectionRole).toBool()) return;
+        m_playlists->setCurrentItem(item);
+    }
     QMenu menu(this);
+    if (m_playlists->currentItem() && m_playlists->currentItem()->data(PlaylistSidebar::DeviceRowRole).toBool())
+        menu.addAction(m_ejectAction);
     menu.addAction(m_newPlaylistAction);
     menu.addAction(m_newSmartPlaylistAction);
     if (m_editSmartPlaylistAction->isEnabled()) menu.addAction(m_editSmartPlaylistAction);

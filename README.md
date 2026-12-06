@@ -50,6 +50,7 @@ The first time you change an iPod, mamPod explains that it backs up the iPod's d
 - **Manage the iPod directly:** add, edit, delete, playlists, artwork, ratings and playback.
 - **Smaller iPod copies.** Choose AAC for lossless songs in **Device → Sync Settings…**. The library keeps the originals.
 - **Automatic conversion** of FLAC, Ogg, Opus, WMA and more to Apple Lossless or AAC, several songs at a time.
+- **Browse by album:** Explore the cover grid, browse by artist or genre, and see recently added albums.
 - **Safety:** a backup before every change, one-click restore, and a database rebuild for iPods that show "No Music".
 - **Get music off the iPod:** copy songs and playlists to the computer, and export plays for Last.fm or ListenBrainz.
 
@@ -60,7 +61,6 @@ See the [full feature list](docs/features.md).
 Roughly in order. Suggestions are welcome in [Issues](https://github.com/matmar2134/mamPod/issues).
 
 - **Identify untagged songs** by their sound, with AcoustID, for files with no usable tags.
-- **Browse by album:** an album grid and an artist/album column browser beside the song list.
 - **Organize the library folder:** optionally rename and move music files into `Artist/Album/01 Title` folders.
 - **Scrobbling:** send plays straight to Last.fm and ListenBrainz.
 - **Audiobooks and podcasts,** with bookmarks, chapters and podcast subscriptions.

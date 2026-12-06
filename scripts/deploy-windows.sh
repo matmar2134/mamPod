@@ -11,7 +11,8 @@ DIST_DIR=${DIST_DIR:-dist/mamPod}
 FFMPEG_DIR=build/ffmpeg
 
 ./scripts/build-ffmpeg.sh
-cmake -S . -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake -S . -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DMAMPOD_ACOUSTID_KEY="${MAMPOD_ACOUSTID_KEY:-}"
 cmake --build "$BUILD_DIR"
 
 rm -rf "$DIST_DIR"
@@ -70,6 +71,8 @@ copy_deps() {
 while IFS= read -r -d '' binary; do
   copy_deps "$binary"
 done < <(find "$DIST_DIR" \( -name '*.exe' -o -name '*.dll' \) -print0)
+# Chromaprint is a direct import. It uses the kissfft backend built into the DLL.
+test -f "$DIST_DIR/libchromaprint.dll"
 
 # Licenses must ship with every binary distribution. FFmpeg's exact build
 # configuration is recorded as its license requires.

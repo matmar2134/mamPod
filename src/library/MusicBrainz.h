@@ -8,6 +8,7 @@
 
 class QNetworkAccessManager;
 class QNetworkDiskCache;
+class QJsonObject;
 
 namespace mampod::musicbrainz {
 
@@ -20,6 +21,7 @@ struct Response {
 
 QString lucenePhrase(const QString& value);
 QString titleKey(const QString& title);
+QString artistCredit(const QJsonObject& entity);
 QUrl serviceUrl(QString base, const QString& path);
 QNetworkDiskCache& installCache(QNetworkAccessManager& manager);
 

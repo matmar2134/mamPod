@@ -121,7 +121,9 @@ public:
 };
 
 bool dropRecentColumns(QSqlQuery& query) {
-    return query.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_gain_db")) &&
+    return query.exec(QStringLiteral("DROP TABLE sound_lookup_files")) &&
+           query.exec(QStringLiteral("DROP TABLE sound_lookup_results")) &&
+           query.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_gain_db")) &&
            query.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN volume_tags_checked")) &&
            query.exec(QStringLiteral("ALTER TABLE tracks DROP COLUMN artwork_checked")) &&
            query.exec(QStringLiteral("ALTER TABLE device_tracks DROP COLUMN artwork_changed")) &&
@@ -1262,7 +1264,7 @@ void LibraryTest::migratesPlaylistProvenanceFromV3() {
     db.setDatabaseName(path);
     QVERIFY(db.open());
     QVERIFY(q.exec(QStringLiteral("PRAGMA user_version")) && q.next());
-    QCOMPARE(q.value(0).toInt(), 9);
+    QCOMPARE(q.value(0).toInt(), 10);
 }
 
 void LibraryTest::detectsDuplicateGroups() {
@@ -2160,6 +2162,8 @@ void LibraryTest::migratesVolumeGain() {
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN convert_lossless_to_aac")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE devices DROP COLUMN lossless_aac_bitrate")));
         QVERIFY(q.exec(QStringLiteral("ALTER TABLE device_tracks DROP COLUMN lossless_aac_bitrate")));
+        QVERIFY(q.exec(QStringLiteral("DROP TABLE sound_lookup_files")));
+        QVERIFY(q.exec(QStringLiteral("DROP TABLE sound_lookup_results")));
         QVERIFY(q.exec(QStringLiteral("PRAGMA user_version=%1").arg(version)));
     }
     QSqlDatabase::removeDatabase(connection);

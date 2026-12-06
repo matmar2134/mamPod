@@ -65,17 +65,6 @@ int searchTrackCount(const QJsonObject& release) {
     return tracks;
 }
 
-QString artistCredit(const QJsonObject& entity) {
-    QString artist;
-    const auto credits = entity.value("artist-credit").toArray();
-    for (const auto& credit : credits) {
-        const auto item = credit.toObject();
-        artist += item.value("name").toString(item.value("artist").toObject().value("name").toString());
-        artist += item.value("joinphrase").toString();
-    }
-    return artist;
-}
-
 QString bestGenre(const QJsonObject& entity) {
     QString name;
     int count = -1;
@@ -105,7 +94,7 @@ ReleaseInfo parseRelease(const QJsonObject& object) {
     release.id = object.value("id").toString();
     release.releaseGroupId = group.value("id").toString();
     release.title = object.value("title").toString();
-    release.artist = artistCredit(object);
+    release.artist = musicbrainz::artistCredit(object);
     release.year = releaseYear(object);
     release.date = object.value("date").toString();
     release.country = object.value("country").toString();
@@ -142,9 +131,9 @@ ReleaseInfo parseRelease(const QJsonObject& object) {
             result.disc = release.discCount;
             result.number = track.value("position").toInt(track.value("number").toString().toInt());
             result.title = track.value("title").toString(recording.value("title").toString());
-            result.artist = artistCredit(track);
+            result.artist = musicbrainz::artistCredit(track);
             if (result.artist.isEmpty())
-                result.artist = artistCredit(recording);
+                result.artist = musicbrainz::artistCredit(recording);
             result.lengthMs = track.value("length").toInteger(recording.value("length").toInteger());
         }
     }

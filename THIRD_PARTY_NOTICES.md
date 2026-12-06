@@ -4,7 +4,8 @@ mamPod is licensed under the GNU General Public License v3.0 or later (see [LICE
 
 | Component | Used for | License | License text | Source |
 | --- | --- | --- | --- | --- |
-| [FFmpeg](https://ffmpeg.org/) | Audio conversion (`ffmpeg.exe`) and playback (shared DLLs used by Qt Multimedia) | GPL-3.0-or-later (`--enable-gpl --enable-version3`) | [licenses/ffmpeg](licenses/ffmpeg) | Exact upstream tarball listed in `licenses/ffmpeg/BUILD-CONFIGURATION.txt` |
+| [FFmpeg](https://ffmpeg.org/) | Audio conversion and fingerprint input (`ffmpeg.exe`), and playback (shared DLLs used by Qt Multimedia) | GPL-3.0-or-later (`--enable-gpl --enable-version3`) | [licenses/ffmpeg](licenses/ffmpeg) | Exact upstream tarball listed in `licenses/ffmpeg/BUILD-CONFIGURATION.txt` |
+| [Chromaprint](https://acoustid.org/chromaprint) | Local audio fingerprinting | LGPL 2.1. The Windows build uses the bundled BSD-3-Clause kissfft backend | [licenses/chromaprint](licenses/chromaprint), [LGPL 2.1 text](licenses/ffmpeg/COPYING.LGPLv2.1) | https://github.com/acoustid/chromaprint |
 | [Qt 6](https://www.qt.io/) | User interface and playback | Used under GPL-3.0 (Qt is also offered under LGPL-3.0) | [licenses/qt](licenses/qt) | https://download.qt.io/official_releases/qt/ |
 | [TagLib](https://taglib.org/) | Reading song tags and embedded artwork | LGPL-2.1 or MPL-1.1 (used under LGPL-2.1) | [licenses/taglib](licenses/taglib) | https://github.com/taglib/taglib |
 | [libgpod](https://github.com/strawberrymusicplayer/strawberry-libgpod) (Strawberry fork) | Reading and writing the iPod database and artwork | LGPL-2.1-or-later (per source file headers; the bundled `COPYING` is the LGPL v2 text) | [licenses/libgpod](licenses/libgpod) | https://github.com/strawberrymusicplayer/strawberry-libgpod |
@@ -34,6 +35,8 @@ Windows builds include runtime DLLs from [MSYS2](https://www.msys2.org/), includ
 
 - `licenses/BUNDLED_PACKAGES.md` names each package with its exact version, license and MSYS2 package page (which links to its source)
 - `licenses/bundled/<package>/` holds the license files each package installed
+
+MSYS2's Windows Chromaprint DLL includes kissfft and uses the existing C and C++ runtimes. The Fedora CI build uses Fedora's Chromaprint package, which links to FFTW under GPL-2.0-or-later, compatible with mamPod's GPL-3.0-or-later. That build is used for testing.
 
 Open item: MSYS2 labels **jbigkit** (pulled in through libtiff) as `GPL-2.0`. Upstream JBIG-KIT is believed to be GPL-2.0-or-later, which is compatible with mamPod's GPL-3.0, but this has not been confirmed yet.
 

@@ -21,6 +21,10 @@ add_executable(tst_albuminfo tst_albuminfo.cpp)
 set_target_properties(tst_albuminfo PROPERTIES AUTOMOC ON)
 target_link_libraries(tst_albuminfo PRIVATE mampod_testsupport)
 
+add_executable(tst_acoustid tst_acoustid.cpp)
+set_target_properties(tst_acoustid PROPERTIES AUTOMOC ON)
+target_link_libraries(tst_acoustid PRIVATE mampod_testsupport)
+
 add_executable(tst_ui tst_ui.cpp)
 set_target_properties(tst_ui PROPERTIES AUTOMOC ON)
 target_link_libraries(tst_ui PRIVATE mampod_testsupport mampod_ui)
@@ -43,6 +47,7 @@ add_test(NAME core COMMAND tst_core -o ${CMAKE_CURRENT_BINARY_DIR}/results-core.
 add_test(NAME library COMMAND tst_library -o ${CMAKE_CURRENT_BINARY_DIR}/results-library.txt,txt -o -,txt)
 add_test(NAME artworklookup COMMAND tst_artworklookup -o ${CMAKE_CURRENT_BINARY_DIR}/results-artworklookup.txt,txt -o -,txt)
 add_test(NAME albuminfo COMMAND tst_albuminfo -o ${CMAKE_CURRENT_BINARY_DIR}/results-albuminfo.txt,txt -o -,txt)
+add_test(NAME acoustid COMMAND tst_acoustid -o ${CMAKE_CURRENT_BINARY_DIR}/results-acoustid.txt,txt -o -,txt)
 add_test(NAME ui COMMAND tst_ui -o ${CMAKE_CURRENT_BINARY_DIR}/results-ui.txt,txt -o -,txt)
 add_test(NAME albumgrid COMMAND tst_albumgrid -o ${CMAKE_CURRENT_BINARY_DIR}/results-albumgrid.txt,txt -o -,txt)
 add_test(NAME covercache COMMAND tst_covercache -o ${CMAKE_CURRENT_BINARY_DIR}/results-covercache.txt,txt -o -,txt)
@@ -51,7 +56,7 @@ add_test(NAME updatechecker COMMAND tst_updatechecker -o ${CMAKE_CURRENT_BINARY_
 # libgpod is a DLL in the build tree; tests must find it. Backups and settings
 # stay inside the build directory, and real iPods are never used. Each test
 # has its own data folder so they can run in parallel (ctest -j).
-foreach(test core library artworklookup albuminfo ui albumgrid covercache updatechecker)
+foreach(test core library artworklookup albuminfo acoustid ui albumgrid covercache updatechecker)
   set_tests_properties(${test} PROPERTIES
     TIMEOUT 300
     ENVIRONMENT_MODIFICATION

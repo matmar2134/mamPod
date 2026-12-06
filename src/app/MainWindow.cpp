@@ -17,6 +17,7 @@
 #include "device/IpodDatabase.h"
 #include "library/Exporter.h"
 #include "app/AlbumInfoDialog.h"
+#include "app/IdentifySongsDialog.h"
 #include "app/ArtworkDialog.h"
 #include "library/LibrarySession.h"
 #include "library/PlaylistNames.h"
@@ -384,6 +385,11 @@ void MainWindow::buildActions() {
     });
     m_findArtworkAction = make(tr("Find Album &Artwork…"), [this] { findArtwork(!songsViewActive() && !selectedTracks().isEmpty()); });
     m_albumInfoAction = make(tr("Look Up Album I&nfo…"), [this] { showAlbumInfoDialog(!songsViewActive() && !selectedTracks().isEmpty()); });
+    m_identifySongsAction = make(tr("Identify by Sound…"), &MainWindow::identifySelectedSongs);
+    m_identifySongsAction->setObjectName(QStringLiteral("identifyBySound"));
+    const bool hasAcoustId = !AcoustIdLookup::configuredClientKey().isEmpty();
+    m_identifySongsAction->setVisible(hasAcoustId);
+    if (!hasAcoustId) m_identifySongsAction->setToolTip(tr("Identify by Sound is not available in this build."));
     m_deleteAction = make(tr("&Delete from iPod…"), &MainWindow::deleteSelected);
     m_removeFromPlaylistAction = make(tr("Remove from Play&list"), &MainWindow::removeSelectionFromPlaylist);
 
@@ -442,6 +448,7 @@ void MainWindow::buildMenus() {
     edit->addAction(m_analyzeVolumeAction);
     edit->addAction(m_findArtworkAction);
     edit->addAction(m_albumInfoAction);
+    edit->addAction(m_identifySongsAction);
     edit->addSeparator();
     edit->addAction(m_preferencesAction);
 
@@ -1905,6 +1912,7 @@ void MainWindow::updateActions() {
                                       m_librarySnapshot->device.canWrite && !m_libraryBusy);
     m_findArtworkAction->setEnabled(m_librarySnapshot && m_librarySnapshot->device.canWrite && !m_libraryBusy);
     m_albumInfoAction->setEnabled(m_findArtworkAction->isEnabled());
+    m_identifySongsAction->setEnabled(m_identifySongsAction->isVisible() && library && writable && selected);
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
     // Smart playlists can be renamed and deleted like normal ones, but their
     // songs come from the rules.
@@ -2351,6 +2359,44 @@ void MainWindow::showAlbumInfoDialog(bool selectedAlbums) {
     changes.edits = dialog.edits();
     if (changes.edits.isEmpty()) return;
     applyTo(library, changes, tr("Update the info of %1").arg(plural(dialog.albumsToChange(), "album", "albums")));
+}
+
+void MainWindow::identifySelectedSongs() {
+    if (!m_identifySongsAction->isEnabled()) return;
+    const SnapshotPtr library = m_librarySnapshot;
+    const auto tracks = selectedTracks();
+    if (tracks.isEmpty()) return;
+
+    QSettings settings;
+    const auto keySetting = QStringLiteral("acoustId/userKey");
+    QString userKey = settings.value(keySetting).toString();
+    while (library == m_librarySnapshot && !m_libraryBusy) {
+        startLibraryJob(tr("Identifying selected songs…"), false, true);
+        IdentifySongsDialog dialog(m_library, tracks, userKey, this);
+        const int result = dialog.exec();
+        finishLibraryJob();
+        if (result == QDialog::Accepted) {
+            QStringList changedFiles;
+            ChangeSet changes;
+            changes.edits = dialog.edits(changedFiles);
+            if (!changedFiles.isEmpty()) {
+                QMessageBox::information(this, tr("Identify by Sound"),
+                    tr("These song files changed during identification and were skipped:\n%1")
+                        .arg(changedFiles.join(u'\n')));
+            }
+            applyTo(library, changes, tr("Update tags for %1").arg(songs(int(changes.edits.size()))));
+            return;
+        }
+        if (!dialog.needsUserKey()) return;
+        bool accepted = false;
+        const QString prompt = userKey.isEmpty()
+            ? tr("AcoustID requires a user key. Copy yours from https://acoustid.org/api-key.")
+            : tr("AcoustID rejected your user key. Copy an updated key from https://acoustid.org/api-key.");
+        userKey = QInputDialog::getText(this, tr("AcoustID User Key"), prompt, QLineEdit::Password, {}, &accepted)
+                      .trimmed();
+        if (!accepted || userKey.isEmpty()) return;
+        settings.setValue(keySetting, userKey);
+    }
 }
 
 void MainWindow::deleteSelected() {
@@ -3127,7 +3173,7 @@ void MainWindow::showAbout() {
            "<p>A free and open-source iPod manager.</p>"
            "<p>Copyright © 2026 Matt Marana<br>"
            "Licensed under the GNU General Public License v3.0 or later.</p>"
-           "<p>Uses libgpod, Qt, FFmpeg, TagLib, GLib, gdk-pixbuf, libplist, libxml2, SQLite and zlib. "
+           "<p>Uses libgpod, Qt, FFmpeg, Chromaprint, TagLib, GLib, gdk-pixbuf, libplist, libxml2, SQLite and zlib. "
            "See <a href=\"https://github.com/matmar2134/mamPod/blob/main/THIRD_PARTY_NOTICES.md\">"
            "third-party notices</a> for details.</p>"
            "<p><a href=\"https://github.com/matmar2134/mamPod\">mamPod on GitHub</a></p>"
@@ -3177,6 +3223,7 @@ void MainWindow::showTrackMenuAt(const QPoint& globalPos) {
             ->setEnabled(m_findArtworkAction->isEnabled());
         menu.addAction(tr("Look Up Info for These Albums…"), this, [this] { showAlbumInfoDialog(true); })
             ->setEnabled(m_albumInfoAction->isEnabled());
+        menu.addAction(m_identifySongsAction);
         populateIpodPlaylists(menu.addMenu(tr("Add to iPod Playlist")));
     }
     menu.addAction(m_removeFromPlaylistAction);

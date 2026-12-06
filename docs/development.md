@@ -8,6 +8,7 @@ mamPod is written in **C++20** with **Qt 6 (Widgets)** and built with CMake. The
 
 - **[libgpod](https://github.com/strawberrymusicplayer/strawberry-libgpod)** (Strawberry's maintained fork) reads and writes the iPod's database (iTunesDB), its artwork database (ArtworkDB), and the device checksums (hash58/hash72).
 - **[FFmpeg](https://ffmpeg.org/)** converts audio to Apple Lossless and AAC, and handles playback through Qt Multimedia. The Windows package builds a pinned FFmpeg release under GPL v3, with only the decoders and formats mamPod uses. `ffmpeg.exe` and Qt's playback plugin share the same DLLs.
+- **[Chromaprint](https://acoustid.org/chromaprint)** fingerprints PCM decoded by FFmpeg for Identify by Sound.
 - **[TagLib](https://taglib.org/)** reads song tags and embedded artwork.
 - **Qt SQL**, with its SQLite driver, holds the library database.
 
@@ -25,7 +26,7 @@ The UI never touches libgpod directly. A `DeviceSession` object on its own threa
      mingw-w64-ucrt-x86_64-nasm \
      mingw-w64-ucrt-x86_64-{qt6-base,qt6-tools,qt6-multimedia} \
      mingw-w64-ucrt-x86_64-{glib2,gdk-pixbuf2,libplist,libxml2,sqlite3,zlib} \
-     mingw-w64-ucrt-x86_64-{taglib,ffmpeg}
+     mingw-w64-ucrt-x86_64-{taglib,ffmpeg,chromaprint}
    ```
 
 2. Clone with the libgpod submodule, and build:
@@ -40,10 +41,12 @@ The UI never touches libgpod directly. A `DeviceSession` object on its own threa
 
    [`scripts/build-ffmpeg.sh`](../scripts/build-ffmpeg.sh) verifies the pinned upstream tarball, builds FFmpeg from source, and caches the Windows binaries in `build/ffmpeg`. The pinned FFmpeg version must provide the DLL ABI that MSYS2's Qt playback plugin was built against. See [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md) for FFmpeg licensing and source details.
 
+   Set the `MAMPOD_ACOUSTID_KEY` environment variable when running the deploy script to compile in an AcoustID application key. For a direct CMake build, set the `MAMPOD_ACOUSTID_KEY` cache option. The default is empty, which hides **Identify by Sound…**. Tests use a local server and a fake key.
+
 3. Run the tests:
 
    ```sh
-   ctest --test-dir build --output-on-failure
+   ctest --test-dir build --output-on-failure --parallel 4
    ```
 
    Tests create temporary fake iPods. To generate audio, they use the full MSYS2 `ffmpeg` on `PATH`.
@@ -117,19 +120,19 @@ Environment variables for testing:
 | --- | --- |
 | `MAMPOD_DATA_DIR` | Keeps the library, backups and converted copies in this folder instead of `%LOCALAPPDATA%\mamPod` |
 | `MAMPOD_DEVICE_SERIAL` | A serial number to use as if Windows reported it for the iPod's drive |
-| `MAMPOD_FFMPEG` | Path to the conversion executable to use in tests |
+| `MAMPOD_FFMPEG` | Path to the FFmpeg executable used for conversion and sound fingerprinting |
 | `MAMPOD_NO_DEVICE_WATCH` | Stops the app from detecting connected iPods |
 | `MAMPOD_SYSINFO_DENIED` | Acts as if Windows refused to read the device information, as over Remote Desktop |
 | `MAMPOD_SYSINFO_XML` | Path to a SysInfoExtended file to use as if it were read from the device |
 
 ## CI/CD and releases
 
-GitHub Actions builds and tests everything on Windows:
+GitHub Actions builds and tests on Windows and Fedora. Both jobs cache compiled objects with ccache and run `ctest --parallel 4`. Each test gets its own `MAMPOD_DATA_DIR`.
 
 | Workflow | When | What |
 | --- | --- | --- |
 | [CI](../.github/workflows/ci.yml) | Every pull request | Packages the app, runs the automated tests with the bundled converter, and checks startup and playback with a Windows-only `PATH`. The **Build and test (Windows)** job is required to merge. **Build and test (Linux)** builds and runs the same tests on Fedora, to keep the shared code portable. |
-| [Release](../.github/workflows/release.yml) | Every merge to `main` | Runs the tests again and builds the installer (`.msi`, with [WiX](https://wixtoolset.org) via `scripts/build-msi.ps1`) and the zip. Deploys them to **staging** (the `staging` pre-release, replaced each time). Then waits for **approval** before deploying to **production** (release `v<version>`). |
+| [Release](../.github/workflows/release.yml) | Every merge to `main` | Calls CI and passes the `ACOUSTID_KEY` repository secret to its Windows build. It packages the same build that CI tested, from the `mamPod-dist` artifact, as an installer (`.msi`, with [WiX](https://wixtoolset.org) via `scripts/build-msi.ps1`) and a zip. Deploys them to **staging** (the `staging` pre-release, replaced each time). Then waits for **approval** before deploying to **production** (release `v<version>`). |
 
 To publish a release:
 

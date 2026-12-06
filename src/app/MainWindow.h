@@ -147,6 +147,7 @@ private:
     void findArtwork(bool selectedAlbums);
     void showArtworkDialog(bool selectedAlbums);
     void showAlbumInfoDialog(bool selectedAlbums);
+    void identifySelectedSongs();
     void exportSongs(bool selectionOnly);
     void exportPlaylist();
     void exportPlays(const SnapshotPtr& snapshot);
@@ -259,6 +260,7 @@ private:
     QAction* m_analyzeVolumeAction = nullptr;
     QAction* m_findArtworkAction = nullptr;
     QAction* m_albumInfoAction = nullptr;
+    QAction* m_identifySongsAction = nullptr;
     QAction* m_removeFromPlaylistAction = nullptr;
     QAction* m_backupAction = nullptr;
     QAction* m_backupsAction = nullptr;

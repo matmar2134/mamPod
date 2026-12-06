@@ -13,9 +13,12 @@
 #include <atomic>
 #include <memory>
 
+Q_MOC_INCLUDE("library/AcoustIdLookup.h")
+
 namespace mampod {
 
 class LibraryDatabase;
+struct SoundSuggestion;
 
 // Summary of one scan of the library folders.
 struct LibraryScanResult {
@@ -74,6 +77,8 @@ public:
     // Thread-safe: asks a running scan or applyChanges() to stop after the
     // current file. Everything done so far is kept.
     void requestCancel() { m_cancel = true; }
+    void identifySongs(const QList<Track>& tracks, const QString& userKey,
+                       const std::shared_ptr<std::atomic<bool>>& cancel);
 
 public Q_SLOTS:
     // Opens (creating if needed) the library. Emits opened() or openFailed().
@@ -124,6 +129,8 @@ Q_SIGNALS:
     void duplicatesRemoved(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void changesApplied(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void volumeAnalyzed(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
+    void soundSuggestionFound(int index, const mampod::SoundSuggestion& suggestion);
+    void soundIdentificationFinished(bool needsUserKey);
     void artworkChecked(int checked, const mampod::SnapshotPtr& snapshot);
     void artworkReady(quint64 trackId, const QImage& image);
     // During a long scan, every few seconds: the library so far, so songs

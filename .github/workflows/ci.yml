@@ -14,6 +14,9 @@ name: CI
 on:
   pull_request:
   workflow_call:
+    secrets:
+      ACOUSTID_KEY:
+        required: false
     inputs:
       upload-package:
         description: Upload the tested dist/mamPod folder as the "mamPod-dist" artifact
@@ -76,6 +79,7 @@ jobs:
             mingw-w64-ucrt-x86_64-sqlite3
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-taglib
+            mingw-w64-ucrt-x86_64-chromaprint
             mingw-w64-ucrt-x86_64-ffmpeg
             mingw-w64-ucrt-x86_64-ccache
 
@@ -93,6 +97,8 @@ jobs:
           key: ffmpeg-ucrt64-${{ hashFiles('scripts/build-ffmpeg.sh') }}
 
       - name: Build the self-contained package and playback probe
+        env:
+          MAMPOD_ACOUSTID_KEY: ${{ inputs.upload-package && secrets.ACOUSTID_KEY || '' }}
         run: |
           export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
           ccache --zero-stats
@@ -140,7 +146,7 @@ jobs:
           git patch gcc-c++ cmake ninja-build pkgconf-pkg-config
           qt6-qtbase-devel qt6-qtmultimedia-devel qt6-qttools-devel
           glib2-devel gdk-pixbuf2-devel libplist-devel libxml2-devel
-          sqlite-devel zlib-ng-compat-devel taglib-devel ffmpeg-free ccache
+          sqlite-devel zlib-ng-compat-devel taglib-devel libchromaprint-devel ffmpeg-free ccache
 
       - name: Check out (with the libgpod submodule)
         uses: actions/checkout@v4

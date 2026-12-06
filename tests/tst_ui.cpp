@@ -4,6 +4,7 @@
 #include "FakeIpod.h"
 
 #include "device/DeviceSession.h"
+#include "library/AcoustIdLookup.h"
 #include "library/LibraryDatabase.h"
 #include "library/LibrarySession.h"
 
@@ -17,6 +18,7 @@
 #include "app/SmartPlaylistDialog.h"
 #include "app/AlbumInfoDialog.h"
 #include "app/ArtworkDialog.h"
+#include "app/IdentifySongsDialog.h"
 #include "app/Preferences.h"
 #include "app/SyncDialogs.h"
 #include "app/TrackTableView.h"
@@ -657,6 +659,60 @@ void UiTest::librarySourcesAndCopy() {
     QVERIFY(table->model()->setData(title, QStringLiteral("Edited library song"), Qt::EditRole));
     QTRY_COMPARE(table->model()->index(0, TrackTableModel::Title).data().toString(),
                  QStringLiteral("Edited library song"));
+
+    auto* identify = window.findChild<QAction*>(QStringLiteral("identifyBySound"));
+    QVERIFY(identify);
+    table->selectRow(0);
+    QCOMPARE(identify->isEnabled(), !AcoustIdLookup::configuredClientKey().isEmpty());
+    if (identify->isEnabled()) {
+        // A release build can review a cached suggestion without a network request.
+        const QFileInfo file(audio);
+        const QByteArray fingerprint("cached-suggestion");
+        {
+            LibraryDatabase db;
+            QVERIFY2(db.open(LibrarySession::defaultPath(), &error), qPrintable(error));
+            QVERIFY(db.saveSoundLookup({fingerprint, R"({"status":"ok","results":[]})",
+                                       R"({"title":"Identified library song","artist":"Artist","trackNumber":4})"}));
+            QVERIFY(db.linkSoundLookup(audio, file.size(), file.lastModified().toMSecsSinceEpoch(), fingerprint));
+        }
+        QTimer review;
+        bool uncheckedByDefault = false;
+        bool tagsUnchangedBeforeApply = false;
+        connect(&review, &QTimer::timeout, &window, [&] {
+            auto* dialog = qobject_cast<IdentifySongsDialog*>(QApplication::activeModalWidget());
+            if (!dialog) return;
+            auto* row = dialog->findChild<QTreeWidget*>()->topLevelItem(0);
+            if (row->text(1) != QStringLiteral("Identified library song")) return;
+            auto* apply = dialog->findChild<QDialogButtonBox*>()->button(QDialogButtonBox::Apply);
+            if (row->checkState(0) != Qt::Checked) {
+                uncheckedByDefault = !apply->isEnabled();
+                AudioTags tags;
+                tagsUnchangedBeforeApply = TagReader::read(audio, &tags) && tags.title == QStringLiteral("Edited library song");
+                row->setCheckState(0, Qt::Checked);
+            }
+            if (!apply->isEnabled()) return;
+            review.stop();
+            apply->click();
+        });
+        QTimer timeout;
+        timeout.setSingleShot(true);
+        connect(&timeout, &QTimer::timeout, &window, [] {
+            if (auto* dialog = qobject_cast<IdentifySongsDialog*>(QApplication::activeModalWidget())) dialog->reject();
+        });
+        review.start(20);
+        timeout.start(5000);
+        identify->trigger();
+        timeout.stop();
+        review.stop();
+        QVERIFY(uncheckedByDefault);
+        QVERIFY(tagsUnchangedBeforeApply);
+        QTRY_COMPARE(table->model()->index(0, TrackTableModel::Title).data().toString(),
+                     QStringLiteral("Identified library song"));
+        AudioTags identified;
+        QVERIFY2(TagReader::read(audio, &identified, &error), qPrintable(error));
+        QCOMPARE(identified.title, QStringLiteral("Identified library song"));
+        QCOMPARE(identified.trackNumber, 4);
+    }
 
     window.openPath(dir);
     QTRY_COMPARE(table->model()->rowCount(), 2);
@@ -1361,7 +1417,11 @@ void UiTest::menuAvailabilityAndAbout() {
     auto* sync = findAction(QStringLiteral("Sync iPod…"));
     auto* songInfo = findAction(QStringLiteral("Song Info…"));
     auto* play = findAction(QStringLiteral("Play"));
-    QVERIFY(addLibrary && sync && songInfo && play);
+    auto* identify = findAction(QStringLiteral("Identify by Sound…"));
+    QVERIFY(addLibrary && sync && songInfo && play && identify);
+    QCOMPARE(identify->isVisible(), !AcoustIdLookup::configuredClientKey().isEmpty());
+    QVERIFY(!identify->isEnabled());
+    if (!identify->isVisible()) QVERIFY(identify->toolTip().contains(QStringLiteral("not available in this build")));
     QVERIFY(!addLibrary->isEnabled());
     QVERIFY(!sync->isEnabled());
     QVERIFY(!songInfo->isEnabled());
@@ -1379,6 +1439,7 @@ void UiTest::menuAvailabilityAndAbout() {
     QTRY_COMPARE(table->model()->rowCount(), 2);
     table->selectRow(0);
     QVERIFY(play->isEnabled());
+    QVERIFY(!identify->isEnabled());
     QVERIFY(!songInfo->isEnabled());
     QVERIFY(!sync->isEnabled());
     auto* copy = findAction(QStringLiteral("Copy Selected Songs to Computer…"));

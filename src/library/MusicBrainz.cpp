@@ -3,8 +3,10 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QJsonArray>
 #include <QEventLoop>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkDiskCache>
 #include <QNetworkReply>
@@ -144,6 +146,17 @@ QString titleKey(const QString& title) {
     for (QChar ch : title.toCaseFolded())
         if (ch.isLetterOrNumber()) key += ch;
     return key;
+}
+
+QString artistCredit(const QJsonObject& entity) {
+    QString artist;
+    const auto credits = entity.value("artist-credit").toArray();
+    for (const auto& credit : credits) {
+        const auto item = credit.toObject();
+        artist += item.value("name").toString(item.value("artist").toObject().value("name").toString());
+        artist += item.value("joinphrase").toString();
+    }
+    return artist;
 }
 
 QNetworkDiskCache& installCache(QNetworkAccessManager& manager) {

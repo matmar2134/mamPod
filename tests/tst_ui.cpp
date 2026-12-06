@@ -1096,7 +1096,8 @@ void UiTest::renamesIpodFromDeviceMenu() {
             break;
         }
     }
-    QVERIFY(rename && rename->isEnabled());
+    QVERIFY(rename);
+    QTRY_VERIFY(rename->isEnabled());  // enabled once the iPod has finished loading
     QTimer::singleShot(0, &window, [&window] {
         if (auto* dialog = window.findChild<QInputDialog*>()) {
             dialog->setTextValue(QStringLiteral("Renamed iPod"));

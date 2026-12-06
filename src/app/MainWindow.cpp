@@ -815,7 +815,7 @@ void MainWindow::buildUi() {
             if (i >= entries.size()) continue;
             const auto& entry = entries.at(i);
             const auto& track = entry.track;
-            auto title = track.artist.isEmpty() ? track.title : tr("%1 ? %2").arg(track.title, track.artist);
+            auto title = track.artist.isEmpty() ? track.title : tr("%1 — %2").arg(track.title, track.artist);
             action->setText(title.replace(u'&', QStringLiteral("&&")));
             action->setData(QVariant::fromValue(entry));
         }

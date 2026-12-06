@@ -262,7 +262,6 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     connect(this, &NowPlayingBar::playbackOptionsChanged, this, &NowPlayingBar::updateIcons);
     connect(this, &NowPlayingBar::playbackOptionsChanged, this, &NowPlayingBar::refreshQueue);
     connect(this, &NowPlayingBar::currentTrackChanged, this, &NowPlayingBar::refreshQueue);
-    connect(this, &NowPlayingBar::currentTrackChanged, this, &NowPlayingBar::refreshQueue);
     connect(m_prev, &QToolButton::clicked, this, &NowPlayingBar::previous);
     connect(m_play, &QToolButton::clicked, this, &NowPlayingBar::togglePlayPause);
     connect(m_next, &QToolButton::clicked, this, &NowPlayingBar::next);
@@ -563,6 +562,7 @@ void NowPlayingBar::showQueue() {
             "QTabBar::tab { background: palette(alternate-base); color: palette(text);"
             " padding: 6px 12px; border-radius: 4px; }"
             "QTabBar::tab:selected { background: palette(highlight); color: palette(highlighted-text); }"));
+        followThemeChanges(m_queueTabs->tabBar());
         layout->addWidget(m_queueTabs);
 
         auto* upcoming = new QWidget(m_queueTabs);
@@ -666,7 +666,9 @@ void NowPlayingBar::refreshQueue() {
         add(m_queueList, m_queue.upNext().at(i), i, QueueRow::Added);
     for (int i = int(m_queue.forward().size()) - 1; i >= 0; --i)
         add(m_queueList, m_queue.forward().at(i), i, QueueRow::Forward);
-    for (int i = 0; i < m_queue.remaining().size(); ++i)
+    // The rest of the list can be thousands of songs; the next ones are what matter.
+    constexpr int kUpcomingLimit = 200;
+    for (int i = 0; i < qMin(kUpcomingLimit, int(m_queue.remaining().size())); ++i)
         add(m_queueList, m_queue.remainingEntry(i), i, QueueRow::Source);
     for (const auto& entry : playbackHistory())
         add(m_historyList, entry, -1, QueueRow::Added);

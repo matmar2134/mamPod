@@ -37,6 +37,7 @@
 #include <QAction>
 #include <QApplication>
 #include <QScrollArea>
+#include <QToolButton>
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDialogButtonBox>
@@ -93,6 +94,7 @@ private Q_SLOTS:
     void playbackQueue();
     void playbackQueuePopup();
     void readsEmbeddedLyrics();
+    void playButtonFollowsAccent();
     void playbackControlsAndPlaylist();
     void browseNavigation();
     void browseLargeLibrary();
@@ -323,6 +325,39 @@ void UiTest::browseNavigation() {
     QVERIFY(qobject_cast<QTableView*>(stack->currentWidget()));
     QVERIFY(click(QStringLiteral("Test iPod")));
     QVERIFY(qobject_cast<DeviceSummaryPage*>(stack->currentWidget()));
+}
+
+void UiTest::playButtonFollowsAccent() {
+    const QPalette original = QApplication::palette();
+    const auto restore = qScopeGuard([&] { QApplication::setPalette(original); });
+    NowPlayingBar bar;
+    bar.resize(800, 60);
+    bar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&bar));
+    auto* play = bar.findChild<QToolButton*>(QStringLiteral("playButton"));
+    QVERIFY(play);
+    // Queue a song so the button is enabled; disabled uses another colour.
+    Track song;
+    song.id = 1;
+    song.title = QStringLiteral("Song");
+    song.localPath = m_tmp.filePath(QStringLiteral("not-a-real-song.mp3"));
+    bar.playQueue({song}, 0, QString());
+    QTRY_VERIFY(play->isEnabled());
+    AlbumDetailWidget panel(nullptr);
+    panel.show();
+    // A point inside the round button, clear of the glyph.
+    const auto fill = [play] { return play->grab().toImage().pixelColor(6, play->height() / 2); };
+
+    for (const QColor accent : {QColor(0xd9, 0x4f, 0xa8), QColor(0x2f, 0x80, 0xed)}) {
+        QPalette palette = QApplication::palette();
+        palette.setColor(QPalette::Highlight, accent);
+        QApplication::setPalette(palette);
+        QTRY_VERIFY2(qAbs(fill().hue() - accent.hue()) < 12,
+                     qPrintable(fill().name() + QStringLiteral(" vs ") + accent.name()));
+        // The album panel builds its style sheet in code; its Play pill follows too.
+        const QString css = QStringLiteral("rgba(%1,%2,%3,255)").arg(accent.red()).arg(accent.green()).arg(accent.blue());
+        QTRY_VERIFY2(panel.styleSheet().contains(css), qPrintable(panel.styleSheet()));
+    }
 }
 
 void UiTest::playbackQueue() {

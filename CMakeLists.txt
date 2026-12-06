@@ -174,6 +174,7 @@ add_library(mampod_ui STATIC
   src/app/SyncDialogs.cpp
   src/app/SyncDialogs.h
   src/app/LineIcons.cpp
+  src/app/ThemeRefresh.cpp
   src/app/NowPlayingBar.cpp
   src/app/NowPlayingBar.h
   src/app/PlaylistSidebar.cpp
@@ -196,6 +197,21 @@ target_link_libraries(mampod_ui PUBLIC mampod_core Qt6::Widgets Qt6::Concurrent 
 qt_add_executable(mampod WIN32 src/main.cpp)
 set_target_properties(mampod PROPERTIES OUTPUT_NAME "mamPod")
 target_link_libraries(mampod PRIVATE mampod_ui)
+
+# App icon: in the window (Qt resource) and, on Windows, in the .exe itself.
+qt_add_resources(mampod "app_icon" PREFIX "/icons" BASE resources/icons FILES
+  resources/icons/mamPod-16.png
+  resources/icons/mamPod-32.png
+  resources/icons/mamPod-48.png
+  resources/icons/mamPod-64.png
+  resources/icons/mamPod-128.png
+  resources/icons/mamPod-256.png)
+if(WIN32)
+  enable_language(RC)
+  set(MAMPOD_ICON_FILE "${CMAKE_CURRENT_SOURCE_DIR}/resources/icons/mamPod.ico")
+  configure_file(resources/mamPod.rc.in "${CMAKE_CURRENT_BINARY_DIR}/mamPod.rc" @ONLY)
+  target_sources(mampod PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/mamPod.rc")
+endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   foreach(target mampod mampod_core mampod_ui)

@@ -33,6 +33,7 @@ The first time you change an iPod, mamPod explains that it backs up the iPod's d
 | Edit song info | **F2** on a cell, or **Edit → Song Info…** (Ctrl+I) for several songs and artwork |
 | Find missing album covers | **Edit → Find Album Artwork…**: covers from the album folders or online (MusicBrainz and the Cover Art Archive). Click one per album, then **Apply**. |
 | Fill in missing tags | **Edit → Look Up Album Info…**: matches albums on MusicBrainz and shows every change before saving it |
+| Identify songs with missing tags | Select songs in the library and choose **Edit → Identify by Sound…** in an official release build |
 | Rate a song | Click a star in the **Rating** column |
 | Make a playlist | **Playlist → New Playlist from Selection…** (Ctrl+Shift+N), or drag songs onto a playlist |
 | Make a smart playlist | **Playlist → New Smart Playlist…** (Ctrl+Alt+N): songs that match rules, such as rating, plays or date added. Edit it later with **Edit Smart Playlist…** |
@@ -60,8 +61,6 @@ See the [full feature list](docs/features.md).
 
 Roughly in order. Suggestions are welcome in [Issues](https://github.com/matmar2134/mamPod/issues).
 
-- **Identify untagged songs** by their sound, with AcoustID, for files with no usable tags.
-- **Organize the library folder:** optionally rename and move music files into `Artist/Album/01 Title` folders.
 - **Scrobbling:** send plays straight to Last.fm and ListenBrainz.
 - **Audiobooks and podcasts,** with bookmarks, chapters and podcast subscriptions.
 - **More iPods:** write support for the iPod nano 5th–7th gen and iPod shuffle.
@@ -127,6 +126,7 @@ This program will not transfer any information to other networked systems unless
 
 - **GitHub update checks.** mamPod requests the latest release and sends its version in the request's user agent. By default, it checks at startup at most once every 24 hours. Turn off **Check for updates automatically** under **Preferences → General → Updates**. **Help → Check for Updates…** still checks on request.
 - **MusicBrainz album info.** Opening **Look Up Album Info…** starts a search that sends album titles and, when applicable, artist names. There is no separate switch for this online lookup. To avoid these requests, leave the dialog closed.
+- **AcoustID sound identification.** **Identify by Sound…** sends a fingerprint and duration for each selected song that needs a lookup. The audio stays on your computer. mamPod can send the matching recording and release IDs to MusicBrainz to fill in tags. If AcoustID requests a user key, mamPod saves the key in your settings and includes it in future AcoustID requests.
 - **MusicBrainz and Cover Art Archive artwork.** **Find Album Artwork…** searches MusicBrainz for album titles and, when applicable, artist names, then sends matching release-group IDs to Cover Art Archive to fetch covers. The search starts when the dialog opens. **Also search online (MusicBrainz and Cover Art Archive)** is on by default and can be turned off in that dialog for future searches.
 - **External links.** When you choose a help, release, or MusicBrainz link, mamPod opens the requested page in your browser. MusicBrainz result links include the selected release or release-group ID.
 
@@ -139,6 +139,7 @@ mamPod is free software, licensed under the **GNU General Public License v3.0 or
 mamPod bundles third-party components under their own licenses, including:
 - Qt 6 (used under GPL v3)
 - FFmpeg (GPL v3 build)
+- Chromaprint (LGPL 2.1, with BSD-licensed kissfft on Windows)
 - TagLib
 - libgpod
 - GLib

@@ -78,6 +78,17 @@ public:
     bool setHasArtwork(quint64 id, bool hasArtwork);
     QString trackPath(quint64 id) const;
 
+    struct SoundLookup {
+        QByteArray fingerprint;
+        QByteArray response;
+        QByteArray suggestion;
+    };
+    // A missing entry has an empty response. A cached no-match has a response and an empty JSON object.
+    SoundLookup soundLookup(const QString& path, qint64 size, qint64 modifiedMs) const;
+    SoundLookup soundLookup(const QByteArray& fingerprint) const;
+    bool saveSoundLookup(const SoundLookup& lookup);
+    bool linkSoundLookup(const QString& path, qint64 size, qint64 modifiedMs, const QByteArray& fingerprint);
+
     // Playlists (normal playlists only in stage 1).
     quint64 createPlaylist(const QString& name, const std::optional<SmartRules>& rules = {});
     bool setPlaylistRules(quint64 id, const SmartRules& rules, const QString& name = {});

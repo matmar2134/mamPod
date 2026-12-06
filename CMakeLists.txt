@@ -64,6 +64,8 @@ target_link_libraries(mampod_gpod INTERFACE gpod PkgConfig::GLIB)
 
 pkg_check_modules(GDK_PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
 pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib>=2.0)
+pkg_check_modules(CHROMAPRINT REQUIRED IMPORTED_TARGET libchromaprint)
+set(MAMPOD_ACOUSTID_KEY "" CACHE STRING "AcoustID application key for Identify by Sound")
 
 # --- Qt ----------------------------------------------------------------------
 find_package(Qt6 6.8 REQUIRED COMPONENTS Core Gui Widgets Concurrent Multimedia Sql Network)
@@ -99,6 +101,7 @@ add_library(mampod_core STATIC
   src/library/SyncPlan.cpp
   src/library/SyncPlan.h
   src/library/ArtworkLookup.cpp
+  src/library/AcoustIdLookup.cpp
   src/library/AlbumInfoLookup.cpp
   src/library/UpdateChecker.cpp
   src/library/UpdateChecker.h
@@ -116,6 +119,7 @@ add_library(mampod_core STATIC
   src/library/Track.h
   src/media/ConversionCache.cpp
   src/media/ConversionCache.h
+  src/media/AudioFingerprint.cpp
   src/media/CpuInfo.cpp
   src/media/CpuInfo.h
   src/media/TagReader.cpp
@@ -133,6 +137,10 @@ target_compile_definitions(mampod_core PUBLIC
   QT_NO_KEYWORDS  # GLib headers use "signals" as an identifier
 )
 target_link_libraries(mampod_core PUBLIC Qt6::Core Qt6::Gui Qt6::Sql Qt6::Concurrent Qt6::Network mampod_gpod PkgConfig::GDK_PIXBUF PkgConfig::TAGLIB)
+target_link_libraries(mampod_core PRIVATE PkgConfig::CHROMAPRINT)
+# Keep the application key out of other targets' compiler command lines.
+set_source_files_properties(src/library/AcoustIdLookup.cpp PROPERTIES
+  COMPILE_DEFINITIONS "MAMPOD_ACOUSTID_KEY=\"${MAMPOD_ACOUSTID_KEY}\"")
 if(WIN32)
   target_link_libraries(mampod_core PUBLIC setupapi cfgmgr32)
 endif()
@@ -149,6 +157,8 @@ add_library(mampod_ui STATIC
   src/app/MainWindow.h
   src/app/AlbumInfoDialog.cpp
   src/app/AlbumInfoDialog.h
+  src/app/IdentifySongsDialog.cpp
+  src/app/IdentifySongsDialog.h
   src/app/ArtworkDialog.cpp
   src/app/ArtworkDialog.h
   src/app/AlbumDetailWidget.cpp

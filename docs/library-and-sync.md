@@ -51,6 +51,7 @@ Main tables (simplified):
 | `playlist_items` | Ordered songs in normal playlists |
 | `devices` | Each iPod seen: serial number, name, model, sync settings, last sync |
 | `device_tracks` | For each iPod, which library song is which song on the iPod: iPod track ID, iPod file path, the source file's size and modification time when it was copied, the conversion settings used, and the last recorded play count, skip count, and rating for the iPod |
+| `sound_lookup_results`, `sound_lookup_files` | Cached AcoustID results by fingerprint, linked to a file path, size and modification time |
 
 `device_tracks` is the heart of sync. It's how mamPod knows a song on the iPod came from a library file, whether the file has changed since, and which plays and rating changes happened on the iPod since the last sync.
 
@@ -73,6 +74,12 @@ In the library's **Possible Duplicates** list, use **Edit → Remove Extra Copie
 ### Editing
 
 Tag edits in the library are written **to the files themselves** (TagLib), so other players see them too, and then to the database. Ratings and play counts live only in the database (writing them into files is non-standard and rewrites large files); an export option can come later.
+
+### Identifying songs by sound
+
+In an official release, select songs in the library and choose **Edit → Identify by Sound…** or use the song context menu. A scan never starts a lookup. FFmpeg and Chromaprint use up to the first 120 seconds of each selected file to calculate a fingerprint locally. AcoustID receives the fingerprint and full duration. Requests run one at a time, at least 350 ms apart, and back off if the service is busy. MusicBrainz release details follow its separate one-request-per-second limit. You can cancel while the lookup is running.
+
+The library caches matches and no-match results. An unchanged path, size and modification time can reuse the result without decoding the file. A moved file or another copy can reuse it if the fingerprint matches. Check the songs whose suggested title, artist, album, track number and year you want to save, then click **Apply**. Approved changes use the normal tag edit path, including **Keep library folder organized** when enabled.
 
 ### Interface
 

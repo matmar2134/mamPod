@@ -1,6 +1,7 @@
 #include "library/LibrarySession.h"
 #include "library/Plural.h"
 
+#include "library/AcoustIdLookup.h"
 #include "library/LibraryDatabase.h"
 #include "library/LibraryImport.h"
 #include "media/TagReader.h"
@@ -233,6 +234,20 @@ QString LibrarySession::defaultPath() {
     if (dir.isEmpty())
         dir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QStringLiteral("/mamPod");
     return QDir(dir).filePath(QStringLiteral("library.sqlite"));
+}
+
+void LibrarySession::identifySongs(const QList<Track>& tracks, const QString& userKey,
+                                   const std::shared_ptr<std::atomic<bool>>& cancel) {
+    const auto key = AcoustIdLookup::configuredClientKey();
+    if (!m_db || key.isEmpty()) {
+        Q_EMIT soundIdentificationFinished(false);
+        return;
+    }
+    const AcoustIdLookup lookup(key, userKey);
+    const auto outcome = lookup.lookUp(*m_db, tracks, *cancel, [this](int index, const SoundSuggestion& suggestion) {
+        Q_EMIT soundSuggestionFound(index, suggestion);
+    });
+    Q_EMIT soundIdentificationFinished(outcome == AcoustIdLookup::Outcome::UserKeyNeeded);
 }
 
 void LibrarySession::open(const QString& path) {

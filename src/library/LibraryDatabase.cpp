@@ -19,7 +19,7 @@
 namespace mampod {
 namespace {
 
-constexpr int kSchemaVersion = 9;
+constexpr int kSchemaVersion = 10;
 constexpr int kBackupsKept = 5;
 
 QAtomicInt g_connectionCounter;
@@ -307,12 +307,67 @@ bool LibraryDatabase::migrate(int fromVersion) {
         ok = exec(QStringLiteral("ALTER TABLE devices ADD COLUMN convert_lossless_to_aac INTEGER NOT NULL DEFAULT 0")) &&
              exec(QStringLiteral("ALTER TABLE devices ADD COLUMN lossless_aac_bitrate INTEGER NOT NULL DEFAULT 256")) &&
              exec(QStringLiteral("ALTER TABLE device_tracks ADD COLUMN lossless_aac_bitrate INTEGER NOT NULL DEFAULT 0"));
+    if (ok && fromVersion < 10)
+        ok = exec(QStringLiteral("CREATE TABLE sound_lookup_results ("
+                                 "fingerprint BLOB PRIMARY KEY NOT NULL, response BLOB NOT NULL, suggestion BLOB)")) &&
+             exec(QStringLiteral("CREATE TABLE sound_lookup_files ("
+                                 "path_key TEXT PRIMARY KEY NOT NULL, size INTEGER NOT NULL, modified_ms INTEGER NOT NULL, "
+                                 "fingerprint BLOB NOT NULL REFERENCES sound_lookup_results(fingerprint))"));
     if (ok) ok = exec(QStringLiteral("PRAGMA user_version=%1").arg(kSchemaVersion));
     if (!ok) {
         rollback();
         return false;
     }
     return commit();
+}
+
+LibraryDatabase::SoundLookup LibraryDatabase::soundLookup(const QString& path, qint64 size, qint64 modifiedMs) const {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("SELECT r.fingerprint, r.response, r.suggestion FROM sound_lookup_files f "
+                             "JOIN sound_lookup_results r ON r.fingerprint = f.fingerprint "
+                             "WHERE f.path_key = ? AND f.size = ? AND f.modified_ms = ?"));
+    q.addBindValue(pathKey(path));
+    q.addBindValue(size);
+    q.addBindValue(modifiedMs);
+    if (q.exec() && q.next())
+        return {q.value(0).toByteArray(), q.value(1).toByteArray(), q.value(2).toByteArray()};
+    return {};
+}
+
+LibraryDatabase::SoundLookup LibraryDatabase::soundLookup(const QByteArray& fingerprint) const {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("SELECT response, suggestion FROM sound_lookup_results WHERE fingerprint = ?"));
+    q.addBindValue(fingerprint);
+    if (q.exec() && q.next())
+        return {fingerprint, q.value(0).toByteArray(), q.value(1).toByteArray()};
+    return {};
+}
+
+bool LibraryDatabase::saveSoundLookup(const SoundLookup& lookup) {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("INSERT INTO sound_lookup_results (fingerprint, response, suggestion) VALUES (?, ?, ?) "
+                             "ON CONFLICT(fingerprint) DO UPDATE SET "
+                             "suggestion = COALESCE(excluded.suggestion, sound_lookup_results.suggestion)"));
+    q.addBindValue(lookup.fingerprint);
+    q.addBindValue(lookup.response);
+    q.addBindValue(lookup.suggestion);
+    if (q.exec()) return true;
+    m_lastError = q.lastError().text();
+    return false;
+}
+
+bool LibraryDatabase::linkSoundLookup(const QString& path, qint64 size, qint64 modifiedMs,
+                                     const QByteArray& fingerprint) {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("INSERT OR REPLACE INTO sound_lookup_files (path_key, size, modified_ms, fingerprint) "
+                             "VALUES (?, ?, ?, ?)"));
+    q.addBindValue(pathKey(path));
+    q.addBindValue(size);
+    q.addBindValue(modifiedMs);
+    q.addBindValue(fingerprint);
+    if (q.exec()) return true;
+    m_lastError = q.lastError().text();
+    return false;
 }
 
 bool LibraryDatabase::backupIfDue(bool force) {

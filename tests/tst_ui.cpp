@@ -1070,6 +1070,10 @@ void UiTest::editsTableCellsAndReopens() {
     QVERIFY(!table->editTriggers().testFlag(QAbstractItemView::DoubleClicked));
     table->setFocus();
     const auto index = [model](int column) { return model->index(0, column); };
+    // Songs show up before the window has finished opening the iPod; editing
+    // turns on once it's no longer busy (slower when tests run in parallel).
+    const auto editable = [&](int column) { return index(column).flags().testFlag(Qt::ItemIsEditable); };
+    QTRY_VERIFY(editable(TrackTableModel::Title));
     table->setCurrentIndex(index(TrackTableModel::Title));
     const QVariant id = table->currentIndex().data(TrackTableModel::TrackIdRole);
     QTest::keyClick(table, Qt::Key_F2);
@@ -1079,6 +1083,7 @@ void UiTest::editsTableCellsAndReopens() {
     QTest::keyClick(editor, Qt::Key_Return);
     QTRY_COMPARE(index(TrackTableModel::Title).data().toString(), QStringLiteral("Edited title"));
 
+    QTRY_VERIFY(editable(TrackTableModel::Rating));
     table->setCurrentIndex(index(TrackTableModel::Rating));
     QTest::keyClick(table, Qt::Key_F2);
     auto* rating = table->findChild<QSpinBox*>();

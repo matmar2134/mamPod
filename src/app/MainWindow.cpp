@@ -789,9 +789,10 @@ void MainWindow::buildUi() {
     };
     connect(m_player, &NowPlayingBar::playbackOptionsChanged, this, updatePlaybackMenu);
     updatePlaybackMenu();
-    connect(m_player, &NowPlayingBar::currentTrackChanged, this, [this](quint64 id) {
-        if (m_snapshot && m_player->mountPoint() == m_snapshot->device.mountPoint &&
-            !m_table->selectionModel()->hasSelection() && id != 0) showArtworkFor(id);
+    // While a song plays, the now-playing card shows its cover (small, or large
+    // on click), so the selected-song artwork panel steps aside.
+    connect(m_player, &NowPlayingBar::currentTrackChanged, this, [this](quint64) {
+        m_artwork->setVisible(selectionArtworkVisible());
     });
 
     auto* central = new QWidget(this);
@@ -1425,8 +1426,7 @@ void MainWindow::showBrowseView(BrowseView view, bool playlist) {
             m_playlistTitle->setText(tr("Songs"));
         }
     }
-    if (page != m_table) m_artwork->hide();
-    else if (m_artworkTrackId) m_artwork->show();
+    m_artwork->setVisible(selectionArtworkVisible());
     filterBrowsePage(m_search->text());
     updateActions();
 
@@ -1909,8 +1909,13 @@ void MainWindow::updateArtwork(bool library, quint64 trackId, const QImage& imag
     } else {
         m_artwork->setPixmap(QPixmap::fromImage(image));
     }
-    // The album views show covers themselves; the panel is for the song list.
-    m_artwork->setVisible(m_browseStack->currentWidget() == m_table);
+    m_artwork->setVisible(selectionArtworkVisible());
+}
+
+bool MainWindow::selectionArtworkVisible() const {
+    // The album views show covers themselves; the panel is for the song list,
+    // and only while nothing plays (the now-playing card has its own cover).
+    return m_artworkTrackId && m_browseStack->currentWidget() == m_table && m_player && m_player->currentTrackId() == 0;
 }
 
 void MainWindow::playSelected() {

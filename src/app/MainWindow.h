@@ -116,6 +116,7 @@ private:
     void updateActions();
     void showArtworkFor(quint64 trackId);
     void updateArtwork(bool library, quint64 trackId, const QImage& image);
+    bool selectionArtworkVisible() const;
     void playSelected();
     void addSongs(const QStringList& paths, const SnapshotPtr& target, quint64 playlistId);
     void addLibrarySongsToIpod(const QList<quint64>& trackIds, quint64 playlistId);

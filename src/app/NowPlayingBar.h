@@ -64,6 +64,8 @@ private:
     void refreshQueue();
     void showQueue();
     void updateCover();
+    void applyCoverMode();
+    int largeCoverSize() const;
     static QString formatTime(qint64 ms);
 
     QMediaPlayer* m_player;
@@ -79,6 +81,7 @@ private:
     QLabel* m_clearQueue = nullptr;
     QFrame* m_card;
     QLabel* m_cover;
+    QLabel* m_largeCover;
     QLabel* m_title;
     QLabel* m_subtitle;
     QLabel* m_elapsed;
@@ -91,6 +94,7 @@ private:
 
     PlaybackQueue m_queue;
     bool m_seeking = false;
+    bool m_expanded = false;  // large artwork instead of the small cover
     QPointer<CoverCache> m_covers;
     CoverRequest m_coverRequest;
 };

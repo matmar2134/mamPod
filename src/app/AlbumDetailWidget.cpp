@@ -1,5 +1,7 @@
 #include "app/AlbumDetailWidget.h"
 
+#include "app/ThemeRefresh.h"
+
 #include "library/TrackTableModel.h"
 
 #include <QDrag>
@@ -167,6 +169,7 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
       m_add(makeButton(tr("Add to iPod"), QStringLiteral("addAlbumToDevice"), this)),
       m_tracks(new TrackList(this)) {
     setObjectName(QStringLiteral("albumDetail"));
+    followThemeChanges(this, [this] { updateCover(); });  // rebuilds the sheet from the new palette
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(padding, padding, padding, padding);
     layout->setSpacing(padding);
@@ -482,6 +485,7 @@ void AlbumDetailWidget::paintEvent(QPaintEvent*) {
 void AlbumDetailWidget::changeEvent(QEvent* event) {
     QWidget::changeEvent(event);
     if (event->type() == QEvent::PaletteChange) updateCover();
+
     if (event->type() == QEvent::FontChange) updateTrackLayout(width());
 }
 

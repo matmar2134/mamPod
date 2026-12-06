@@ -1,6 +1,7 @@
 #include "app/NowPlayingBar.h"
 
 #include "app/LineIcons.h"
+#include "app/ThemeRefresh.h"
 
 #include <QAudioOutput>
 #include <QEvent>
@@ -103,11 +104,13 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
         "QToolButton#playButton { background: palette(highlight); border: none; border-radius: %1px; }"
         "QToolButton#playButton:hover { background: palette(highlight); border: 2px solid palette(midlight); }"
         "QToolButton#playButton:disabled { background: palette(mid); }").arg(kPlaySize / 2));
+    followThemeChanges(m_play);
 
     // The now-playing card lives at the bottom of the sidebar (see infoCard()).
     m_card->setObjectName(QStringLiteral("nowPlayingCard"));
     m_card->setStyleSheet(QStringLiteral(
         "QFrame#nowPlayingCard { border-top: 1px solid palette(mid); }"));
+    followThemeChanges(m_card);
     m_card->installEventFilter(this);
     m_cover->setFixedSize(kCoverSize, kCoverSize);
     // Click the small cover to blow it up to the sidebar's width; click the large

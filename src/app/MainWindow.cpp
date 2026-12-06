@@ -1,3 +1,4 @@
+#include "app/ThemeRefresh.h"
 #include "app/AlbumCategoryPage.h"
 #include "app/MainWindow.h"
 
@@ -702,6 +703,7 @@ void MainWindow::buildUi() {
         "QTabBar::tab:last { border-top-right-radius: 7px; border-bottom-right-radius: 7px; }"
         "QTabBar::tab:hover { background: palette(midlight); }"
         "QTabBar::tab:selected { background: palette(highlight); color: palette(highlighted-text); }"));
+    followThemeChanges(m_browseTabs);
     m_browseTabs->hide();
     contentLayout->addWidget(m_browseTabs, 0, Qt::AlignHCenter);
     m_playlistHeader = new QWidget(content);
@@ -726,6 +728,7 @@ void MainWindow::buildUi() {
             "QPushButton { background: palette(alternate-base); border: 1px solid palette(mid);"
             " border-radius: 12px; padding: 4px 12px; }"
             "QPushButton:hover { background: palette(midlight); }"));
+        followThemeChanges(button);
         playlistLayout->addWidget(button);
         connect(button, &QPushButton::clicked, this, [this, button] {
             playSidebarPlaylist(m_playlists->currentRow(), button == m_playlistShuffle);

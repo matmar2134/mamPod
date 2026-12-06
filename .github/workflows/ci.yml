@@ -24,6 +24,15 @@ on:
 permissions:
   contents: read
 
+# ccache keeps compiled objects between runs (see "Cache compiled objects"),
+# so a run only recompiles what changed. The cache lives in .ccache in the
+# workspace; each run saves a new copy and the next restores the latest.
+env:
+  CMAKE_C_COMPILER_LAUNCHER: ccache
+  CMAKE_CXX_COMPILER_LAUNCHER: ccache
+  CCACHE_NOHASHDIR: "true"
+  CCACHE_MAXSIZE: 500M
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
@@ -68,6 +77,14 @@ jobs:
             mingw-w64-ucrt-x86_64-zlib
             mingw-w64-ucrt-x86_64-taglib
             mingw-w64-ucrt-x86_64-ffmpeg
+            mingw-w64-ucrt-x86_64-ccache
+
+      - name: Cache compiled objects
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-windows-${{ github.sha }}
+          restore-keys: ccache-windows-
 
       - name: Cache slim FFmpeg
         uses: actions/cache@v4
@@ -77,8 +94,11 @@ jobs:
 
       - name: Build the self-contained package and playback probe
         run: |
+          export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
+          ccache --zero-stats
           ./scripts/deploy-windows.sh
           cmake --build build --target play_test
+          ccache --show-stats
 
       - name: Run tests
         env:
@@ -120,17 +140,27 @@ jobs:
           git patch gcc-c++ cmake ninja-build pkgconf-pkg-config
           qt6-qtbase-devel qt6-qtmultimedia-devel qt6-qttools-devel
           glib2-devel gdk-pixbuf2-devel libplist-devel libxml2-devel
-          sqlite-devel zlib-ng-compat-devel taglib-devel ffmpeg-free
+          sqlite-devel zlib-ng-compat-devel taglib-devel ffmpeg-free ccache
 
       - name: Check out (with the libgpod submodule)
         uses: actions/checkout@v4
         with:
           submodules: recursive
 
+      - name: Cache compiled objects
+        uses: actions/cache@v4
+        with:
+          path: .ccache
+          key: ccache-linux-${{ github.sha }}
+          restore-keys: ccache-linux-
+
       - name: Build
         run: |
+          export CCACHE_DIR="$GITHUB_WORKSPACE/.ccache"
+          ccache --zero-stats
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build
+          ccache --show-stats
 
       - name: Run tests
         env:

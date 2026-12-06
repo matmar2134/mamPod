@@ -26,6 +26,9 @@
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/matmar2134/mamPod" />
     <Property Id="ARPHELPLINK" Value="https://github.com/matmar2134/mamPod#getting-started-windows" />
     <Property Id="ARPCOMMENTS" Value="Manage the music on your iPod without iTunes." />
+    <!-- The icon shown for mamPod under Settings -> Apps. -->
+    <Icon Id="mamPodIcon" SourceFile="$(IconFile)" />
+    <Property Id="ARPPRODUCTICON" Value="mamPodIcon" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="mamPod" />

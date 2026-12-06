@@ -1,3 +1,5 @@
+<p align="center"><img src="resources/icons/mamPod-256.png" width="128" height="128" alt="mamPod icon"></p>
+
 # mamPod
 
 [![CI](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml/badge.svg)](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml)

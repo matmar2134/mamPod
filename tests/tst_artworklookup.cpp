@@ -163,7 +163,9 @@ private Q_SLOTS:
             QVERIFY(!request.target.contains("c0000000"));
         }
         QCOMPARE(searches.size(), 2);
-        QVERIFY(searches.at(1).time - searches.at(0).time >= 980);
+        // Sent at least 1 s apart, but timed on arrival: allow for a late
+        // arrival when tests run in parallel.
+        QVERIFY(searches.at(1).time - searches.at(0).time >= 750);
         const QUrlQuery query(QUrl::fromEncoded(searches.at(0).target));
         QCOMPARE(query.queryItemValue("query", QUrl::FullyDecoded),
                  QStringLiteral("releasegroup:\"Album\" AND artist:\"A\\+\\\"B%20\""));

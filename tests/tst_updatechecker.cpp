@@ -44,10 +44,18 @@ struct ReleaseServer : QTcpServer {
     QByteArray status = "200 OK";
     QByteArray headers;
     int requests = 0;
+    // Drop connections without answering. Closing the server instead makes
+    // Windows retry the refused connection for about 4 seconds.
+    bool drop = false;
 
     ReleaseServer() {
         connect(this, &QTcpServer::newConnection, this, [this] {
             while (auto* socket = nextPendingConnection()) {
+                if (drop) {
+                    socket->abort();
+                    socket->deleteLater();
+                    continue;
+                }
                 connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
                 connect(socket, &QTcpSocket::readyRead, this,
                         [this, socket, data = QByteArray()]() mutable {
@@ -77,6 +85,8 @@ void TestUpdateChecker::initTestCase() {
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, m_folder.path());
     qputenv("MAMPOD_DATA_DIR", m_folder.filePath("data").toUtf8());
     qputenv("MAMPOD_NO_DEVICE_WATCH", "1");
+    // Check right away instead of 4 seconds after the window opens.
+    qputenv("MAMPOD_UPDATE_CHECK_DELAY_MS", "0");
 }
 
 void TestUpdateChecker::versions() {
@@ -289,7 +299,7 @@ void TestUpdateChecker::manualOutcomes() {
     QTRY_VERIFY(!window.findChild<QMessageBox*>());
     QCOMPARE(server.requests, 5);
 
-    server.close();
+    server.drop = true;
     checkAction->trigger();
     QTRY_VERIFY(window.findChild<QMessageBox*>());
     message = window.findChild<QMessageBox*>();

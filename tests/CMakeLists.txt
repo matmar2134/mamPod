@@ -49,12 +49,13 @@ add_test(NAME covercache COMMAND tst_covercache -o ${CMAKE_CURRENT_BINARY_DIR}/r
 add_test(NAME updatechecker COMMAND tst_updatechecker -o ${CMAKE_CURRENT_BINARY_DIR}/results-updatechecker.txt,txt -o -,txt)
 
 # libgpod is a DLL in the build tree; tests must find it. Backups and settings
-# stay inside the build directory, and real iPods are never used.
+# stay inside the build directory, and real iPods are never used. Each test
+# has its own data folder so they can run in parallel (ctest -j).
 foreach(test core library artworklookup albuminfo ui albumgrid covercache updatechecker)
   set_tests_properties(${test} PROPERTIES
     TIMEOUT 300
     ENVIRONMENT_MODIFICATION
-      "PATH=path_list_prepend:$<TARGET_FILE_DIR:gpod>;QT_QPA_PLATFORM=set:offscreen;MAMPOD_NO_DEVICE_WATCH=set:1;MAMPOD_DATA_DIR=set:${CMAKE_CURRENT_BINARY_DIR}/test-data"
+      "PATH=path_list_prepend:$<TARGET_FILE_DIR:gpod>;QT_QPA_PLATFORM=set:offscreen;MAMPOD_NO_DEVICE_WATCH=set:1;MAMPOD_DATA_DIR=set:${CMAKE_CURRENT_BINARY_DIR}/test-data-${test}"
   )
 endforeach()
 

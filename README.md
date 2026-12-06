@@ -33,7 +33,7 @@ An iPod's summary, with its sync options, backups and storage:
 You need Windows 10 or 11 (64-bit). The iPod must show up as a drive in Windows. No iTunes or drivers are needed.
 
 1. **Download** the latest `mamPod-<version>-windows-x64.msi` from [Releases](https://github.com/matmar2134/mamPod/releases).
-2. **Run the installer.** Free code signing through the SignPath Foundation is being set up. Until signed builds ship, Windows may say "Windows protected your PC". Click **More info → Run anyway**. Installing a newer version later replaces the old one and keeps your library.
+2. **Run the installer.** mamPod isn't code-signed yet, so Windows may say "Windows protected your PC". Click **More info → Run anyway**. Installing a newer version later replaces the old one and keeps your library.
 3. **Add your music** with **File → Add Folder to Library…**.
 4. **Plug in your iPod** and select it in the sidebar. To copy music, drag songs onto the iPod or one of its playlists. To sync it with your library, use **Device → Sync Settings…** and then **Sync iPod**.
 5. When you're done, click **Eject** and wait for "It is now safe to disconnect your iPod".
@@ -83,7 +83,7 @@ Roughly in order. Suggestions are welcome in [Issues](https://github.com/matmar2
 - **Scrobbling:** send plays straight to Last.fm and ListenBrainz.
 - **Audiobooks and podcasts,** with bookmarks, chapters and podcast subscriptions.
 - **More iPods:** write support for the iPod nano 5th–7th gen and iPod shuffle.
-- **A code-signed installer** (in progress through the SignPath Foundation application).
+- **A code-signed installer**, so Windows stops warning about it.
 - **macOS and Linux.**
 
 ## Device support
@@ -130,16 +130,8 @@ Apple has abandoned the iPod. Every model is end-of-life, and the software for m
 
 Issues and pull requests are welcome. [Developing mamPod](docs/development.md) covers building, testing, the libgpod patches and releases. The [library and sync design](docs/library-and-sync.md) explains how the library and sync work. Every pull request is built and tested automatically. Please add or update tests in [`tests/`](tests) for changes to how mamPod reads or writes iPods.
 
-## Code signing policy
+## Privacy
 
-Free code signing provided by [SignPath.io](https://signpath.io), certificate by [SignPath Foundation](https://signpath.org).
-
-- Committers and reviewers: [matmar2134](https://github.com/matmar2134)
-- Approvers: [matmar2134](https://github.com/matmar2134)
-
-Only binaries built by GitHub Actions from this public repository are signed. Each release signing request is approved manually.
-
-### Privacy policy
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it. mamPod uses the following online features:
 

@@ -26,6 +26,11 @@
 #include "device/DeviceWatcher.h"
 #include "library/TrackFilterProxy.h"
 #include "library/TrackTableModel.h"
+#include "media/TagReader.h"
+
+#include <taglib/id3v2tag.h>
+#include <taglib/mpegfile.h>
+#include <taglib/unsynchronizedlyricsframe.h>
 
 #include <QAbstractButton>
 #include <QAbstractItemModel>
@@ -71,6 +76,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeWidget>
+#include <QToolButton>
 #include <QScrollBar>
 #include <QtTest>
 
@@ -84,6 +90,8 @@ private Q_SLOTS:
     void libraryOrganizationDefaultsOff();
     void previewsLibraryOrganizationBeforeMoving();
     void playbackQueue();
+    void playbackQueuePopup();
+    void readsEmbeddedLyrics();
     void playbackControlsAndPlaylist();
     void browseNavigation();
     void browseLargeLibrary();
@@ -367,6 +375,72 @@ void UiTest::playbackQueue() {
     QCOMPARE(queue.current()->track.id, quint64(1));
     QVERIFY(queue.advance());
     QCOMPARE(queue.current()->track.id, quint64(2));
+}
+
+void UiTest::playbackQueuePopup() {
+    QSettings().remove(QStringLiteral("player"));
+    const auto restore = qScopeGuard([] { QSettings().remove(QStringLiteral("player")); });
+    QWidget window;
+    window.resize(700, 600);
+    NowPlayingBar bar(&window);
+    bar.move(0, 540);
+    window.show();
+    QVector<Track> tracks(4);
+    for (int i = 0; i < tracks.size(); ++i) {
+        tracks[i].id = i + 1;
+        tracks[i].title = QStringLiteral("Song %1").arg(i + 1);
+        tracks[i].missing = true;
+    }
+    bar.playQueue({tracks[0], tracks[1]}, 0, {});
+    bar.enqueue({tracks[2], tracks[3]}, {}, false);
+    auto* button = bar.findChild<QToolButton*>(QStringLiteral("playbackQueueButton"));
+    QVERIFY(button);
+    button->click();
+    auto* tabs = bar.findChild<QTabWidget*>(QStringLiteral("playbackQueueTabs"));
+    auto* next = bar.findChild<QListWidget*>(QStringLiteral("upNextList"));
+    auto* history = bar.findChild<QListWidget*>(QStringLiteral("playbackHistoryList"));
+    QVERIFY(tabs && next && history);
+    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->tabText(0), QStringLiteral("Up Next"));
+    QCOMPARE(tabs->tabText(1), QStringLiteral("History"));
+    QCOMPARE(tabs->tabText(2), QStringLiteral("Lyrics"));
+    QCOMPARE(next->count(), 3);
+    QCOMPARE(next->item(0)->text(), tracks[2].title);
+    QCOMPARE(next->item(1)->text(), tracks[3].title);
+    QCOMPARE(next->item(2)->text(), tracks[1].title);
+    bar.next();
+    QCOMPARE(next->count(), 2);
+    QCOMPARE(next->item(0)->text(), tracks[3].title);
+    tabs->setCurrentIndex(1);
+    QCOMPARE(history->count(), 1);
+    QCOMPARE(history->item(0)->text(), tracks[0].title);
+    tabs->window()->hide();
+    button->click();
+    QCOMPARE(tabs->currentIndex(), 1);
+}
+
+void UiTest::readsEmbeddedLyrics() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("lyrics.mp3"));
+    QString error;
+    QVERIFY2(test::makeAudio(path, {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                   QStringLiteral("sine=frequency=440:duration=0.2")}, &error), qPrintable(error));
+    QCOMPARE(TagReader::readLyrics(path), QString());
+    {
+#ifdef _WIN32
+        TagLib::MPEG::File file(reinterpret_cast<const wchar_t*>(path.utf16()), false);
+#else
+        TagLib::MPEG::File file(QFile::encodeName(path).constData(), false);
+#endif
+        QVERIFY(file.isValid());
+        auto* frame = new TagLib::ID3v2::UnsynchronizedLyricsFrame(TagLib::String::UTF8);
+        frame->setDescription("Test lyrics");
+        frame->setText("First line\nSecond line");
+        file.ID3v2Tag(true)->addFrame(frame);
+        QVERIFY(file.save());
+    }
+    QCOMPARE(TagReader::readLyrics(path), QStringLiteral("First line\nSecond line"));
 }
 
 void UiTest::playbackControlsAndPlaylist() {

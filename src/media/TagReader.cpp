@@ -150,6 +150,40 @@ QByteArray TagReader::readArtwork(const QString& path) {
     return file.isNull() ? QByteArray() : embeddedArtwork(file);
 }
 
+QString TagReader::readLyrics(const QString& path) {
+#ifdef _WIN32
+    const QString safePath = longPathSafe(path);
+    const TagLib::FileRef file(reinterpret_cast<const wchar_t*>(safePath.utf16()), false);
+#else
+    const TagLib::FileRef file(QFile::encodeName(path).constData(), false);
+#endif
+    if (file.isNull()) return {};
+    const auto lyrics = [](const TagLib::PropertyMap& properties) {
+        for (const auto* key : {"LYRICS", "UNSYNCEDLYRICS"}) {
+            const auto value = property(properties, key);
+            if (!value.isEmpty()) return value;
+        }
+        for (const auto& [key, values] : properties) {
+            if (key.startsWith("LYRICS:") && !values.isEmpty()) {
+                const auto value = toQString(values.front());
+                if (!value.isEmpty()) return value;
+            }
+        }
+        return QString();
+    };
+    if (const auto* mp4 = dynamic_cast<const TagLib::MP4::File*>(file.file())) {
+        if (const auto* tag = mp4->tag()) {
+            const TagLib::String key("\xc2\xa9" "lyr", TagLib::String::UTF8);
+            const auto values = tag->item(key).toStringList();
+            if (!values.isEmpty()) return toQString(values.front());
+        }
+    }
+    if (const auto value = lyrics(file.properties()); !value.isEmpty()) return value;
+    if (auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(file.file()); mpeg && mpeg->hasAPETag())
+        return lyrics(mpeg->APETag()->properties());
+    return {};
+}
+
 bool TagReader::read(const QString& path, AudioTags* tags, QString* error) {
 #ifdef _WIN32
     const QString safePath = longPathSafe(path);

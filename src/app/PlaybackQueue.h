@@ -6,6 +6,7 @@
 #include <QSet>
 #include <QVector>
 #include <algorithm>
+#include <utility>
 
 namespace mampod {
 
@@ -47,6 +48,18 @@ public:
     const QVector<Entry>& upNext() const { return m_upNext; }
     const QVector<int>& remaining() const { return m_remaining; }
     const Track& sourceTrack(int index) const { return m_source.at(index); }
+    Entry remainingEntry(int row) const {
+        const int index = m_remaining.at(row);
+        return {m_source.at(index), m_mountPoint, index};
+    }
+    const QVector<Entry>& forward() const { return m_forward; }
+    void removeForward(int row) { m_forward.removeAt(row); }
+    void jumpForward(int row) {
+        const auto entry = m_forward.at(row);
+        m_forward.resize(row);
+        if (entry.sourceIndex >= 0) playSource(entry.sourceIndex);
+        else m_history.append(entry);
+    }
     bool usesMountPoint(const QString& mountPoint) const {
         const auto matches = [&mountPoint](const Entry& entry) { return entry.mountPoint == mountPoint; };
         return (!m_source.isEmpty() && m_mountPoint == mountPoint) ||
@@ -78,6 +91,11 @@ public:
     void removeQueued(int row) { m_upNext.removeAt(row); }
     void removeSource(int row) { m_removed.insert(m_remaining.takeAt(row)); }
     void clearUpNext() { m_upNext.clear(); }
+
+    void replay(Entry entry) {
+        entry.sourceIndex = -1;
+        m_history.append(std::move(entry));
+    }
 
     void jumpQueued(int row) {
         m_forward.clear();
@@ -156,3 +174,5 @@ private:
 };
 
 }  // namespace mampod
+
+Q_DECLARE_METATYPE(mampod::PlaybackQueue::Entry)

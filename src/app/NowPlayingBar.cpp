@@ -1,10 +1,17 @@
 #include "app/NowPlayingBar.h"
 
 #include "app/LineIcons.h"
+#include "media/TagReader.h"
 
 #include <QAudioOutput>
 #include <QEvent>
 #include <QFrame>
+#include <QFutureWatcher>
+#include <QPlainTextEdit>
+#include <QStyledItemDelegate>
+#include <QTabBar>
+#include <QTabWidget>
+#include <QtConcurrentRun>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QListWidget>
@@ -63,6 +70,68 @@ QPixmap roundedCover(const QPixmap& source, int size, qreal dpr) {
                        QRectF(source.rect()));
     return pixmap;
 }
+
+enum QueueRole { EntryRole = Qt::UserRole, RowRole, KindRole };
+enum class QueueRow { Added, Forward, Source };
+
+class QueueDelegate : public QStyledItemDelegate {
+public:
+    QueueDelegate(const QPointer<CoverCache>& cache, QObject* parent)
+        : QStyledItemDelegate(parent), m_cache(cache) {}
+
+    QSize sizeHint(const QStyleOptionViewItem&, const QModelIndex&) const override {
+        return {0, 52};
+    }
+
+    void paint(QPainter* painter, const QStyleOptionViewItem& option, const QModelIndex& index) const override {
+        QStyleOptionViewItem row(option);
+        initStyleOption(&row, index);
+        row.text.clear();
+        row.widget->style()->drawControl(QStyle::CE_ItemViewItem, &row, painter, row.widget);
+
+        const auto entry = index.data(EntryRole).value<PlaybackQueue::Entry>();
+        const auto& track = entry.track;
+        constexpr int coverSize = 40;
+        const auto dpr = painter->device()->devicePixelRatioF();
+        QPixmap art;
+        if (m_cache && track.hasArtwork)
+            art = m_cache->cover({entry.mountPoint.isEmpty(), track.id, track.localPath, track.sourceModifiedMs}, coverSize);
+        const QRect bounds = row.rect.adjusted(8, 0, -8, 0);
+        const auto visual = [&](const QRect& rect) { return QStyle::visualRect(row.direction, bounds, rect); };
+        painter->save();
+        painter->setClipRect(row.rect);
+        painter->drawPixmap(visual(QRect(bounds.left(), bounds.center().y() - coverSize / 2, coverSize, coverSize)).topLeft(),
+                            art.isNull() ? placeholderCover(row.palette, coverSize, dpr) : roundedCover(art, coverSize, dpr));
+        const qint64 seconds = track.lengthMs / 1000;
+        const auto duration = QStringLiteral("%1:%2").arg(seconds / 60).arg(seconds % 60, 2, 10, QLatin1Char('0'));
+        const int durationWidth = row.fontMetrics.horizontalAdvance(duration);
+        const bool selected = row.state.testFlag(QStyle::State_Selected);
+        const auto primary = row.palette.color(selected ? QPalette::HighlightedText : QPalette::Text);
+        const auto secondary = row.palette.color(selected ? QPalette::HighlightedText : QPalette::PlaceholderText);
+        const auto leading = QStyle::visualAlignment(row.direction, Qt::AlignLeft);
+        painter->setFont(row.font);
+        painter->setPen(secondary);
+        painter->drawText(visual(QRect(bounds.right() - durationWidth + 1, bounds.top(), durationWidth, bounds.height())),
+                          Qt::AlignCenter, duration);
+        const int textX = bounds.left() + coverSize + 10;
+        const int textWidth = qMax(0, bounds.right() - durationWidth - 10 - textX);
+        const int lineHeight = row.fontMetrics.height();
+        const int top = bounds.center().y() - lineHeight;
+        painter->setPen(primary);
+        painter->drawText(visual(QRect(textX, top, textWidth, lineHeight)), leading | Qt::AlignVCenter,
+                          row.fontMetrics.elidedText(track.title, Qt::ElideRight, textWidth));
+        QStringList details;
+        if (!track.artist.isEmpty()) details << track.artist;
+        if (!track.album.isEmpty()) details << track.album;
+        painter->setPen(secondary);
+        painter->drawText(visual(QRect(textX, top + lineHeight, textWidth, lineHeight)), leading | Qt::AlignVCenter,
+                          row.fontMetrics.elidedText(details.join(QStringLiteral(" — ")), Qt::ElideRight, textWidth));
+        painter->restore();
+    }
+
+private:
+    const QPointer<CoverCache>& m_cache;
+};
 
 }  // namespace
 
@@ -149,6 +218,7 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     m_shuffleButton->setCheckable(true);
     m_shuffleButton->setToolTip(tr("Shuffle"));
     m_repeatButton->setCheckable(true);
+    m_queueButton->setObjectName(QStringLiteral("playbackQueueButton"));
     m_queueButton->setToolTip(tr("Show playback queue"));
     layout->addWidget(m_shuffleButton);
     layout->addWidget(m_prev);
@@ -188,6 +258,7 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     connect(m_queueButton, &QToolButton::clicked, this, &NowPlayingBar::showQueue);
     connect(this, &NowPlayingBar::playbackOptionsChanged, this, &NowPlayingBar::updateIcons);
     connect(this, &NowPlayingBar::playbackOptionsChanged, this, &NowPlayingBar::refreshQueue);
+    connect(this, &NowPlayingBar::currentTrackChanged, this, &NowPlayingBar::refreshQueue);
     connect(this, &NowPlayingBar::currentTrackChanged, this, &NowPlayingBar::refreshQueue);
     connect(m_prev, &QToolButton::clicked, this, &NowPlayingBar::previous);
     connect(m_play, &QToolButton::clicked, this, &NowPlayingBar::togglePlayPause);
@@ -270,7 +341,13 @@ void NowPlayingBar::playCurrent() {
         stop();
         return;
     }
-    const Track& t = m_queue.current()->track;
+    const auto& entry = *m_queue.current();
+    erase_if(m_recent, [&entry](const auto& previous) {
+        return entry.track.id == previous.track.id && entry.mountPoint == previous.mountPoint;
+    });
+    m_recent.prepend(entry);
+    if (m_recent.size() > 51) m_recent.removeLast();
+    const Track& t = entry.track;
     if (t.missing) {
         m_player->setSource(QUrl());
         setCardText(tr("File missing: %1").arg(t.title), t.artist);
@@ -356,6 +433,10 @@ void NowPlayingBar::setCoverCache(CoverCache* cache) {
     if (cache) {
         connect(cache, &CoverCache::coverReady, this, [this](bool library, quint64 trackId) {
             if (trackId && trackId == m_coverRequest.trackId && library == m_coverRequest.library) updateCover();
+            if (m_queuePopup && m_queuePopup->isVisible()) {
+                m_queueList->viewport()->update();
+                m_historyList->viewport()->update();
+            }
         });
     }
     updateCover();
@@ -441,80 +522,161 @@ void NowPlayingBar::updateIcons() {
     updateCover();
 }
 
+QVector<PlaybackQueue::Entry> NowPlayingBar::playbackHistory() const {
+    return m_recent.mid(m_queue.current() ? 1 : 0, 50);
+}
+
+void NowPlayingBar::playHistoryEntry(const PlaybackQueue::Entry& entry) {
+    m_queue.replay(entry);
+    playCurrent();
+}
+
 void NowPlayingBar::showQueue() {
     if (!m_queuePopup) {
         m_queuePopup = new QFrame(this, Qt::Popup);
         m_queuePopup->setFrameShape(QFrame::StyledPanel);
         auto* layout = new QVBoxLayout(m_queuePopup);
-        m_queueList = new QListWidget(m_queuePopup);
-        m_queueList->setAccessibleName(tr("Playback queue"));
-        layout->addWidget(m_queueList);
-        m_clearQueue = new QLabel(m_queuePopup);
+        layout->setContentsMargins(8, 8, 8, 8);
+        m_queueTabs = new QTabWidget(m_queuePopup);
+        m_queueTabs->setObjectName(QStringLiteral("playbackQueueTabs"));
+        m_queueTabs->setDocumentMode(true);
+        m_queueTabs->tabBar()->setExpanding(true);
+        m_queueTabs->tabBar()->setDrawBase(false);
+        m_queueTabs->tabBar()->setStyleSheet(QStringLiteral(
+            "QTabBar::tab { background: palette(alternate-base); color: palette(text);"
+            " padding: 6px 12px; border-radius: 4px; }"
+            "QTabBar::tab:selected { background: palette(highlight); color: palette(highlighted-text); }"));
+        layout->addWidget(m_queueTabs);
+
+        auto* upcoming = new QWidget(m_queueTabs);
+        auto* upcomingLayout = new QVBoxLayout(upcoming);
+        upcomingLayout->setContentsMargins(0, 0, 0, 0);
+        const auto setupList = [this](const QString& name) {
+            auto* list = new QListWidget(m_queueTabs);
+            list->setObjectName(name);
+            list->setFrameShape(QFrame::NoFrame);
+            list->setUniformItemSizes(true);
+            list->setMouseTracking(true);
+            list->setItemDelegate(new QueueDelegate(m_covers, list));
+            return list;
+        };
+        m_queueList = setupList(QStringLiteral("upNextList"));
+        m_queueList->setAccessibleName(tr("Up Next"));
+        upcomingLayout->addWidget(m_queueList);
+        m_clearQueue = new QLabel(upcoming);
         m_clearQueue->setText(QStringLiteral("<a href='clear'>%1</a>").arg(tr("Clear Up Next").toHtmlEscaped()));
         m_clearQueue->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
         m_clearQueue->setFocusPolicy(Qt::StrongFocus);
-        layout->addWidget(m_clearQueue);
+        upcomingLayout->addWidget(m_clearQueue);
+
+        m_historyList = setupList(QStringLiteral("playbackHistoryList"));
+        m_historyList->setAccessibleName(tr("History"));
+        m_lyrics = new QPlainTextEdit(m_queueTabs);
+        m_lyrics->setAccessibleName(tr("Embedded lyrics"));
+        m_lyrics->setReadOnly(true);
+        m_lyrics->setFrameShape(QFrame::NoFrame);
+        m_queueTabs->addTab(upcoming, tr("Up Next"));
+        m_queueTabs->addTab(m_historyList, tr("History"));
+        m_queueTabs->addTab(m_lyrics, tr("Lyrics"));
+        connect(m_queueTabs, &QTabWidget::currentChanged, this, &NowPlayingBar::refreshLyrics);
         connect(m_clearQueue, &QLabel::linkActivated, this, [this] {
             m_queue.clearUpNext();
             updateButtons();
             refreshQueue();
         });
-        connect(m_queueList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
-            if (!item->data(Qt::UserRole).isValid()) return;
-            const int row = item->data(Qt::UserRole).toInt();
-            if (item->data(Qt::UserRole + 1).toBool()) m_queue.jumpQueued(row);
-            else m_queue.jumpSource(row);
+        const auto playUpcoming = [this](const QListWidgetItem* item) {
+            if (!item) return;
+            const int row = item->data(RowRole).toInt();
+            switch (static_cast<QueueRow>(item->data(KindRole).toInt())) {
+            case QueueRow::Added: m_queue.jumpQueued(row); break;
+            case QueueRow::Forward: m_queue.jumpForward(row); break;
+            case QueueRow::Source: m_queue.jumpSource(row); break;
+            }
             playCurrent();
+        };
+        connect(m_queueList, &QListWidget::itemDoubleClicked, this, playUpcoming);
+        connect(m_historyList, &QListWidget::itemDoubleClicked, this, [this](const QListWidgetItem* item) {
+            playHistoryEntry(item->data(EntryRole).value<PlaybackQueue::Entry>());
         });
+        for (const auto key : {Qt::Key_Return, Qt::Key_Enter}) {
+            auto* shortcut = new QShortcut(QKeySequence(key), m_queueList);
+            shortcut->setContext(Qt::WidgetShortcut);
+            connect(shortcut, &QShortcut::activated, this, [this, playUpcoming] {
+                playUpcoming(m_queueList->currentItem());
+            });
+        }
         auto* remove = new QShortcut(QKeySequence(Qt::Key_Delete), m_queueList);
         remove->setContext(Qt::WidgetShortcut);
         connect(remove, &QShortcut::activated, this, [this] {
             const auto* item = m_queueList->currentItem();
-            if (!item || !item->data(Qt::UserRole).isValid()) return;
+            if (!item) return;
             const int selection = m_queueList->currentRow();
-            const int row = item->data(Qt::UserRole).toInt();
-            if (item->data(Qt::UserRole + 1).toBool()) m_queue.removeQueued(row);
-            else m_queue.removeSource(row);
+            const int row = item->data(RowRole).toInt();
+            switch (static_cast<QueueRow>(item->data(KindRole).toInt())) {
+            case QueueRow::Added: m_queue.removeQueued(row); break;
+            case QueueRow::Forward: m_queue.removeForward(row); break;
+            case QueueRow::Source: m_queue.removeSource(row); break;
+            }
             updateButtons();
             refreshQueue();
             m_queueList->setCurrentRow(qMin(selection, m_queueList->count() - 1));
         });
-        m_queuePopup->resize(340, 320);
     }
-    refreshQueue();
-    const QPoint anchor = m_queueButton->mapToGlobal(QPoint(m_queueButton->width(), m_queueButton->height()));
-    const QRect available = screen()->availableGeometry();
-    const int x = qMax(available.left(), anchor.x() - m_queuePopup->width());
-    const int y = anchor.y() + m_queuePopup->height() <= available.bottom()
-                      ? anchor.y() : anchor.y() - m_queueButton->height() - m_queuePopup->height();
-    m_queuePopup->move(x, qMax(available.top(), y));
+    const QPoint anchor = m_queueButton->mapToGlobal(QPoint(m_queueButton->width(), 0));
+    const QRect available = m_queueButton->screen()->availableGeometry();
+    m_queuePopup->resize(qMin(340, available.width()), qMin(qRound(window()->height() * .7), available.height()));
+    const int x = qBound(available.left(), anchor.x() - m_queuePopup->width(), available.right() + 1 - m_queuePopup->width());
+    m_queuePopup->move(x, qMax(available.top(), anchor.y() - m_queuePopup->height()));
     m_queuePopup->show();
-    m_queueList->setFocus();
+    refreshQueue();
+    if (m_queueTabs->currentWidget() == m_historyList) m_historyList->setFocus();
+    else if (m_queueTabs->currentWidget() == m_lyrics) m_lyrics->setFocus();
+    else m_queueList->setFocus();
 }
 
 void NowPlayingBar::refreshQueue() {
-    if (!m_queueList) return;
+    if (!m_queuePopup || !m_queuePopup->isVisible()) return;
     m_queueList->clear();
-    const auto heading = [this](const QString& text) {
-        auto* item = new QListWidgetItem(text, m_queueList);
-        item->setFlags(Qt::NoItemFlags);
-        auto font = item->font();
-        font.setBold(true);
-        item->setFont(font);
+    m_historyList->clear();
+    const auto add = [](QListWidget* list, const PlaybackQueue::Entry& entry, int row, QueueRow kind) {
+        auto* item = new QListWidgetItem(entry.track.title, list);
+        item->setToolTip(entry.track.title);
+        item->setData(EntryRole, QVariant::fromValue(entry));
+        item->setData(RowRole, row);
+        item->setData(KindRole, int(kind));
     };
-    const auto add = [this](const Track& track, int row, bool queued) {
-        const QString text = track.artist.isEmpty() ? track.title : tr("%1  -  %2").arg(track.title, track.artist);
-        auto* item = new QListWidgetItem(text, m_queueList);
-        item->setToolTip(text);
-        item->setData(Qt::UserRole, row);
-        item->setData(Qt::UserRole + 1, queued);
-    };
-    heading(tr("Up Next"));
-    for (int i = 0; i < m_queue.upNext().size(); ++i) add(m_queue.upNext().at(i).track, i, true);
-    heading(tr("From the current list"));
-    for (int i = 0; i < qMin(50, int(m_queue.remaining().size())); ++i)
-        add(m_queue.sourceTrack(m_queue.remaining().at(i)), i, false);
+    for (int i = 0; i < m_queue.upNext().size(); ++i)
+        add(m_queueList, m_queue.upNext().at(i), i, QueueRow::Added);
+    for (int i = int(m_queue.forward().size()) - 1; i >= 0; --i)
+        add(m_queueList, m_queue.forward().at(i), i, QueueRow::Forward);
+    for (int i = 0; i < m_queue.remaining().size(); ++i)
+        add(m_queueList, m_queue.remainingEntry(i), i, QueueRow::Source);
+    for (const auto& entry : playbackHistory())
+        add(m_historyList, entry, -1, QueueRow::Added);
     m_clearQueue->setEnabled(!m_queue.upNext().isEmpty());
+    refreshLyrics();
+}
+
+void NowPlayingBar::refreshLyrics() {
+    if (!m_queuePopup->isVisible() || m_queueTabs->currentWidget() != m_lyrics) return;
+    const auto* entry = m_queue.current();
+    const QString path = entry && !entry->track.missing ? entry->track.filePath(entry->mountPoint) : QString();
+    if (m_lyricsRequest && path == m_lyricsPath) return;
+    m_lyricsPath = path;
+    const auto request = ++m_lyricsRequest;
+    if (path.isEmpty()) {
+        m_lyrics->setPlainText(tr("No lyrics for this song"));
+        return;
+    }
+    m_lyrics->setPlainText(tr("Loading lyrics…"));
+    auto* watcher = new QFutureWatcher<QString>(this);
+    connect(watcher, &QFutureWatcher<QString>::finished, this, [this, watcher, request] {
+        const QString lyrics = watcher->result();
+        watcher->deleteLater();
+        if (request == m_lyricsRequest)
+            m_lyrics->setPlainText(lyrics.isEmpty() ? tr("No lyrics for this song") : lyrics);
+    });
+    watcher->setFuture(QtConcurrent::run(&TagReader::readLyrics, path));
 }
 
 void NowPlayingBar::updateCover() {

@@ -110,6 +110,7 @@ private:
 
     // Actions
     void selectPlaylist(int row);
+    void goToCurrentSong();
     void playSidebarPlaylist(int row, bool shuffle);
     void updatePlaylistHeader(const Playlist& playlist);
     void updateStatus();
@@ -281,6 +282,7 @@ private:
     SnapshotPtr m_syncSettingsDevice;
     bool m_syncRunning = false;
     QStringList m_libraryFolders;
+    quint64 m_revealAfterDeviceLoad = 0;
     bool m_selectDeviceOnOpen = false;
     bool m_libraryBusy = false;
     QString m_quietLibraryMessage;

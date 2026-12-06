@@ -45,13 +45,17 @@ public:
     PlaybackQueue::Repeat repeat() const { return m_queue.repeat(); }
     void setShuffle(bool enabled);
     void cycleRepeat();
+    void setRepeat(PlaybackQueue::Repeat mode);
+    void adjustVolume(int amount);
+    bool canPlay() const;
     bool isPlaying() const;
     quint64 currentTrackId() const;
-    QVector<PlaybackQueue::Entry> playbackHistory() const;
+    QVector<PlaybackQueue::Entry> playbackHistory(bool includeCurrent = false) const;
     void playHistoryEntry(const PlaybackQueue::Entry& entry);
 
 Q_SIGNALS:
     void playbackOptionsChanged();
+    void playbackStateChanged();
     void currentTrackChanged(quint64 trackId);  // 0 when stopped
 
 protected:

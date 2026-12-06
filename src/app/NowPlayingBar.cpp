@@ -320,7 +320,12 @@ void NowPlayingBar::setShuffle(bool enabled) {
 }
 
 void NowPlayingBar::cycleRepeat() {
-    m_queue.setRepeat(static_cast<PlaybackQueue::Repeat>((int(repeat()) + 1) % 3));
+    setRepeat(static_cast<PlaybackQueue::Repeat>((int(repeat()) + 1) % 3));
+}
+
+void NowPlayingBar::setRepeat(PlaybackQueue::Repeat mode) {
+    if (repeat() == mode) return;
+    m_queue.setRepeat(mode);
     QSettings().setValue(QStringLiteral("player/repeat"), int(repeat()));
     Q_EMIT playbackOptionsChanged();
 }
@@ -414,6 +419,14 @@ quint64 NowPlayingBar::currentTrackId() const {
     return m_queue.current() ? m_queue.current()->track.id : 0;
 }
 
+void NowPlayingBar::adjustVolume(int amount) {
+    m_volume->setValue(m_volume->value() + amount);
+}
+
+bool NowPlayingBar::canPlay() const {
+    return m_queue.current() ? !m_queue.current()->track.missing : !m_queue.upNext().isEmpty();
+}
+
 void NowPlayingBar::updateButtons() {
     const QColor glyph = palette().color(QPalette::HighlightedText);
     const LineIcon state = isPlaying() ? LineIcon::Pause : LineIcon::Play;
@@ -423,8 +436,9 @@ void NowPlayingBar::updateButtons() {
     const bool active = m_queue.current();
     m_prev->setEnabled(active);
     m_next->setEnabled(active);
-    m_play->setEnabled(active ? !m_queue.current()->track.missing : !m_queue.upNext().isEmpty());
+    m_play->setEnabled(canPlay());
     m_position->setEnabled(active);
+    Q_EMIT playbackStateChanged();
 }
 
 void NowPlayingBar::setCoverCache(CoverCache* cache) {
@@ -522,8 +536,8 @@ void NowPlayingBar::updateIcons() {
     updateCover();
 }
 
-QVector<PlaybackQueue::Entry> NowPlayingBar::playbackHistory() const {
-    return m_recent.mid(m_queue.current() ? 1 : 0, 50);
+QVector<PlaybackQueue::Entry> NowPlayingBar::playbackHistory(bool includeCurrent) const {
+    return m_recent.mid(!includeCurrent && m_queue.current() ? 1 : 0, 50);
 }
 
 void NowPlayingBar::playHistoryEntry(const PlaybackQueue::Entry& entry) {

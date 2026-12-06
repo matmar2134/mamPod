@@ -68,6 +68,7 @@
 #include <QScreen>
 #include <QSet>
 #include <QSpinBox>
+#include <QSlider>
 #include <QStatusBar>
 #include <QTableView>
 #include <QTabWidget>
@@ -470,23 +471,68 @@ void UiTest::playbackControlsAndPlaylist() {
     QVERIFY(window.m_playlistHeader->isVisible());
     QCOMPARE(window.m_playlistCount->text(), QStringLiteral("2 songs, 3 min"));
 
+    auto* controls = window.findChild<QMenu*>(QStringLiteral("playbackControlsMenu"));
+    QVERIFY(controls);
+    const auto action = [controls](const QString& name) -> QAction* {
+        for (auto* action : controls->actions())
+            if (action->text() == name) return action;
+        return nullptr;
+    };
+    auto* play = action(QStringLiteral("Play"));
+    auto* stop = action(QStringLiteral("Stop"));
+    auto* next = action(QStringLiteral("Next"));
+    auto* previous = action(QStringLiteral("Previous"));
+    auto* reveal = action(QStringLiteral("Go to Current Song"));
+    auto* recent = action(QStringLiteral("Play Recent"));
+    auto* repeat = action(QStringLiteral("Repeat"));
+    auto* louder = action(QStringLiteral("Increase Volume"));
+    auto* quieter = action(QStringLiteral("Decrease Volume"));
     auto* shuffle = window.findChild<QAction*>(QStringLiteral("shufflePlaybackAction"));
-    auto* repeat = window.findChild<QAction*>(QStringLiteral("repeatPlaybackAction"));
-    QVERIFY(shuffle && repeat);
+    QVERIFY(play && stop && next && previous && reveal && recent && repeat && louder && quieter && shuffle);
+    for (auto* idle : {play, stop, next, previous, reveal, recent}) QVERIFY(!idle->isEnabled());
+    QCOMPARE(play->shortcut(), QKeySequence(Qt::Key_Space));
+    QCOMPARE(reveal->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_L));
+    QSlider* volume = nullptr;
+    for (auto* slider : window.m_player->findChildren<QSlider*>())
+        if (slider->toolTip() == QStringLiteral("Volume")) volume = slider;
+    QVERIFY(volume);
+    louder->trigger();
+    QCOMPARE(volume->value(), 90);
+    louder->trigger();
+    louder->trigger();
+    QCOMPARE(volume->value(), 100);
+    quieter->trigger();
+    QCOMPARE(volume->value(), 90);
+
     shuffle->trigger();
     QVERIFY(window.m_player->shuffled());
     QVERIFY(shuffle->isChecked());
-    repeat->trigger();
+    const auto repeatActions = repeat->menu()->actions();
+    QCOMPARE(repeatActions.size(), 3);
+    QVERIFY(repeatActions.at(0)->isChecked());
+    repeatActions.at(1)->trigger();
     QCOMPARE(window.m_player->repeat(), PlaybackQueue::Repeat::All);
-    repeat->trigger();
+    window.m_player->cycleRepeat();
     QCOMPARE(window.m_player->repeat(), PlaybackQueue::Repeat::One);
-    QVERIFY(repeat->isChecked());
+    QVERIFY(!repeatActions.at(1)->isChecked());
+    QVERIFY(repeatActions.at(2)->isChecked());
     window.m_search->setFocus();
     QTest::keyClick(window.m_search, Qt::Key_Space);
     QCOMPARE(window.m_search->text(), QStringLiteral(" "));
     window.m_search->clear();
 
     QTest::mouseClick(window.m_playlistPlay, Qt::LeftButton);
+    QCOMPARE(window.m_player->currentTrackId(), quint64(101));
+    for (auto* active : {stop, next, previous, reveal}) QVERIFY(active->isEnabled());
+    window.m_search->setText(QStringLiteral("No match"));
+    reveal->trigger();
+    QCOMPARE(window.selectedTracks().size(), 1);
+    QCOMPARE(window.selectedTracks().first().id, quint64(101));
+    next->trigger();
+    QVERIFY(recent->isEnabled());
+    QCOMPARE(recent->menu()->actions().first()->text(), QStringLiteral("Track 0"));
+    QCOMPARE(recent->menu()->actions().at(1)->text(), QStringLiteral("Track 1"));
+    recent->menu()->actions().at(1)->trigger();
     QCOMPARE(window.m_player->currentTrackId(), quint64(101));
     window.m_table->selectRow(0);
     QStringList actions;
@@ -499,6 +545,9 @@ void UiTest::playbackControlsAndPlaylist() {
     window.showTrackMenuAt(window.m_table->mapToGlobal(QPoint(20, 20)));
     QVERIFY(actions.contains(QStringLiteral("Play Next")));
     QVERIFY(actions.contains(QStringLiteral("Add to Up Next")));
+    stop->trigger();
+    for (auto* idle : {stop, next, previous, reveal}) QVERIFY(!idle->isEnabled());
+    QVERIFY(recent->isEnabled());
 
     NowPlayingBar restored;
     QVERIFY(restored.shuffled());

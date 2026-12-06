@@ -25,7 +25,8 @@ AlbumCategoryPage::AlbumCategoryPage(CoverCache* cache, BrowseView view, QWidget
 
     auto* content = new QWidget;
     m_layout = new QVBoxLayout(content);
-    m_layout->setAlignment(Qt::AlignTop);
+    // Keep albums at their natural height; the spare room goes below the last one.
+    m_layout->addStretch(1);
     m_scroll->setWidget(content);
     m_scroll->setWidgetResizable(true);
 
@@ -168,7 +169,7 @@ void AlbumCategoryPage::appendAlbums() {
             Q_EMIT contextMenuRequested(ids, pos);
         });
         m_details.append(detail);
-        m_layout->addWidget(detail);
+        m_layout->insertWidget(m_layout->count() - 1, detail);  // before the stretch
     }
 }
 

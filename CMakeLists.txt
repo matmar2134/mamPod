@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(mamPod
-  VERSION 0.1.12
+  VERSION 0.1.13
   DESCRIPTION "Free and open-source iPod manager"
   LANGUAGES C CXX
 )

@@ -17,7 +17,6 @@ public:
     AlbumCategoryPage(CoverCache* cache, BrowseView view, QWidget* parent);
     void setAlbums(const QList<AlbumGroup>& albums, const SnapshotPtr& snapshot);
     void setFilterText(const QString& text);
-    void setTinted(bool tinted);
     void setDeviceState(bool canAdd, const QSet<quint64>& ids);
     QList<quint64> selectedTrackIds() const;
 
@@ -57,7 +56,6 @@ private:
     QList<AlbumDetailWidget*> m_details;
     QSet<quint64> m_onDevice;
     bool m_appending = false;
-    bool m_tinted = false;
     bool m_canAdd = false;
 };
 

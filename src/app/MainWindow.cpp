@@ -1370,18 +1370,6 @@ void MainWindow::buildViewMenu() {
     choices(tr("Open Albums"), {tr("Below Row"), tr("Separate Page")}, &BrowseSettings::Options::albumOpen);
     choices(tr("Album Sort"), {tr("Artist"), tr("Title"), tr("Year"), tr("Recently Added")},
             &BrowseSettings::Options::albumSort);
-    auto* tinted = viewMenu->addAction(tr("Tinted Album Panels"));
-    tinted->setCheckable(true);
-    tinted->setChecked(m_browseSettings.options().tintedPanels);
-    connect(&m_browseSettings, &BrowseSettings::changed, tinted, [this, tinted] {
-        const QSignalBlocker block(tinted);
-        tinted->setChecked(m_browseSettings.options().tintedPanels);
-    });
-    connect(tinted, &QAction::toggled, this, [this](bool checked) {
-        auto options = m_browseSettings.options();
-        options.tintedPanels = checked;
-        m_browseSettings.setOptions(options);
-    });
     viewMenu->addSeparator();
     const auto zoom = [this, viewMenu](const QString& title, const QKeySequence& shortcut, int step) {
         auto* action = viewMenu->addAction(title);
@@ -1422,9 +1410,6 @@ QWidget* MainWindow::createBrowsePage(BrowseView view, bool library) {
     if (view == BrowseView::Artists || view == BrowseView::Genres) {
         auto* category = new AlbumCategoryPage(m_coverCache, view, m_browseStack);
         wire(category);
-        const auto apply = [this, category] { category->setTinted(m_browseSettings.options().tintedPanels); };
-        connect(&m_browseSettings, &BrowseSettings::changed, category, apply);
-        apply();
         page = category;
     } else {
         auto* grid = new AlbumGridView(m_coverCache, m_browseStack);
@@ -1435,7 +1420,6 @@ QWidget* MainWindow::createBrowsePage(BrowseView view, bool library) {
             grid->setSort(view == BrowseView::RecentlyAdded ? AlbumGridView::Sort::RecentlyAdded
                                                            : static_cast<AlbumGridView::Sort>(options.albumSort));
             grid->setOpenMode(static_cast<AlbumGridView::OpenMode>(options.albumOpen));
-            grid->setTinted(options.tintedPanels);
         };
         connect(&m_browseSettings, &BrowseSettings::changed, grid, apply);
         apply();

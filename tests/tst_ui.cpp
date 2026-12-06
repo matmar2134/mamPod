@@ -740,7 +740,6 @@ void UiTest::browseSettingsRoundTrip() {
     QCOMPARE(settings.options().navigation, BrowseNavigation::Sidebar);
     QCOMPARE(settings.options().albumOpen, AlbumOpenMode::BelowRow);
     QCOMPARE(settings.options().albumSort, AlbumSort::Artist);
-    QVERIFY(settings.options().tintedPanels);
     QVERIFY(settings.options().deviceSummary);
     for (const BrowseView view : libraryBrowseViews) QVERIFY(settings.options().visible(view));
     auto options = settings.options();
@@ -751,7 +750,6 @@ void UiTest::browseSettingsRoundTrip() {
     options.startView = BrowseStartView::LastUsed;
     options.coverSize = 215;
     options.albumSort = AlbumSort::Year;
-    options.tintedPanels = false;
     options.deviceSummary = false;
     QSignalSpy changed(&settings, &BrowseSettings::changed);
     settings.setOptions(options);

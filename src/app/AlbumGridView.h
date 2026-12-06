@@ -26,7 +26,6 @@ public:
     void setCoverSize(int px);
     void setSort(Sort sort);
     void setOnDeviceTrackIds(QSet<quint64> ids);
-    void setTinted(bool tinted);
     void setOpenMode(OpenMode mode);
     void setCanAddToDevice(bool enabled);
     QList<quint64> selectedTrackIds() const;

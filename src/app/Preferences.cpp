@@ -284,9 +284,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     m_coverSize->setSuffix(tr(" px"));
     m_coverSize->setValue(options.coverSize);
     form->addRow(tr("Cover size"), m_coverSize);
-    m_tintedPanels = new QCheckBox(tr("Tint album panels"), behavior);
-    m_tintedPanels->setChecked(options.tintedPanels);
-    form->addRow(m_tintedPanels);
     m_deviceSummary = new QCheckBox(tr("Show Summary when selecting an iPod"), behavior);
     m_deviceSummary->setChecked(options.deviceSummary);
     form->addRow(m_deviceSummary);
@@ -323,7 +320,6 @@ BrowseSettings::Options PreferencesDialog::browseOptions() const {
     options.albumSort = static_cast<AlbumSort>(m_albumSort->currentIndex());
     options.startView = static_cast<BrowseStartView>(m_startView->currentIndex());
     options.coverSize = m_coverSize->value();
-    options.tintedPanels = m_tintedPanels->isChecked();
     options.deviceSummary = m_deviceSummary->isChecked();
     return options;
 }

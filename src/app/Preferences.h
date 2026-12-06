@@ -57,7 +57,6 @@ private:
     QComboBox* m_albumSort;
     QComboBox* m_startView;
     QSpinBox* m_coverSize;
-    QCheckBox* m_tintedPanels;
     QCheckBox* m_deviceSummary;
 };
 

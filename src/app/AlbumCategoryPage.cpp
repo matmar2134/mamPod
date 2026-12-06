@@ -169,7 +169,6 @@ void AlbumCategoryPage::appendAlbums() {
         const int index = m_pending.at(m_next++);
         auto* detail = new AlbumDetailWidget(m_cache, m_scroll->widget(), true);
         detail->setCoverSize(120);
-        detail->setTinted(m_tinted);
         detail->setCanAddToDevice(m_canAdd);
         detail->setOnDeviceTrackIds(m_onDevice);
         detail->setAlbum(m_albums.at(index), *m_snapshot, m_snapshot->device.isLibrary);
@@ -188,11 +187,6 @@ void AlbumCategoryPage::appendAlbums() {
         m_details.append(detail);
         m_layout->insertWidget(m_layout->count() - 1, detail);  // before the stretch
     }
-}
-
-void AlbumCategoryPage::setTinted(bool tinted) {
-    m_tinted = tinted;
-    for (auto* detail : m_details) detail->setTinted(tinted);
 }
 
 void AlbumCategoryPage::setDeviceState(bool canAdd, const QSet<quint64>& ids) {

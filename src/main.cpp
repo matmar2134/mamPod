@@ -8,6 +8,7 @@
 
 #include <QApplication>
 #include <QDir>
+#include <QIcon>
 #include <QImage>
 #include <QLockFile>
 #include <QMessageBox>
@@ -19,6 +20,10 @@ int main(int argc, char* argv[]) {
     QApplication::setApplicationVersion(QStringLiteral(MAMPOD_VERSION));
     QApplication::setOrganizationName(QStringLiteral("mamPod"));
     QApplication::setStyle(QStringLiteral("fusion"));
+    QIcon icon;
+    for (int size : {16, 32, 48, 64, 128, 256})
+        icon.addFile(QStringLiteral(":/icons/mamPod-%1.png").arg(size), QSize(size, size));
+    QApplication::setWindowIcon(icon);
 
     // Two copies saving to the same iPod could corrupt its database.
     QLockFile lock(QDir(QStandardPaths::writableLocation(QStandardPaths::TempLocation))

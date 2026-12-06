@@ -1,5 +1,7 @@
 #include "app/AlbumDetailWidget.h"
 
+#include "app/ThemeRefresh.h"
+
 #include "library/TrackTableModel.h"
 
 #include <QDrag>
@@ -65,8 +67,16 @@ public:
             painter->setBrush(hover);
             painter->drawRoundedRect(row, 5, 5);
         }
+        if (!selected && index.row() + 1 < index.model()->rowCount()) {
+            // A hairline between songs, as in iTunes.
+            QColor line = option.palette.color(QPalette::Text);
+            line.setAlpha(28);
+            painter->setPen(line);
+            painter->drawLine(QPointF(row.left() + 4, option.rect.bottom() + 0.5),
+                              QPointF(row.right(), option.rect.bottom() + 0.5));
+        }
         QColor muted = option.palette.color(role);
-        if (!selected) muted.setAlpha(190);
+        if (!selected) muted.setAlpha(170);
         const auto duration = index.data(DurationRole).toString();
         const auto artist = index.data(ArtistRole).toString();
         const int durationWidth = option.fontMetrics.horizontalAdvance(duration) + 8;
@@ -162,11 +172,12 @@ private:
 
 AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool compactTracks)
     : QWidget(parent), m_compactTracks(compactTracks), m_cache(cache), m_cover(new QLabel(this)), m_title(new QLabel(this)),
-      m_meta(new MetaLabel(this)), m_badge(new QLabel(tr("On iPod"), this)),
+      m_artist(new QLabel(this)), m_meta(new MetaLabel(this)), m_badge(new QLabel(tr("On iPod"), this)),
       m_findArtwork(makeButton(tr("Missing artwork"), QStringLiteral("findAlbumArtwork"), this)),
       m_add(makeButton(tr("Add to iPod"), QStringLiteral("addAlbumToDevice"), this)),
       m_tracks(new TrackList(this)) {
     setObjectName(QStringLiteral("albumDetail"));
+    followThemeChanges(this, [this] { updateCover(); });  // rebuilds the sheet from the new palette
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(padding, padding, padding, padding);
     layout->setSpacing(padding);
@@ -175,7 +186,7 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
     m_header->setSpacing(padding);
     m_cover->setFixedSize(m_coverSize, m_coverSize);
     m_header->addWidget(m_cover, 0, Qt::AlignTop);
-    auto* info = new QVBoxLayout;
+    auto* info = m_info = new QVBoxLayout;
     info->setContentsMargins(0, 0, 0, 0);
     info->setSpacing(5);
     m_header->addLayout(info, 1);
@@ -186,6 +197,12 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
     titleFont.setPixelSize(22);
     m_title->setFont(titleFont);
     info->addWidget(m_title);
+    m_artist->setTextFormat(Qt::PlainText);
+    m_artist->setWordWrap(true);
+    QFont artistFont = font();
+    artistFont.setPixelSize(17);
+    m_artist->setFont(artistFont);
+    info->addWidget(m_artist);
     info->addWidget(m_meta);
     auto* extras = new QHBoxLayout;
     m_badge->setObjectName(QStringLiteral("onDeviceBadge"));
@@ -308,8 +325,10 @@ void AlbumDetailWidget::setAlbum(const AlbumGroup& album, const IpodSnapshot& sn
         if (compilation) item->setData(ArtistRole, track->artist);
     }
     m_title->setText(album.album);
+    m_artist->setText(album.artist);
+    m_artist->setVisible(!album.artist.isEmpty());
+    m_twoLineTracks = !m_compactTracks && compilation;
     QStringList meta;
-    if (!album.artist.isEmpty()) meta.append(album.artist);
     const int genreIndex = meta.size();
     auto genres = genre.split(u';', Qt::SkipEmptyParts);
     for (auto& entry : genres) entry = entry.trimmed();
@@ -357,14 +376,9 @@ void AlbumDetailWidget::setOnDeviceTrackIds(QSet<quint64> ids) {
     updateGeometry();
 }
 
-void AlbumDetailWidget::setTinted(bool enabled) {
-    m_tinted = enabled;
-    updateColors();
-}
-
 QColor AlbumDetailWidget::panelColor() const {
-    return m_tinted && m_cache && m_request.trackId && !m_cache->isMissing(m_request)
-        ? m_cache->tint(m_request) : palette().color(QPalette::AlternateBase);
+    // A quiet surface in the user's light or dark theme.
+    return palette().color(QPalette::AlternateBase);
 }
 
 void AlbumDetailWidget::updateCover() {
@@ -396,16 +410,15 @@ void AlbumDetailWidget::updateCover() {
 }
 
 void AlbumDetailWidget::updateColors() {
-    bool light = true;
-    const bool coverTint = m_tinted && m_cache && m_request.trackId && !m_cache->isMissing(m_request);
-    if (coverTint) m_cache->tint(m_request, &light);
-    const QColor text = coverTint ? (light ? QColor(Qt::white) : QColor(Qt::black))
-                                  : palette().color(QPalette::WindowText);
+    const QColor text = palette().color(QPalette::WindowText);
     for (auto* label : {m_title, static_cast<QLabel*>(m_meta), m_badge}) {
         QPalette colors = palette();
         colors.setColor(QPalette::WindowText, text);
         label->setPalette(colors);
     }
+    QPalette artistColors = palette();
+    artistColors.setColor(QPalette::WindowText, palette().color(QPalette::Highlight));
+    m_artist->setPalette(artistColors);
     QPalette trackColors = palette();
     trackColors.setColor(QPalette::Text, text);
     m_tracks->setPalette(trackColors);
@@ -427,7 +440,7 @@ void AlbumDetailWidget::updateColors() {
 
 int AlbumDetailWidget::trackRowHeight() const {
     const int line = fontMetrics().height();
-    return m_compactTracks ? qMax(25, line + 6) : 2 * line + 6;
+    return m_twoLineTracks ? 2 * line + 8 : qMax(28, line + 12);
 }
 
 int AlbumDetailWidget::heightForWidth(int width) const {
@@ -436,9 +449,9 @@ int AlbumDetailWidget::heightForWidth(int width) const {
     const int rowHeight = trackRowHeight();
     const bool stacked = width < 500;
     const int headerWidth = qMax(1, width - 2 * padding - (stacked ? 0 : m_coverSize + padding));
-    const int infoHeight = m_title->heightForWidth(headerWidth) + m_meta->sizeHint().height()
-                         + 2 * (fontMetrics().height() + 12) + 15
-                         + (width < 340 ? fontMetrics().height() + 12 : 0);
+    // Ask the layout itself, so wrapped titles and the artist line count exactly.
+    const int infoHeight = m_info->hasHeightForWidth() ? m_info->heightForWidth(headerWidth)
+                                                       : m_info->sizeHint().height();
     const int header = stacked ? m_coverSize + padding + infoHeight : qMax(m_coverSize, infoHeight);
     return header + 3 * padding + rows * rowHeight;
 }
@@ -482,6 +495,7 @@ void AlbumDetailWidget::paintEvent(QPaintEvent*) {
 void AlbumDetailWidget::changeEvent(QEvent* event) {
     QWidget::changeEvent(event);
     if (event->type() == QEvent::PaletteChange) updateCover();
+
     if (event->type() == QEvent::FontChange) updateTrackLayout(width());
 }
 

@@ -7,6 +7,7 @@
 #include <QWidget>
 
 class QBoxLayout;
+class QVBoxLayout;
 class QGridLayout;
 class QLabel;
 class QPushButton;
@@ -22,7 +23,6 @@ public:
     void setCanAddToDevice(bool enabled);
     void setOnDeviceTrackIds(QSet<quint64> ids);
     void setCoverSize(int size);
-    void setTinted(bool enabled);
     QList<quint64> selectedTrackIds() const;
     QColor panelColor() const;
     int heightForWidth(int width) const override;
@@ -52,12 +52,13 @@ private:
     QList<quint64> m_ids;
     QString m_mountPoint;
     int m_coverSize = 150;
-    bool m_tinted = false;
+    bool m_twoLineTracks = false;  // compilations show each song's artist
     bool m_library = false;
     bool m_canAdd = false;
     QSet<quint64> m_onDeviceIds;
     QLabel* m_cover;
     QLabel* m_title;
+    QLabel* m_artist;
     int trackRowHeight() const;
     class MetaLabel;
     MetaLabel* m_meta;
@@ -66,6 +67,7 @@ private:
     QPushButton* m_add;
     TrackList* m_tracks;
     QBoxLayout* m_header;
+    QVBoxLayout* m_info = nullptr;
     QGridLayout* m_buttons;
     bool m_buttonsWrapped = false;
 };

@@ -1,3 +1,5 @@
+#include <QPainter>
+#include <QStyleOptionViewItem>
 // Smoke tests for the user interface, run without a screen
 // (QT_QPA_PLATFORM=offscreen). Uses fake iPods only.
 
@@ -26,12 +28,18 @@
 #include "device/DeviceWatcher.h"
 #include "library/TrackFilterProxy.h"
 #include "library/TrackTableModel.h"
+#include "media/TagReader.h"
+
+#include <taglib/id3v2tag.h>
+#include <taglib/mpegfile.h>
+#include <taglib/unsynchronizedlyricsframe.h>
 
 #include <QAbstractButton>
 #include <QAbstractItemModel>
 #include <QAction>
 #include <QApplication>
 #include <QScrollArea>
+#include <QToolButton>
 #include <QComboBox>
 #include <QCheckBox>
 #include <QDialogButtonBox>
@@ -63,6 +71,7 @@
 #include <QScreen>
 #include <QSet>
 #include <QSpinBox>
+#include <QSlider>
 #include <QStatusBar>
 #include <QTableView>
 #include <QTabWidget>
@@ -71,6 +80,7 @@
 #include <QTemporaryDir>
 #include <QTimer>
 #include <QTreeWidget>
+#include <QToolButton>
 #include <QScrollBar>
 #include <QtTest>
 
@@ -84,6 +94,9 @@ private Q_SLOTS:
     void libraryOrganizationDefaultsOff();
     void previewsLibraryOrganizationBeforeMoving();
     void playbackQueue();
+    void playbackQueuePopup();
+    void readsEmbeddedLyrics();
+    void playButtonFollowsAccent();
     void playbackControlsAndPlaylist();
     void browseNavigation();
     void browseLargeLibrary();
@@ -298,7 +311,26 @@ void UiTest::browseNavigation() {
     QCOMPARE(sidebar->item(deviceRow - 1)->text(), QStringLiteral("DEVICES"));
     QCOMPARE(sidebar->item(deviceRow + 1)->text().trimmed(), QStringLiteral("Albums"));
     QCOMPARE(sidebar->item(deviceRow + 2)->text().trimmed(), QStringLiteral("Songs"));
-    QVERIFY(click(QStringLiteral("    Albums")));
+    QVERIFY(sidebar->item(deviceRow + 1)->data(PlaylistSidebar::DeviceChildRole).toBool());
+    QVERIFY(!device.first()->data(PlaylistSidebar::DeviceChildRole).toBool());
+    QStyleOptionViewItem option;
+    option.initFrom(sidebar);
+    option.widget = sidebar;
+    option.rect = QRect(0, 0, 200, 28);
+    const auto iconStart = [&](int row) {
+        QImage image(option.rect.size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        sidebar->itemDelegate()->paint(&painter, option, sidebar->model()->index(row, 0));
+        painter.end();
+        for (int x = 0; x < 55; ++x)
+            for (int y = 0; y < image.height(); ++y)
+                if (image.pixel(x, y) != image.pixel(0, y)) return x;
+        return -1;
+    };
+    QVERIFY(iconStart(deviceRow) >= 0);
+    QVERIFY(iconStart(deviceRow + 1) >= iconStart(deviceRow) + 12);
+    sidebar->setCurrentRow(deviceRow + 1);
     auto* deviceGrid = qobject_cast<AlbumGridView*>(stack->currentWidget());
     QVERIFY(deviceGrid);
     auto coverDevice = std::make_shared<IpodSnapshot>(*window.m_deviceSnapshot);
@@ -310,10 +342,43 @@ void UiTest::browseNavigation() {
     QTRY_VERIFY(!covers.isEmpty());
     const auto images = covers.first().at(0).value<QHash<quint64, QImage>>();
     QVERIFY(images.contains(coverDevice->tracks.first().id));
-    QVERIFY(click(QStringLiteral("    Songs")));
+    sidebar->setCurrentRow(sidebar->row(sidebar->findItems(QStringLiteral("Test iPod"), Qt::MatchExactly).first()) + 2);
     QVERIFY(qobject_cast<QTableView*>(stack->currentWidget()));
     QVERIFY(click(QStringLiteral("Test iPod")));
     QVERIFY(qobject_cast<DeviceSummaryPage*>(stack->currentWidget()));
+}
+
+void UiTest::playButtonFollowsAccent() {
+    const QPalette original = QApplication::palette();
+    const auto restore = qScopeGuard([&] { QApplication::setPalette(original); });
+    NowPlayingBar bar;
+    bar.resize(800, 60);
+    bar.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&bar));
+    auto* play = bar.findChild<QToolButton*>(QStringLiteral("playButton"));
+    QVERIFY(play);
+    // Queue a song so the button is enabled; disabled uses another colour.
+    Track song;
+    song.id = 1;
+    song.title = QStringLiteral("Song");
+    song.localPath = m_tmp.filePath(QStringLiteral("not-a-real-song.mp3"));
+    bar.playQueue({song}, 0, QString());
+    QTRY_VERIFY(play->isEnabled());
+    AlbumDetailWidget panel(nullptr);
+    panel.show();
+    // A point inside the round button, clear of the glyph.
+    const auto fill = [play] { return play->grab().toImage().pixelColor(6, play->height() / 2); };
+
+    for (const QColor accent : {QColor(0xd9, 0x4f, 0xa8), QColor(0x2f, 0x80, 0xed)}) {
+        QPalette palette = QApplication::palette();
+        palette.setColor(QPalette::Highlight, accent);
+        QApplication::setPalette(palette);
+        QTRY_VERIFY2(qAbs(fill().hue() - accent.hue()) < 12,
+                     qPrintable(fill().name() + QStringLiteral(" vs ") + accent.name()));
+        // The album panel builds its style sheet in code; its Play pill follows too.
+        const QString css = QStringLiteral("rgba(%1,%2,%3,255)").arg(accent.red()).arg(accent.green()).arg(accent.blue());
+        QTRY_VERIFY2(panel.styleSheet().contains(css), qPrintable(panel.styleSheet()));
+    }
 }
 
 void UiTest::playbackQueue() {
@@ -369,6 +434,72 @@ void UiTest::playbackQueue() {
     QCOMPARE(queue.current()->track.id, quint64(2));
 }
 
+void UiTest::playbackQueuePopup() {
+    QSettings().remove(QStringLiteral("player"));
+    const auto restore = qScopeGuard([] { QSettings().remove(QStringLiteral("player")); });
+    QWidget window;
+    window.resize(700, 600);
+    NowPlayingBar bar(&window);
+    bar.move(0, 540);
+    window.show();
+    QVector<Track> tracks(4);
+    for (int i = 0; i < tracks.size(); ++i) {
+        tracks[i].id = i + 1;
+        tracks[i].title = QStringLiteral("Song %1").arg(i + 1);
+        tracks[i].missing = true;
+    }
+    bar.playQueue({tracks[0], tracks[1]}, 0, {});
+    bar.enqueue({tracks[2], tracks[3]}, {}, false);
+    auto* button = bar.findChild<QToolButton*>(QStringLiteral("playbackQueueButton"));
+    QVERIFY(button);
+    button->click();
+    auto* tabs = bar.findChild<QTabWidget*>(QStringLiteral("playbackQueueTabs"));
+    auto* next = bar.findChild<QListWidget*>(QStringLiteral("upNextList"));
+    auto* history = bar.findChild<QListWidget*>(QStringLiteral("playbackHistoryList"));
+    QVERIFY(tabs && next && history);
+    QCOMPARE(tabs->count(), 3);
+    QCOMPARE(tabs->tabText(0), QStringLiteral("Up Next"));
+    QCOMPARE(tabs->tabText(1), QStringLiteral("History"));
+    QCOMPARE(tabs->tabText(2), QStringLiteral("Lyrics"));
+    QCOMPARE(next->count(), 3);
+    QCOMPARE(next->item(0)->text(), tracks[2].title);
+    QCOMPARE(next->item(1)->text(), tracks[3].title);
+    QCOMPARE(next->item(2)->text(), tracks[1].title);
+    bar.next();
+    QCOMPARE(next->count(), 2);
+    QCOMPARE(next->item(0)->text(), tracks[3].title);
+    tabs->setCurrentIndex(1);
+    QCOMPARE(history->count(), 1);
+    QCOMPARE(history->item(0)->text(), tracks[0].title);
+    tabs->window()->hide();
+    button->click();
+    QCOMPARE(tabs->currentIndex(), 1);
+}
+
+void UiTest::readsEmbeddedLyrics() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("lyrics.mp3"));
+    QString error;
+    QVERIFY2(test::makeAudio(path, {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                   QStringLiteral("sine=frequency=440:duration=0.2")}, &error), qPrintable(error));
+    QCOMPARE(TagReader::readLyrics(path), QString());
+    {
+#ifdef _WIN32
+        TagLib::MPEG::File file(reinterpret_cast<const wchar_t*>(path.utf16()), false);
+#else
+        TagLib::MPEG::File file(QFile::encodeName(path).constData(), false);
+#endif
+        QVERIFY(file.isValid());
+        auto* frame = new TagLib::ID3v2::UnsynchronizedLyricsFrame(TagLib::String::UTF8);
+        frame->setDescription("Test lyrics");
+        frame->setText("First line\nSecond line");
+        file.ID3v2Tag(true)->addFrame(frame);
+        QVERIFY(file.save());
+    }
+    QCOMPARE(TagReader::readLyrics(path), QStringLiteral("First line\nSecond line"));
+}
+
 void UiTest::playbackControlsAndPlaylist() {
     QSettings().remove(QStringLiteral("player"));
     const auto restore = qScopeGuard([] { QSettings().remove(QStringLiteral("player")); });
@@ -396,23 +527,68 @@ void UiTest::playbackControlsAndPlaylist() {
     QVERIFY(window.m_playlistHeader->isVisible());
     QCOMPARE(window.m_playlistCount->text(), QStringLiteral("2 songs, 3 min"));
 
+    auto* controls = window.findChild<QMenu*>(QStringLiteral("playbackControlsMenu"));
+    QVERIFY(controls);
+    const auto action = [controls](const QString& name) -> QAction* {
+        for (auto* action : controls->actions())
+            if (action->text() == name) return action;
+        return nullptr;
+    };
+    auto* play = action(QStringLiteral("Play"));
+    auto* stop = action(QStringLiteral("Stop"));
+    auto* next = action(QStringLiteral("Next"));
+    auto* previous = action(QStringLiteral("Previous"));
+    auto* reveal = action(QStringLiteral("Go to Current Song"));
+    auto* recent = action(QStringLiteral("Play Recent"));
+    auto* repeat = action(QStringLiteral("Repeat"));
+    auto* louder = action(QStringLiteral("Increase Volume"));
+    auto* quieter = action(QStringLiteral("Decrease Volume"));
     auto* shuffle = window.findChild<QAction*>(QStringLiteral("shufflePlaybackAction"));
-    auto* repeat = window.findChild<QAction*>(QStringLiteral("repeatPlaybackAction"));
-    QVERIFY(shuffle && repeat);
+    QVERIFY(play && stop && next && previous && reveal && recent && repeat && louder && quieter && shuffle);
+    for (auto* idle : {play, stop, next, previous, reveal, recent}) QVERIFY(!idle->isEnabled());
+    QCOMPARE(play->shortcut(), QKeySequence(Qt::Key_Space));
+    QCOMPARE(reveal->shortcut(), QKeySequence(Qt::CTRL | Qt::Key_L));
+    QSlider* volume = nullptr;
+    for (auto* slider : window.m_player->findChildren<QSlider*>())
+        if (slider->toolTip() == QStringLiteral("Volume")) volume = slider;
+    QVERIFY(volume);
+    louder->trigger();
+    QCOMPARE(volume->value(), 90);
+    louder->trigger();
+    louder->trigger();
+    QCOMPARE(volume->value(), 100);
+    quieter->trigger();
+    QCOMPARE(volume->value(), 90);
+
     shuffle->trigger();
     QVERIFY(window.m_player->shuffled());
     QVERIFY(shuffle->isChecked());
-    repeat->trigger();
+    const auto repeatActions = repeat->menu()->actions();
+    QCOMPARE(repeatActions.size(), 3);
+    QVERIFY(repeatActions.at(0)->isChecked());
+    repeatActions.at(1)->trigger();
     QCOMPARE(window.m_player->repeat(), PlaybackQueue::Repeat::All);
-    repeat->trigger();
+    window.m_player->cycleRepeat();
     QCOMPARE(window.m_player->repeat(), PlaybackQueue::Repeat::One);
-    QVERIFY(repeat->isChecked());
+    QVERIFY(!repeatActions.at(1)->isChecked());
+    QVERIFY(repeatActions.at(2)->isChecked());
     window.m_search->setFocus();
     QTest::keyClick(window.m_search, Qt::Key_Space);
     QCOMPARE(window.m_search->text(), QStringLiteral(" "));
     window.m_search->clear();
 
     QTest::mouseClick(window.m_playlistPlay, Qt::LeftButton);
+    QCOMPARE(window.m_player->currentTrackId(), quint64(101));
+    for (auto* active : {stop, next, previous, reveal}) QVERIFY(active->isEnabled());
+    window.m_search->setText(QStringLiteral("No match"));
+    reveal->trigger();
+    QCOMPARE(window.selectedTracks().size(), 1);
+    QCOMPARE(window.selectedTracks().first().id, quint64(101));
+    next->trigger();
+    QVERIFY(recent->isEnabled());
+    QCOMPARE(recent->menu()->actions().first()->text(), QStringLiteral("Track 0"));
+    QCOMPARE(recent->menu()->actions().at(1)->text(), QStringLiteral("Track 1"));
+    recent->menu()->actions().at(1)->trigger();
     QCOMPARE(window.m_player->currentTrackId(), quint64(101));
     window.m_table->selectRow(0);
     QStringList actions;
@@ -425,6 +601,9 @@ void UiTest::playbackControlsAndPlaylist() {
     window.showTrackMenuAt(window.m_table->mapToGlobal(QPoint(20, 20)));
     QVERIFY(actions.contains(QStringLiteral("Play Next")));
     QVERIFY(actions.contains(QStringLiteral("Add to Up Next")));
+    stop->trigger();
+    for (auto* idle : {stop, next, previous, reveal}) QVERIFY(!idle->isEnabled());
+    QVERIFY(recent->isEnabled());
 
     NowPlayingBar restored;
     QVERIFY(restored.shuffled());
@@ -561,7 +740,6 @@ void UiTest::browseSettingsRoundTrip() {
     QCOMPARE(settings.options().navigation, BrowseNavigation::Sidebar);
     QCOMPARE(settings.options().albumOpen, AlbumOpenMode::BelowRow);
     QCOMPARE(settings.options().albumSort, AlbumSort::Artist);
-    QVERIFY(settings.options().tintedPanels);
     QVERIFY(settings.options().deviceSummary);
     for (const BrowseView view : libraryBrowseViews) QVERIFY(settings.options().visible(view));
     auto options = settings.options();
@@ -572,7 +750,6 @@ void UiTest::browseSettingsRoundTrip() {
     options.startView = BrowseStartView::LastUsed;
     options.coverSize = 215;
     options.albumSort = AlbumSort::Year;
-    options.tintedPanels = false;
     options.deviceSummary = false;
     QSignalSpy changed(&settings, &BrowseSettings::changed);
     settings.setOptions(options);

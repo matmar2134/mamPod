@@ -1,3 +1,4 @@
+#include "app/ThemeRefresh.h"
 #include "app/AlbumCategoryPage.h"
 #include "app/MainWindow.h"
 
@@ -702,6 +703,7 @@ void MainWindow::buildUi() {
         "QTabBar::tab:last { border-top-right-radius: 7px; border-bottom-right-radius: 7px; }"
         "QTabBar::tab:hover { background: palette(midlight); }"
         "QTabBar::tab:selected { background: palette(highlight); color: palette(highlighted-text); }"));
+    followThemeChanges(m_browseTabs);
     m_browseTabs->hide();
     contentLayout->addWidget(m_browseTabs, 0, Qt::AlignHCenter);
     m_playlistHeader = new QWidget(content);
@@ -726,6 +728,7 @@ void MainWindow::buildUi() {
             "QPushButton { background: palette(alternate-base); border: 1px solid palette(mid);"
             " border-radius: 12px; padding: 4px 12px; }"
             "QPushButton:hover { background: palette(midlight); }"));
+        followThemeChanges(button);
         playlistLayout->addWidget(button);
         connect(button, &QPushButton::clicked, this, [this, button] {
             playSidebarPlaylist(m_playlists->currentRow(), button == m_playlistShuffle);
@@ -781,26 +784,77 @@ void MainWindow::buildUi() {
     if (auto* sidebarLayout = qobject_cast<QVBoxLayout*>(m_playlists->parentWidget()->layout()))
         sidebarLayout->addWidget(m_player->infoCard());
     const auto addPlaybackAction = [this](const QString& label, const QKeySequence& shortcut, auto slot) {
-        auto* action = m_controlsMenu->addAction(label, m_player, slot);
+        auto* action = m_controlsMenu->addAction(label, this, slot);
         action->setShortcut(shortcut);
         addAction(action);
+        return action;
     };
-    addPlaybackAction(tr("Play/Pause"), Qt::Key_Space, &NowPlayingBar::togglePlayPause);
-    addPlaybackAction(tr("Next"), QKeySequence(Qt::CTRL | Qt::Key_Right), &NowPlayingBar::next);
-    addPlaybackAction(tr("Previous"), QKeySequence(Qt::CTRL | Qt::Key_Left), &NowPlayingBar::previous);
+    auto* play = addPlaybackAction(tr("Play"), Qt::Key_Space, [this] { m_player->togglePlayPause(); });
+    auto* stop = addPlaybackAction(tr("Stop"), QKeySequence(Qt::CTRL | Qt::Key_Period),
+                                   [this] { m_player->stop(); });
+    auto* next = addPlaybackAction(tr("Next"), QKeySequence(Qt::CTRL | Qt::Key_Right),
+                                   [this] { m_player->next(); });
+    auto* previous = addPlaybackAction(tr("Previous"), QKeySequence(Qt::CTRL | Qt::Key_Left),
+                                       [this] { m_player->previous(); });
+    auto* recent = m_controlsMenu->addMenu(tr("Play Recent"));
+    auto* reveal = addPlaybackAction(tr("Go to Current Song"), QKeySequence(Qt::CTRL | Qt::Key_L),
+                                     &MainWindow::goToCurrentSong);
+    constexpr int recentLimit = 10;
+    for (int i = 0; i < recentLimit; ++i) {
+        auto* action = recent->addAction(QString());
+        connect(action, &QAction::triggered, this, [this, action] {
+            m_player->playHistoryEntry(action->data().value<PlaybackQueue::Entry>());
+        });
+    }
+    const auto refreshRecent = [this, recent] {
+        const auto entries = m_player->playbackHistory(true);
+        const auto actions = recent->actions();
+        for (int i = 0; i < actions.size(); ++i) {
+            auto* action = actions.at(i);
+            action->setVisible(i < entries.size());
+            if (i >= entries.size()) continue;
+            const auto& entry = entries.at(i);
+            const auto& track = entry.track;
+            auto title = track.artist.isEmpty() ? track.title : tr("%1 — %2").arg(track.title, track.artist);
+            action->setText(title.replace(u'&', QStringLiteral("&&")));
+            action->setData(QVariant::fromValue(entry));
+        }
+        recent->setEnabled(!entries.isEmpty());
+    };
+    connect(m_player, &NowPlayingBar::currentTrackChanged, this, refreshRecent);
+    refreshRecent();
+    const auto refreshTransport = [this, play, stop, next, previous, reveal] {
+        const bool active = m_player->currentTrackId() != 0;
+        play->setText(m_player->isPlaying() ? tr("Pause") : tr("Play"));
+        play->setEnabled(m_player->canPlay());
+        for (auto* action : {stop, next, previous, reveal}) action->setEnabled(active);
+    };
+    connect(m_player, &NowPlayingBar::playbackStateChanged, this, refreshTransport);
+    refreshTransport();
+
     m_controlsMenu->addSeparator();
-    auto* shuffle = m_controlsMenu->addAction(tr("Shuffle"), m_player, &NowPlayingBar::setShuffle);
+    addPlaybackAction(tr("Increase Volume"), QKeySequence(Qt::CTRL | Qt::Key_Up),
+                      [this] { m_player->adjustVolume(10); });
+    addPlaybackAction(tr("Decrease Volume"), QKeySequence(Qt::CTRL | Qt::Key_Down),
+                      [this] { m_player->adjustVolume(-10); });
+    m_controlsMenu->addSeparator();
+    auto* shuffleMenu = m_controlsMenu->addMenu(tr("Shuffle"));
+    auto* shuffle = shuffleMenu->addAction(tr("Shuffle"), m_player, &NowPlayingBar::setShuffle);
     shuffle->setObjectName(QStringLiteral("shufflePlaybackAction"));
     shuffle->setCheckable(true);
-    auto* repeat = m_controlsMenu->addAction(tr("Repeat"), m_player, &NowPlayingBar::cycleRepeat);
-    repeat->setObjectName(QStringLiteral("repeatPlaybackAction"));
-    repeat->setCheckable(true);
-    const auto updatePlaybackMenu = [this, shuffle, repeat] {
+    auto* repeatMenu = m_controlsMenu->addMenu(tr("Repeat"));
+    auto* repeatGroup = new QActionGroup(repeatMenu);
+    const QStringList repeatLabels{tr("Off"), tr("All"), tr("One")};
+    for (int i = 0; i < repeatLabels.size(); ++i) {
+        auto* action = repeatMenu->addAction(repeatLabels.at(i), this, [this, i] {
+            m_player->setRepeat(static_cast<PlaybackQueue::Repeat>(i));
+        });
+        action->setCheckable(true);
+        repeatGroup->addAction(action);
+    }
+    const auto updatePlaybackMenu = [this, shuffle, repeatGroup] {
         shuffle->setChecked(m_player->shuffled());
-        const auto mode = m_player->repeat();
-        repeat->setChecked(mode != PlaybackQueue::Repeat::Off);
-        repeat->setText(mode == PlaybackQueue::Repeat::One ? tr("Repeat One")
-                        : mode == PlaybackQueue::Repeat::All ? tr("Repeat All") : tr("Repeat Off"));
+        repeatGroup->actions().at(int(m_player->repeat()))->setChecked(true);
     };
     connect(m_player, &NowPlayingBar::playbackOptionsChanged, this, updatePlaybackMenu);
     updatePlaybackMenu();
@@ -847,6 +901,9 @@ void MainWindow::connectSession() {
         m_unreadableMountPoint.clear();
         showSnapshot(snapshot, m_selectDeviceOnOpen);
         m_selectDeviceOnOpen = false;
+        const auto reveal = std::exchange(m_revealAfterDeviceLoad, 0);
+        if (reveal && reveal == m_player->currentTrackId() &&
+            m_player->mountPoint() == snapshot->device.mountPoint) goToCurrentSong();
         if (m_librarySnapshot) {
             QMetaObject::invokeMethod(m_library, [library = m_library, snapshot] {
                 library->importDeviceStats(snapshot);
@@ -861,6 +918,7 @@ void MainWindow::connectSession() {
         m_loadingMountPoint.clear();
         m_unreadableMountPoint = mountPoint;
         m_selectDeviceOnOpen = false;
+        m_revealAfterDeviceLoad = 0;
         clearDevice(tr("Could not read the iPod's database at %1:\n%2\n\n"
                           "If the iPod shows \u201cNo Music\u201d or its database is damaged, "
                           "Device \u2192 Rebuild Database can recover the songs from the music files on it.")
@@ -1312,18 +1370,6 @@ void MainWindow::buildViewMenu() {
     choices(tr("Open Albums"), {tr("Below Row"), tr("Separate Page")}, &BrowseSettings::Options::albumOpen);
     choices(tr("Album Sort"), {tr("Artist"), tr("Title"), tr("Year"), tr("Recently Added")},
             &BrowseSettings::Options::albumSort);
-    auto* tinted = viewMenu->addAction(tr("Tinted Album Panels"));
-    tinted->setCheckable(true);
-    tinted->setChecked(m_browseSettings.options().tintedPanels);
-    connect(&m_browseSettings, &BrowseSettings::changed, tinted, [this, tinted] {
-        const QSignalBlocker block(tinted);
-        tinted->setChecked(m_browseSettings.options().tintedPanels);
-    });
-    connect(tinted, &QAction::toggled, this, [this](bool checked) {
-        auto options = m_browseSettings.options();
-        options.tintedPanels = checked;
-        m_browseSettings.setOptions(options);
-    });
     viewMenu->addSeparator();
     const auto zoom = [this, viewMenu](const QString& title, const QKeySequence& shortcut, int step) {
         auto* action = viewMenu->addAction(title);
@@ -1364,9 +1410,6 @@ QWidget* MainWindow::createBrowsePage(BrowseView view, bool library) {
     if (view == BrowseView::Artists || view == BrowseView::Genres) {
         auto* category = new AlbumCategoryPage(m_coverCache, view, m_browseStack);
         wire(category);
-        const auto apply = [this, category] { category->setTinted(m_browseSettings.options().tintedPanels); };
-        connect(&m_browseSettings, &BrowseSettings::changed, category, apply);
-        apply();
         page = category;
     } else {
         auto* grid = new AlbumGridView(m_coverCache, m_browseStack);
@@ -1377,7 +1420,6 @@ QWidget* MainWindow::createBrowsePage(BrowseView view, bool library) {
             grid->setSort(view == BrowseView::RecentlyAdded ? AlbumGridView::Sort::RecentlyAdded
                                                            : static_cast<AlbumGridView::Sort>(options.albumSort));
             grid->setOpenMode(static_cast<AlbumGridView::OpenMode>(options.albumOpen));
-            grid->setTinted(options.tintedPanels);
         };
         connect(&m_browseSettings, &BrowseSettings::changed, grid, apply);
         apply();
@@ -1545,7 +1587,8 @@ void MainWindow::rebuildSidebar() {
             const auto& playlist = source->playlists[index];
             const auto& device = source->device;
             const bool master = playlist.kind == Playlist::Kind::Master;
-            auto* item = new QListWidgetItem(indent ? QStringLiteral("    ") + text : text, m_playlists);
+            auto* item = new QListWidgetItem(text, m_playlists);
+            item->setData(PlaylistSidebar::DeviceChildRole, indent);
             item->setData(PlaylistSidebar::IconRole, static_cast<int>(icon));
             item->setData(PlaylistSidebar::PlaylistIndexRole, index);
             item->setData(PlaylistSidebar::PlaylistIdRole, QVariant::fromValue(playlist.id));
@@ -1743,6 +1786,58 @@ QList<quint64> MainWindow::ids(const QVector<Track>& tracks) const {
 }
 
 // --- Actions -----------------------------------------------------------------
+
+void MainWindow::goToCurrentSong() {
+    const auto id = m_player->currentTrackId();
+    if (!id) return;
+    const auto mountPoint = m_player->mountPoint();
+    const bool library = mountPoint.isEmpty();
+    const auto source = library ? m_librarySnapshot : m_deviceSnapshot;
+    if (!library && (!source || source->device.mountPoint != mountPoint)) {
+        const int device = m_deviceCombo->findData(mountPoint);
+        if (device >= 0 && !m_busy && m_loadingMountPoint.isEmpty()) {
+            m_revealAfterDeviceLoad = id;
+            m_deviceCombo->setCurrentIndex(device);
+            loadDevice(mountPoint);
+        }
+        return;
+    }
+    if (!source) return;
+
+    const auto selectTrack = [this, id] {
+        for (int row = 0; row < m_model->rowCount(); ++row) {
+            const auto* track = m_model->trackAt(row);
+            if (!track || track->id != id) continue;
+            const auto sourceIndex = m_model->index(row, 0);
+            auto index = m_proxy->mapFromSource(sourceIndex);
+            if (!index.isValid()) {
+                m_search->clear();
+                index = m_proxy->mapFromSource(sourceIndex);
+            }
+            if (!index.isValid()) return false;
+            m_table->selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+            m_table->scrollTo(index, QAbstractItemView::PositionAtCenter);
+            m_table->setFocus();
+            return true;
+        }
+        return false;
+    };
+    if (m_snapshot == source && songsViewActive() && selectTrack()) return;
+
+    const bool switcher = m_browseSettings.options().navigation == BrowseNavigation::Switcher;
+    for (int row = 0; row < m_playlists->count(); ++row) {
+        const auto* item = m_playlists->item(row);
+        if (!item->data(PlaylistSidebar::MasterRole).toBool() ||
+            item->data(PlaylistSidebar::LibraryRole).toBool() != library) continue;
+        const auto view = item->data(PlaylistSidebar::BrowseViewRole);
+        if (!switcher && (!view.isValid() || view.toInt() != int(BrowseView::Songs))) continue;
+        if (m_playlists->currentRow() == row) selectPlaylist(row);
+        else m_playlists->setCurrentRow(row);
+        if (!songsViewActive()) showBrowseView(BrowseView::Songs, false);
+        selectTrack();
+        return;
+    }
+}
 
 void MainWindow::playSidebarPlaylist(int row, bool shuffle) {
     const auto* item = m_playlists->item(row);

@@ -13,6 +13,8 @@ class QLabel;
 class QListWidget;
 class QMediaPlayer;
 class QSlider;
+class QPlainTextEdit;
+class QTabWidget;
 class QToolButton;
 
 namespace mampod {
@@ -43,11 +45,17 @@ public:
     PlaybackQueue::Repeat repeat() const { return m_queue.repeat(); }
     void setShuffle(bool enabled);
     void cycleRepeat();
+    void setRepeat(PlaybackQueue::Repeat mode);
+    void adjustVolume(int amount);
+    bool canPlay() const;
     bool isPlaying() const;
     quint64 currentTrackId() const;
+    QVector<PlaybackQueue::Entry> playbackHistory(bool includeCurrent = false) const;
+    void playHistoryEntry(const PlaybackQueue::Entry& entry);
 
 Q_SIGNALS:
     void playbackOptionsChanged();
+    void playbackStateChanged();
     void currentTrackChanged(quint64 trackId);  // 0 when stopped
 
 protected:
@@ -63,6 +71,7 @@ private:
     void updateIcons();
     void refreshQueue();
     void showQueue();
+    void refreshLyrics();
     void updateCover();
     void applyCoverMode();
     int largeCoverSize() const;
@@ -79,6 +88,12 @@ private:
     QFrame* m_queuePopup = nullptr;
     QListWidget* m_queueList = nullptr;
     QLabel* m_clearQueue = nullptr;
+    QTabWidget* m_queueTabs = nullptr;
+    QListWidget* m_historyList = nullptr;
+    QPlainTextEdit* m_lyrics = nullptr;
+    QString m_lyricsPath;
+    quint64 m_lyricsRequest = 0;
+    QVector<PlaybackQueue::Entry> m_recent;
     QFrame* m_card;
     QLabel* m_cover;
     QLabel* m_largeCover;

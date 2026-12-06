@@ -1,0 +1,3 @@
+// Windows resources for mamPod.exe: the icon Explorer, the Start menu and the
+// taskbar show. Generated into the build folder by CMake.
+IDI_ICON1 ICON "@MAMPOD_ICON_FILE@"

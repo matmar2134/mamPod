@@ -66,7 +66,6 @@ BrowseSettings::BrowseSettings(QObject* parent) : QObject(parent) {
     m_options.coverSize = std::clamp(settings.value(QStringLiteral("coverSize"), 170).toInt(),
                                     kMinimumCoverSize, kMaximumCoverSize);
     m_options.albumSort = readEnum(settings, "albumSort", AlbumSort::RecentlyAdded);
-    m_options.tintedPanels = settings.value(QStringLiteral("tintedPanels"), true).toBool();
     m_options.deviceSummary = settings.value(QStringLiteral("deviceSummary"), true).toBool();
 }
 
@@ -85,7 +84,6 @@ void BrowseSettings::setOptions(Options options) {
     settings.setValue(QStringLiteral("startView"), static_cast<int>(options.startView));
     settings.setValue(QStringLiteral("coverSize"), options.coverSize);
     settings.setValue(QStringLiteral("albumSort"), static_cast<int>(options.albumSort));
-    settings.setValue(QStringLiteral("tintedPanels"), options.tintedPanels);
     settings.setValue(QStringLiteral("deviceSummary"), options.deviceSummary);
     Q_EMIT changed();
 }

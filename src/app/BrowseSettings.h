@@ -29,7 +29,6 @@ public:
         BrowseStartView startView = BrowseStartView::Albums;
         int coverSize = 170;
         AlbumSort albumSort = AlbumSort::Artist;
-        bool tintedPanels = true;
         bool deviceSummary = true;
 
         bool visible(BrowseView view) const;

@@ -445,11 +445,6 @@ void AlbumGridView::setSort(Sort sort) {
     rebuild();
 }
 
-void AlbumGridView::setTinted(bool tinted) {
-    m_detail->setTinted(tinted);
-    m_grid->viewport()->update();
-}
-
 void AlbumGridView::setOpenMode(OpenMode mode) {
     if (m_openMode == mode) return;
     m_openMode = mode;

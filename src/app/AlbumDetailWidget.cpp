@@ -197,6 +197,7 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
     titleFont.setPixelSize(22);
     m_title->setFont(titleFont);
     info->addWidget(m_title);
+    m_artist->setObjectName(QStringLiteral("albumArtist"));
     m_artist->setTextFormat(Qt::PlainText);
     m_artist->setWordWrap(true);
     QFont artistFont = font();
@@ -377,8 +378,14 @@ void AlbumDetailWidget::setOnDeviceTrackIds(QSet<quint64> ids) {
 }
 
 QColor AlbumDetailWidget::panelColor() const {
-    // A quiet surface in the user's light or dark theme.
-    return palette().color(QPalette::AlternateBase);
+    // A quiet raised surface in the user's light or dark theme: the page
+    // (base) colour with a little of the text colour mixed in.
+    const QColor window = palette().color(QPalette::Base);
+    const QColor text = palette().color(QPalette::Text);
+    const qreal mix = window.lightness() < 128 ? 0.08 : 0.055;
+    return QColor::fromRgbF(window.redF() + (text.redF() - window.redF()) * mix,
+                            window.greenF() + (text.greenF() - window.greenF()) * mix,
+                            window.blueF() + (text.blueF() - window.blueF()) * mix);
 }
 
 void AlbumDetailWidget::updateCover() {
@@ -416,9 +423,6 @@ void AlbumDetailWidget::updateColors() {
         colors.setColor(QPalette::WindowText, text);
         label->setPalette(colors);
     }
-    QPalette artistColors = palette();
-    artistColors.setColor(QPalette::WindowText, palette().color(QPalette::Highlight));
-    m_artist->setPalette(artistColors);
     QPalette trackColors = palette();
     trackColors.setColor(QPalette::Text, text);
     m_tracks->setPalette(trackColors);
@@ -432,7 +436,8 @@ void AlbumDetailWidget::updateColors() {
         "padding: 3px 8px; color: %1; background-color: %2; } "
         "QPushButton:hover, QPushButton:focus { border-color: %1; } "
         "QPushButton#playAlbum { color: %3; background-color: %4; font-weight: bold; } "
-        "QPushButton#findAlbumArtwork { background: transparent; text-decoration: underline; }")
+        "QPushButton#findAlbumArtwork { background: transparent; text-decoration: underline; } "
+        "QLabel#albumArtist { color: %4; }")
         .arg(cssColor(text), cssColor(pill), cssColor(palette().color(QPalette::HighlightedText)),
              cssColor(palette().color(QPalette::Highlight))));
     update();

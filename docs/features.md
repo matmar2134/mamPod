@@ -2,11 +2,32 @@
 
 [Back to the README](../README.md) · What's coming next is in the [roadmap](../README.md#roadmap).
 
+## Common tasks
+
+| To... | Do this |
+| --- | --- |
+| Add music | Drop files or folders onto **Library** or the iPod in the sidebar, or use **File → Add Songs…** (Ctrl+Shift+A) |
+| Import an iTunes library or playlist files | Use **File → Import iTunes Library…** for an XML export or **File → Import Playlist…** for M3U, M3U8 and PLS files |
+| Copy library songs to an iPod | Drag them onto the iPod or one of its playlists, or use **Edit → Add to iPod**. Formats the iPod can't play are converted. |
+| Sync an iPod | **Device → Sync Settings…** to choose what goes on it, then **Sync iPod** to review and confirm |
+| Play a song | Double-click it, or press Enter. Space pauses. |
+| Edit song info | **F2** on a cell, or **Edit → Song Info…** (Ctrl+I) for several songs and artwork |
+| Find missing album covers | **Edit → Find Album Artwork…**: covers from the album folders or online (MusicBrainz and the Cover Art Archive). Click one per album, then **Apply**. |
+| Fill in missing tags | **Edit → Look Up Album Info…**: matches albums on MusicBrainz and shows every change before saving it |
+| Identify songs with missing tags | Select songs in the library and choose **Edit → Identify by Sound…** in an official release build |
+| Rate a song | Click a star in the **Rating** column |
+| Make a playlist | **Playlist → New Playlist from Selection…** (Ctrl+Shift+N), or drag songs onto a playlist |
+| Make a smart playlist | **Playlist → New Smart Playlist…** (Ctrl+Alt+N): songs that match rules, such as rating, plays or date added. Edit it later with **Edit Smart Playlist…** |
+| Remove songs | **Shift+Delete**. Removing from the library keeps the files. Deleting from the iPod deletes them there. |
+| Copy songs to the computer | **File → Copy Selected Songs to Computer…** or **Copy All Songs…** |
+| Undo a change on the iPod | **Device → Backups…**, pick the backup from before the change, then **Restore…** |
+| Change the theme, conversion and library folders | **Edit → Preferences…** |
+
 ## Browsing
 
 Use **Albums** to browse covers and open an album in the grid or on a dedicated page. **Artists** and **Genres** show album details beside a searchable list. **Recently Added** shows albums with songs added in the past 90 days, or the latest 50 albums when fewer than 12 qualify. These views are available for the library and connected iPods.
 
-The search box filters the current browse view. Use **View** to change the cover size, album order, panel tint, and how albums open. Album and track selections use the same actions and context menu as the song list.
+The search box filters the current browse view. Use **View** to change the cover size, album order and how albums open. Album and track selections use the same actions and context menu as the song list.
 
 ## Music library
 
@@ -47,7 +68,8 @@ The search box filters the current browse view. Use **View** to change the cover
 - **Smart playlists** in the library, with match-any or match-all rules, sorting and limits. Supported iTunes smart playlists can be imported and synced as live smart playlists on the iPod.
 - Playlists, smart playlists and the podcasts list in a sidebar. On-The-Go playlists are shown, and saved as regular playlists on the next database write.
 - Album art for the selected or playing song.
-- Plays songs directly from the iPod, with play/pause, previous/next, seeking and volume.
+- Plays songs from the library or directly from the iPod, with play/pause, previous/next, seeking, volume, shuffle and repeat. The **Controls** menu has all of these, plus **Play Recent** and **Go to Current Song** (Ctrl+L).
+- **Up Next:** the queue button opens what's playing next, what played before, and the playing song's lyrics when they're saved in the file.
 - **Possible Duplicates** lists songs with matching artist and title and lengths within three seconds. Different numbered positions on the same album are treated as different versions.
 - In the library's **Possible Duplicates** list, choose **Edit → Remove Extra Copies…** to review groups, choose which copy to keep, and move the extras to the Recycle Bin. mamPod combines listening stats and transfers playlist entries and iPod links to the copy you keep.
 - **Remove from Library** keeps files on disk and skips them on future scans. Explicitly adding the files or their folder restores them to the library.

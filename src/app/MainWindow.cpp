@@ -235,7 +235,10 @@ MainWindow::MainWindow(QWidget* parent)
     buildUi();
     connect(&m_browseSettings, &BrowseSettings::changed, this, &MainWindow::rebuildSidebar);
     m_updateChecker = new UpdateChecker(this);
-    QTimer::singleShot(4000, this, [this] { checkForUpdates(false); });
+    // Wait a moment after startup. Tests shorten the wait.
+    bool delayOk = false;
+    const int updateDelayMs = qEnvironmentVariableIntValue("MAMPOD_UPDATE_CHECK_DELAY_MS", &delayOk);
+    QTimer::singleShot(delayOk ? updateDelayMs : 4000, this, [this] { checkForUpdates(false); });
     connectSession();
     connectLibrary();
     m_library->moveToThread(m_libraryThread);

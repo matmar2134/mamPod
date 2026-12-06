@@ -187,8 +187,11 @@ private Q_SLOTS:
         QVERIFY(doubleAlbum.compilation);
 
         QCOMPARE(server.requests.size(), 5);
+        // Requests are sent at least 1 s apart. They're timed on arrival, and
+        // under load (tests run in parallel) one can arrive late and shorten
+        // the next gap, so allow some slack. Without pacing, gaps are ~0 ms.
         for (int i = 1; i < server.requests.size(); ++i)
-            QVERIFY(server.requests.at(i).time - server.requests.at(i - 1).time >= 980);
+            QVERIFY(server.requests.at(i).time - server.requests.at(i - 1).time >= 750);
         const QUrlQuery query(QUrl::fromEncoded(server.requests.at(1).target));
         QCOMPARE(query.queryItemValue("query", QUrl::FullyDecoded), QString("release:\"Album\" AND artist:\"A\\+\""));
         QCOMPARE(query.queryItemValue("limit"), QString("15"));

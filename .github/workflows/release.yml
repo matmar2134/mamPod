@@ -1,8 +1,10 @@
 # Continuous delivery for mamPod.
 #
 # On every merge to `main`:
-#   1. test        - the full CI build and tests
-#   2. package     - builds the Windows package: an installer (.msi) and a zip
+#   1. test        - the full CI build and tests. It uploads the tested
+#                    dist/mamPod folder, so the release ships exactly what
+#                    was tested.
+#   2. package     - turns that folder into an installer (.msi) and a zip
 #   3. staging     - publishes it as the "staging" pre-release (replaced on
 #                    every merge), for testers
 #   4. production  - publishes it as release v<version>. This job uses the
@@ -32,6 +34,8 @@ concurrency:
 jobs:
   test:
     uses: ./.github/workflows/ci.yml
+    with:
+      upload-package: true
 
   package:
     name: Package (Windows)
@@ -45,54 +49,23 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       zip: ${{ steps.zip.outputs.name }}
       msi: ${{ steps.msi.outputs.name }}
-    defaults:
-      run:
-        shell: msys2 {0}
     steps:
+      # Only the scripts and installer files are needed; the app is built.
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
 
-      - uses: msys2/setup-msys2@v2
+      - name: Download the tested package
+        uses: actions/download-artifact@v4
         with:
-          msystem: UCRT64
-          update: true
-          cache: true
-          install: >-
-            curl
-            git
-            make
-            mingw-w64-ucrt-x86_64-toolchain
-            mingw-w64-ucrt-x86_64-cmake
-            mingw-w64-ucrt-x86_64-ninja
-            mingw-w64-ucrt-x86_64-nasm
-            mingw-w64-ucrt-x86_64-pkgconf
-            mingw-w64-ucrt-x86_64-qt6-base
-            mingw-w64-ucrt-x86_64-qt6-tools
-            mingw-w64-ucrt-x86_64-qt6-multimedia
-            mingw-w64-ucrt-x86_64-glib2
-            mingw-w64-ucrt-x86_64-gdk-pixbuf2
-            mingw-w64-ucrt-x86_64-libplist
-            mingw-w64-ucrt-x86_64-libxml2
-            mingw-w64-ucrt-x86_64-sqlite3
-            mingw-w64-ucrt-x86_64-zlib
-            mingw-w64-ucrt-x86_64-taglib
-
-      - name: Cache slim FFmpeg
-        uses: actions/cache@v4
-        with:
-          path: build/ffmpeg
-          key: ffmpeg-ucrt64-${{ hashFiles('scripts/build-ffmpeg.sh') }}
+          name: mamPod-dist
+          path: dist/mamPod
 
       - name: Read the version from CMakeLists.txt
         id: version
+        shell: bash
         run: |
           version=$(sed -n 's/^ *VERSION \([0-9][0-9.]*\)$/\1/p' CMakeLists.txt | head -1)
           test -n "$version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Build the self-contained package
-        run: ./scripts/deploy-windows.sh
 
       - name: Check whether this version needs signing
         id: signing

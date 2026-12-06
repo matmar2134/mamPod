@@ -3,7 +3,8 @@
 # Runs on every pull request; branch protection on `main` requires
 # "Build and test (Windows)" to pass before a pull request can be merged.
 # The release workflow reuses this workflow, so every published build is
-# tested too.
+# tested too. It sets `upload-package`, and then packages the tested
+# dist/mamPod folder instead of building it again.
 #
 # mamPod is only released for Windows. The Linux job keeps the shared code
 # portable: it builds everything and runs the same tests on Fedora, whose
@@ -13,6 +14,11 @@ name: CI
 on:
   pull_request:
   workflow_call:
+    inputs:
+      upload-package:
+        description: Upload the tested dist/mamPod folder as the "mamPod-dist" artifact
+        type: boolean
+        default: false
   workflow_dispatch:
 
 permissions:
@@ -79,12 +85,23 @@ jobs:
           MAMPOD_REQUIRE_FFMPEG: "1"
         run: |
           export MAMPOD_FFMPEG="$(cygpath -m "$PWD/dist/mamPod/ffmpeg.exe")"
-          ctest --test-dir build --output-on-failure --no-tests=error
+          # Each test has its own data folder, so they can run in parallel.
+          ctest --test-dir build --output-on-failure --no-tests=error --parallel 4
           echo "FIXTURE_FFMPEG=$(cygpath -m "$(command -v ffmpeg)")" >> "$GITHUB_ENV"
 
       - name: Check startup and playback with a clean PATH
         shell: pwsh
         run: ./scripts/check-windows-package.ps1 -FixtureFfmpeg $env:FIXTURE_FFMPEG
+
+      - name: Upload the tested package for the release
+        if: inputs.upload-package
+        uses: actions/upload-artifact@v4
+        with:
+          name: mamPod-dist
+          path: dist/mamPod
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Show test results
         if: always()
@@ -118,7 +135,7 @@ jobs:
       - name: Run tests
         env:
           MAMPOD_REQUIRE_FFMPEG: "1"
-        run: ctest --test-dir build --output-on-failure --no-tests=error
+        run: ctest --test-dir build --output-on-failure --no-tests=error --parallel 4
 
       - name: Show test results
         if: always()

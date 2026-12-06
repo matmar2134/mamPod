@@ -1070,6 +1070,10 @@ void UiTest::editsTableCellsAndReopens() {
     QVERIFY(!table->editTriggers().testFlag(QAbstractItemView::DoubleClicked));
     table->setFocus();
     const auto index = [model](int column) { return model->index(0, column); };
+    // Songs show up before the window has finished opening the iPod; editing
+    // turns on once it's no longer busy (slower when tests run in parallel).
+    const auto editable = [&](int column) { return index(column).flags().testFlag(Qt::ItemIsEditable); };
+    QTRY_VERIFY(editable(TrackTableModel::Title));
     table->setCurrentIndex(index(TrackTableModel::Title));
     const QVariant id = table->currentIndex().data(TrackTableModel::TrackIdRole);
     QTest::keyClick(table, Qt::Key_F2);
@@ -1079,6 +1083,7 @@ void UiTest::editsTableCellsAndReopens() {
     QTest::keyClick(editor, Qt::Key_Return);
     QTRY_COMPARE(index(TrackTableModel::Title).data().toString(), QStringLiteral("Edited title"));
 
+    QTRY_VERIFY(editable(TrackTableModel::Rating));
     table->setCurrentIndex(index(TrackTableModel::Rating));
     QTest::keyClick(table, Qt::Key_F2);
     auto* rating = table->findChild<QSpinBox*>();
@@ -1123,6 +1128,9 @@ void UiTest::keepsSelectionAndRatesWithStars() {
     // Click the third star: rating 3, and the song stays selected where it was.
     auto clickStar = [&](int star) {
         const int r = table->currentIndex().row();
+        // Ratings can't be changed while the window is still opening the
+        // iPod or saving the last change (slower when tests run in parallel).
+        QTRY_VERIFY(model->index(r, TrackTableModel::Rating).flags().testFlag(Qt::ItemIsEditable));
         const QRect cell = table->visualRect(model->index(r, TrackTableModel::Rating));
         const int w = table->fontMetrics().horizontalAdvance(QChar(0x2605)) + 2;
         QTest::mouseClick(table->viewport(), Qt::LeftButton, {},

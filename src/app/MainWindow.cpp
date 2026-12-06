@@ -1545,7 +1545,8 @@ void MainWindow::rebuildSidebar() {
             const auto& playlist = source->playlists[index];
             const auto& device = source->device;
             const bool master = playlist.kind == Playlist::Kind::Master;
-            auto* item = new QListWidgetItem(indent ? QStringLiteral("    ") + text : text, m_playlists);
+            auto* item = new QListWidgetItem(text, m_playlists);
+            item->setData(PlaylistSidebar::DeviceChildRole, indent);
             item->setData(PlaylistSidebar::IconRole, static_cast<int>(icon));
             item->setData(PlaylistSidebar::PlaylistIndexRole, index);
             item->setData(PlaylistSidebar::PlaylistIdRole, QVariant::fromValue(playlist.id));

@@ -186,7 +186,7 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
     m_header->setSpacing(padding);
     m_cover->setFixedSize(m_coverSize, m_coverSize);
     m_header->addWidget(m_cover, 0, Qt::AlignTop);
-    auto* info = new QVBoxLayout;
+    auto* info = m_info = new QVBoxLayout;
     info->setContentsMargins(0, 0, 0, 0);
     info->setSpacing(5);
     m_header->addLayout(info, 1);
@@ -449,10 +449,9 @@ int AlbumDetailWidget::heightForWidth(int width) const {
     const int rowHeight = trackRowHeight();
     const bool stacked = width < 500;
     const int headerWidth = qMax(1, width - 2 * padding - (stacked ? 0 : m_coverSize + padding));
-    const int infoHeight = m_title->heightForWidth(headerWidth) + m_meta->sizeHint().height()
-                         + (m_artist->isVisibleTo(this) ? m_artist->heightForWidth(headerWidth) + 5 : 0)
-                         + 2 * (fontMetrics().height() + 12) + 15
-                         + (width < 340 ? fontMetrics().height() + 12 : 0);
+    // Ask the layout itself, so wrapped titles and the artist line count exactly.
+    const int infoHeight = m_info->hasHeightForWidth() ? m_info->heightForWidth(headerWidth)
+                                                       : m_info->sizeHint().height();
     const int header = stacked ? m_coverSize + padding + infoHeight : qMax(m_coverSize, infoHeight);
     return header + 3 * padding + rows * rowHeight;
 }

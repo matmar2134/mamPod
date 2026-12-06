@@ -7,6 +7,7 @@
 #include <QWidget>
 
 class QBoxLayout;
+class QVBoxLayout;
 class QGridLayout;
 class QLabel;
 class QPushButton;
@@ -66,6 +67,7 @@ private:
     QPushButton* m_add;
     TrackList* m_tracks;
     QBoxLayout* m_header;
+    QVBoxLayout* m_info = nullptr;
     QGridLayout* m_buttons;
     bool m_buttonsWrapped = false;
 };

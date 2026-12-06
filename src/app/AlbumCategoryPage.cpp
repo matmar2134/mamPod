@@ -68,16 +68,33 @@ void AlbumCategoryPage::setAlbums(const QList<AlbumGroup>& albums, const Snapsho
         for (quint64 id : albums[i].trackIds) {
             const auto* track = tracks.value(id);
             if (!track) continue;
-            QString name = m_view == BrowseView::Genres ? track->genre.trimmed() : track->albumArtist.trimmed();
-            if (m_view == BrowseView::Artists && name.isEmpty()) name = track->artist.trimmed();
-            if (name.isEmpty()) name = m_view == BrowseView::Genres ? tr("Unknown Genre") : tr("Unknown Artist");
-            const QString key = name.toCaseFolded();
-            auto& category = m_categories[key];
-            ++category.songs;
-            if (seen.contains(key)) continue;
-            seen.insert(key);
-            if (category.name.isEmpty()) category.name = name;
-            category.albums.append(i);
+            QStringList names;
+            if (m_view == BrowseView::Genres) {
+                // A tag like "Rock; Pop; Psychedelic" lists several genres; file
+                // the song under each one.
+                const QStringList parts = track->genre.split(u';', Qt::SkipEmptyParts);
+                for (const QString& part : parts) {
+                    const QString genre = part.trimmed();
+                    if (!genre.isEmpty()) names.append(genre);
+                }
+                if (names.isEmpty()) names.append(tr("Unknown Genre"));
+            } else {
+                QString name = track->albumArtist.trimmed();
+                if (name.isEmpty()) name = track->artist.trimmed();
+                names.append(name.isEmpty() ? tr("Unknown Artist") : name);
+            }
+            QSet<QString> songKeys;
+            for (const QString& name : names) {
+                const QString key = name.toCaseFolded();
+                if (songKeys.contains(key)) continue;  // "Rock; rock" counts once
+                songKeys.insert(key);
+                auto& category = m_categories[key];
+                ++category.songs;
+                if (seen.contains(key)) continue;
+                seen.insert(key);
+                if (category.name.isEmpty()) category.name = name;
+                category.albums.append(i);
+            }
         }
     }
     filter();

@@ -363,7 +363,7 @@ void UiTest::browseLargeLibrary() {
         track.id = i + 1;
         track.album = QStringLiteral("Album %1").arg(i / 10, 4, 10, u'0');
         track.artist = QStringLiteral("Artist %1").arg(i / 100);
-        track.genre = i < 500 ? QStringLiteral("Jazz") : i < 510 ? QStringLiteral("Psychedelic") : QStringLiteral("Rock");
+        track.genre = i < 500 ? QStringLiteral("Jazz") : i < 510 ? QStringLiteral("Psychedelic; Pop") : QStringLiteral("Rock");
         track.title = QStringLiteral("Song %1").arg(i);
         track.localPath = QStringLiteral("C:/music/song%1.mp3").arg(i);
         all.trackIndexes.append(i);
@@ -444,8 +444,13 @@ void UiTest::browseLargeLibrary() {
 
     // A lone album keeps its natural height instead of stretching down the pane.
     window.resize(1600, 1000);
+    // "Psychedelic; Pop" files the album under both genres.
+    window.m_search->setText(QStringLiteral("Pop"));
+    QCOMPARE(categories->count(), 1);
+    QCOMPARE(categories->item(0)->text(), QStringLiteral("Pop (1)"));
     window.m_search->setText(QStringLiteral("Psychedelic"));
     QCOMPARE(categories->count(), 1);
+    QCOMPARE(categories->item(0)->text(), QStringLiteral("Psychedelic (1)"));
     auto* scroll = category->findChild<QScrollArea*>();
     QVERIFY(scroll);
     const auto lone = category->findChildren<AlbumDetailWidget*>();

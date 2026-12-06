@@ -1128,6 +1128,9 @@ void UiTest::keepsSelectionAndRatesWithStars() {
     // Click the third star: rating 3, and the song stays selected where it was.
     auto clickStar = [&](int star) {
         const int r = table->currentIndex().row();
+        // Ratings can't be changed while the window is still opening the
+        // iPod or saving the last change (slower when tests run in parallel).
+        QTRY_VERIFY(model->index(r, TrackTableModel::Rating).flags().testFlag(Qt::ItemIsEditable));
         const QRect cell = table->visualRect(model->index(r, TrackTableModel::Rating));
         const int w = table->fontMetrics().horizontalAdvance(QChar(0x2605)) + 2;
         QTest::mouseClick(table->viewport(), Qt::LeftButton, {},

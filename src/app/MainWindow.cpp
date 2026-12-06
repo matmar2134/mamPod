@@ -410,9 +410,9 @@ void MainWindow::buildMenus() {
     file->addAction(m_addFolderAction);
     file->addAction(m_addLibraryFolderAction);
     file->addAction(m_rescanLibraryAction);
-    m_organizeLibraryAction = file->addAction(tr("Organize Library?"), this, [this] {
+    m_organizeLibraryAction = file->addAction(tr("Organize Library…"), this, [this] {
         if (!m_librarySnapshot || m_libraryBusy || m_libraryFolders.isEmpty()) return;
-        startLibraryJob(tr("Preparing library organization?"), false);
+        startLibraryJob(tr("Preparing library organization…"), false);
         QMetaObject::invokeMethod(m_library, &LibrarySession::previewOrganization);
     });
     file->addAction(m_importITunesAction);
@@ -1067,7 +1067,7 @@ void MainWindow::connectLibrary() {
         QStringList paths;
         paths.reserve(moves.size());
         for (const LibraryMove& move : moves)
-            paths << tr("%1 ? %2").arg(QDir::toNativeSeparators(move.source), QDir::toNativeSeparators(move.target));
+            paths << tr("%1 → %2").arg(QDir::toNativeSeparators(move.source), QDir::toNativeSeparators(move.target));
         auto* list = new QPlainTextEdit(paths.join(u'\n'), &dialog);
         list->setReadOnly(true);
         list->setLineWrapMode(QPlainTextEdit::NoWrap);
@@ -1083,7 +1083,7 @@ void MainWindow::connectLibrary() {
         const bool confirmed = dialog.exec() == QDialog::Accepted;
         finishLibraryJob();
         if (confirmed) {
-            startLibraryJob(tr("Organizing library?"));
+            startLibraryJob(tr("Organizing library…"));
             QMetaObject::invokeMethod(m_library, [session = m_library, moves] { session->organizeLibrary(moves); });
         } else {
             planSyncOnConnect();

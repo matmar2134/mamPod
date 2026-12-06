@@ -147,7 +147,7 @@ void UiTest::previewsLibraryOrganizationBeforeMoving() {
     QAction* action = nullptr;
     for (QMenu* menu : window.menuBar()->findChildren<QMenu*>()) {
         for (QAction* candidate : menu->actions()) {
-            if (candidate->text() == QStringLiteral("Organize Library?")) action = candidate;
+            if (candidate->text() == QStringLiteral(u"Organize Library…")) action = candidate;
         }
     }
     QVERIFY(action);

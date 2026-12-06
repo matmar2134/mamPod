@@ -885,7 +885,7 @@ int LibrarySession::organizeFiles(const QList<LibraryMove>& moves, QStringList& 
         if (m_cancel) break;
         Q_EMIT progress(message, done++, moves.size());
         auto warn = [&](const QString& error) {
-            failures << tr("%1 ? %2: %3").arg(QDir::toNativeSeparators(move.source),
+            failures << tr("%1 → %2: %3").arg(QDir::toNativeSeparators(move.source),
                                              QDir::toNativeSeparators(move.target), error);
         };
         const QFileInfo before(move.source);

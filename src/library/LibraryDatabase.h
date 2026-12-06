@@ -63,6 +63,7 @@ public:
     bool setVolumeGain(quint64 id, std::optional<double> gainDb);
     bool updateFromFile(quint64 id, qint64 size, qint64 modifiedMs, const AudioTags& tags);
     bool updateFileState(quint64 id, qint64 size, qint64 modifiedMs);
+    bool moveTrackFile(quint64 id, const QString& path, qint64 size, qint64 modifiedMs);
     bool setMissing(quint64 id, bool missing);
     bool removeTracks(const QList<quint64>& ids, bool exclude = false);
     bool excludedPaths(QSet<QString>& paths) const;

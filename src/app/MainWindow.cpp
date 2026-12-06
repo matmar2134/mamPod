@@ -410,6 +410,11 @@ void MainWindow::buildMenus() {
     file->addAction(m_addFolderAction);
     file->addAction(m_addLibraryFolderAction);
     file->addAction(m_rescanLibraryAction);
+    m_organizeLibraryAction = file->addAction(tr("Organize Library?"), this, [this] {
+        if (!m_librarySnapshot || m_libraryBusy || m_libraryFolders.isEmpty()) return;
+        startLibraryJob(tr("Preparing library organization?"), false);
+        QMetaObject::invokeMethod(m_library, &LibrarySession::previewOrganization);
+    });
     file->addAction(m_importITunesAction);
     file->addAction(m_importPlaylistAction);
     file->addSeparator();
@@ -1042,6 +1047,54 @@ void MainWindow::connectLibrary() {
         layout->addWidget(buttons);
         if (!details.isEmpty()) box.resize(760, 520);
         box.exec();
+        planSyncOnConnect();
+    });
+    connect(m_library, &LibrarySession::organizationPreviewed, this, [this](const QList<LibraryMove>& moves) {
+        // Keep library operations disabled while the preview is open.
+        if (m_libraryProgress) m_libraryProgress->hide();
+        if (moves.isEmpty()) {
+            finishLibraryJob();
+            QMessageBox::information(this, tr("Organize Library"), tr("No library files need to be moved."));
+            planSyncOnConnect();
+            return;
+        }
+        QDialog dialog(this);
+        dialog.setWindowTitle(tr("Organize Library"));
+        dialog.setSizeGripEnabled(true);
+        auto* layout = new QVBoxLayout(&dialog);
+        layout->addWidget(new QLabel(tr("%n file(s) will be renamed or moved on disk.", nullptr, moves.size()),
+                                     &dialog));
+        QStringList paths;
+        paths.reserve(moves.size());
+        for (const LibraryMove& move : moves)
+            paths << tr("%1 ? %2").arg(QDir::toNativeSeparators(move.source), QDir::toNativeSeparators(move.target));
+        auto* list = new QPlainTextEdit(paths.join(u'\n'), &dialog);
+        list->setReadOnly(true);
+        list->setLineWrapMode(QPlainTextEdit::NoWrap);
+        layout->addWidget(list, 1);
+        auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, &dialog);
+        auto* organize = buttons->addButton(tr("Organize"), QDialogButtonBox::AcceptRole);
+        organize->setAutoDefault(false);
+        buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        dialog.resize(760, 520);
+        const bool confirmed = dialog.exec() == QDialog::Accepted;
+        finishLibraryJob();
+        if (confirmed) {
+            startLibraryJob(tr("Organizing library?"));
+            QMetaObject::invokeMethod(m_library, [session = m_library, moves] { session->organizeLibrary(moves); });
+        } else {
+            planSyncOnConnect();
+        }
+    });
+    connect(m_library, &LibrarySession::libraryOrganized, this, [this](const ChangeResult& result,
+                                                                         const SnapshotPtr& snapshot) {
+        if (snapshot) showSnapshot(snapshot);
+        finishLibraryJob();
+        showResultDetails(this, tr("Organize Library"), result.message, result.warnings,
+                          result.ok ? QMessageBox::Information : QMessageBox::Warning);
         planSyncOnConnect();
     });
     connect(m_library, &LibrarySession::duplicatesRemoved, this, [this](const ChangeResult& result,
@@ -1825,6 +1878,7 @@ void MainWindow::updateActions() {
     m_addFolderAction->setVisible(!library);
     m_addLibraryFolderAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
     m_rescanLibraryAction->setEnabled(m_librarySnapshot && !m_libraryBusy && !m_libraryFolders.isEmpty());
+    m_organizeLibraryAction->setEnabled(m_rescanLibraryAction->isEnabled());
     m_importITunesAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
     m_importPlaylistAction->setEnabled(m_librarySnapshot && !m_libraryBusy);
     const bool selected = songsActive ? m_table->selectionModel()->hasSelection() : !selectedTracks().isEmpty();
@@ -1964,8 +2018,9 @@ void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, co
         if (snapshot != m_librarySnapshot || m_libraryBusy || !snapshot->device.canWrite) return;
         m_libraryCoverEdits = artworkEdits();
         startLibraryJob(description, !changes.addFiles.isEmpty());
-        QMetaObject::invokeMethod(m_library, [s = m_library, changes, description] {
-            s->applyChanges(changes, description);
+        const bool organize = Preferences::load().organizeLibrary;
+        QMetaObject::invokeMethod(m_library, [s = m_library, changes, description, organize] {
+            s->applyChanges(changes, description, organize);
         });
         return;
     }

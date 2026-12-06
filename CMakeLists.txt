@@ -94,6 +94,7 @@ add_library(mampod_core STATIC
   src/library/Exporter.cpp
   src/library/Exporter.h
   src/library/LibraryDatabase.cpp
+  src/library/LibraryOrganizer.cpp
   src/library/LibraryDatabase.h
   src/library/SyncPlan.cpp
   src/library/SyncPlan.h

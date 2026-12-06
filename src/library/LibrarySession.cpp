@@ -854,7 +854,102 @@ void LibrarySession::removeExtraCopies(const QList<DuplicateRemoval>& groups) {
     Q_EMIT duplicatesRemoved(result, m_snapshot);
 }
 
-void LibrarySession::applyChanges(const ChangeSet& changes, const QString& description) {
+QList<LibraryMove> LibrarySession::organizationPlan(const IpodSnapshot& snapshot, const QSet<quint64>* ids) const {
+    const QStringList folders = m_db->folders();
+    if (folders.isEmpty()) return {};
+    QSet<QString> occupied;
+    for (const Track& track : snapshot.tracks) {
+        if (!track.localPath.isEmpty()) occupied.insert(LibraryDatabase::pathKey(track.localPath));
+    }
+    QList<LibraryMove> moves;
+    for (const Track& track : snapshot.tracks) {
+        if (m_cancel) return {};
+        if (ids && !ids->contains(track.id)) continue;
+        const LibraryMove move = LibraryOrganizer::planMove(track, folders, occupied);
+        if (move.id != 0) moves << move;
+    }
+    return moves;
+}
+
+void LibrarySession::previewOrganization() {
+    m_cancel = false;
+    Q_EMIT organizationPreviewed(m_db && m_snapshot ? organizationPlan(*m_snapshot) : QList<LibraryMove>{});
+}
+
+int LibrarySession::organizeFiles(const QList<LibraryMove>& moves, QStringList& failures) {
+    const QStringList roots = m_db->folders();
+    const QString message = tr("Organizing library files");
+    int done = 0;
+    int moved = 0;
+    for (const LibraryMove& move : moves) {
+        if (m_cancel) break;
+        Q_EMIT progress(message, done++, moves.size());
+        auto warn = [&](const QString& error) {
+            failures << tr("%1 ? %2: %3").arg(QDir::toNativeSeparators(move.source),
+                                             QDir::toNativeSeparators(move.target), error);
+        };
+        const QFileInfo before(move.source);
+        if (m_db->trackPath(move.id) != move.source || !before.isFile() || !roots.contains(move.root) ||
+            !LibraryOrganizer::isSafePath(move.root, move.source) ||
+            !LibraryOrganizer::isSafePath(move.root, move.target)) {
+            warn(tr("The source or destination is no longer available in the library folder."));
+            continue;
+        }
+        const qint64 oldSize = before.size();
+        const qint64 oldModified = before.lastModified().toMSecsSinceEpoch();
+        if (!m_db->transaction()) {
+            warn(m_db->lastError());
+            continue;
+        }
+        QString error;
+        const QString targetFolder = QFileInfo(move.target).absolutePath();
+        if (!QDir().mkpath(targetFolder) || !LibraryOrganizer::isSafePath(move.root, move.target) ||
+            !LibraryOrganizer::renameFile(move.source, move.target, error)) {
+            m_db->rollback();
+            warn(error.isEmpty() ? tr("Could not create or use the destination folder.") : error);
+            continue;
+        }
+
+        const QFileInfo after(move.target);
+        const qint64 size = after.size();
+        const qint64 modified = after.lastModified().toMSecsSinceEpoch();
+        if (!m_db->moveTrackFile(move.id, move.target, size, modified) ||
+            !m_db->advanceSyncSources(move.id, oldSize, oldModified, size, modified, false) ||
+            !m_db->commit()) {
+            error = m_db->lastError();
+            m_db->rollback();
+            QString restoreError;
+            if (!LibraryOrganizer::renameFile(move.target, move.source, restoreError))
+                error += u' ' + tr("The file could not be restored from its destination: %1").arg(restoreError);
+            warn(error);
+            continue;
+        }
+        ++moved;
+        LibraryOrganizer::removeEmptyParents(move.root, move.source);
+    }
+    if (!moves.isEmpty()) Q_EMIT progress(message, done, moves.size());
+    return moved;
+}
+
+void LibrarySession::organizeLibrary(const QList<LibraryMove>& moves) {
+    m_cancel = false;
+    ChangeResult result;
+    if (m_db) {
+        const int moved = organizeFiles(moves, result.warnings);
+        result.ok = result.warnings.isEmpty();
+        result.message = tr("%1 moved.").arg(plural(moved, "file", "files"));
+        if (m_cancel) result.message += u' ' + tr("Organization stopped.");
+        if (!result.warnings.isEmpty())
+            result.message += u' ' + tr("%1 could not be organized.")
+                                        .arg(plural(result.warnings.size(), "file", "files"));
+        publish();
+    } else {
+        result.message = tr("The library is not open.");
+    }
+    Q_EMIT libraryOrganized(result, m_snapshot);
+}
+
+void LibrarySession::applyChanges(const ChangeSet& changes, const QString& description, bool organize) {
     Q_UNUSED(description)
     m_cancel = false;
     ChangeResult result;
@@ -885,6 +980,7 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
 
     // 2. Edits: into the files first, then the library.
     int edited = 0;
+    QSet<quint64> organizeIds;
     int totalEdits = 0;
     for (const TrackEdit& edit : changes.edits) totalEdits += static_cast<int>(edit.trackIds.size());
     for (const TrackEdit& edit : changes.edits) {
@@ -892,6 +988,11 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
         fileFields.remove(TrackField::Rating);
         const bool artworkChanged = !edit.artworkFile.isEmpty() || edit.removeArtwork;
         const bool touchesFile = !fileFields.isEmpty() || artworkChanged;
+        const bool affectsPath = organize &&
+            (fileFields.contains(TrackField::Artist) || fileFields.contains(TrackField::AlbumArtist) ||
+             fileFields.contains(TrackField::Album) || fileFields.contains(TrackField::Title) ||
+             fileFields.contains(TrackField::TrackNumber) || fileFields.contains(TrackField::DiscNumber) ||
+             fileFields.contains(TrackField::DiscCount) || fileFields.contains(TrackField::Compilation));
         for (quint64 id : edit.trackIds) {
             if (m_cancel) break;
             const QString path = QDir::toNativeSeparators(m_db->trackPath(id));
@@ -927,6 +1028,7 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
                         m_db->rollback();
                         return fail();
                     }
+                    if (affectsPath) organizeIds.insert(id);
                     ++edited;
                     continue;
                 }
@@ -935,6 +1037,10 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
             if (!m_db->editTrack(id, dbFields)) return fail();
             ++edited;
         }
+    }
+
+    if (!organizeIds.isEmpty() && !m_cancel) {
+        organizeFiles(organizationPlan(m_db->snapshot(), &organizeIds), result.warnings);
     }
 
     // 3. Add files to the library.

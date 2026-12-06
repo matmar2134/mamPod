@@ -4,6 +4,7 @@
 #include "FakeIpod.h"
 
 #include "device/DeviceSession.h"
+#include "library/LibraryDatabase.h"
 #include "library/LibrarySession.h"
 
 #include "app/MainWindow.h"
@@ -47,6 +48,7 @@
 #include <QPushButton>
 #include <QProgressBar>
 #include <QProgressDialog>
+#include <QPlainTextEdit>
 #include <QRadioButton>
 #include <QScopeGuard>
 #include <QSettings>
@@ -77,6 +79,8 @@ class UiTest : public QObject {
 
 private Q_SLOTS:
     void initTestCase();
+    void libraryOrganizationDefaultsOff();
+    void previewsLibraryOrganizationBeforeMoving();
     void playbackQueue();
     void playbackControlsAndPlaylist();
     void browseNavigation();
@@ -109,6 +113,84 @@ private Q_SLOTS:
 private:
     QTemporaryDir m_tmp;
 };
+
+void UiTest::libraryOrganizationDefaultsOff() {
+    QVERIFY(!QSettings().contains(QStringLiteral("library/organize")));
+    QVERIFY(!Preferences{}.organizeLibrary);
+    QVERIFY(!Preferences::load().organizeLibrary);
+}
+
+void UiTest::previewsLibraryOrganizationBeforeMoving() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QByteArray previousData = qgetenv("MAMPOD_DATA_DIR");
+    qputenv("MAMPOD_DATA_DIR", tmp.path().toUtf8());
+    const auto restore = qScopeGuard([&] { qputenv("MAMPOD_DATA_DIR", previousData); });
+    const QString root = tmp.filePath(QStringLiteral("music"));
+    QVERIFY(QDir().mkpath(root));
+    const QString source = root + QStringLiteral("/original.mp3");
+    const QString target = root + QStringLiteral("/Artist/Album/Song.mp3");
+    QString error;
+    const QStringList audioArgs = {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                  QStringLiteral("sine=duration=1"), QStringLiteral("-metadata"),
+                                  QStringLiteral("title=Song"), QStringLiteral("-metadata"),
+                                  QStringLiteral("artist=Artist"), QStringLiteral("-metadata"),
+                                  QStringLiteral("album=Album")};
+    QVERIFY2(test::makeAudio(source, audioArgs, &error), qPrintable(error));
+    {
+        LibraryDatabase db;
+        QVERIFY2(db.open(LibrarySession::defaultPath(), &error), qPrintable(error));
+        QVERIFY(db.addFolder(root, &error));
+    }
+    MainWindow window;
+    window.show();
+    QAction* action = nullptr;
+    for (QMenu* menu : window.menuBar()->findChildren<QMenu*>()) {
+        for (QAction* candidate : menu->actions()) {
+            if (candidate->text() == QStringLiteral("Organize Library?")) action = candidate;
+        }
+    }
+    QVERIFY(action);
+    QTRY_VERIFY(action->isEnabled());
+
+    bool confirm = false;
+    int previews = 0;
+    int summaries = 0;
+    bool sawPaths = false;
+    bool movedBeforeConfirmation = false;
+    QTimer respond;
+    connect(&respond, &QTimer::timeout, &window, [&] {
+        auto* dialog = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!dialog || dialog->windowTitle() != QStringLiteral("Organize Library")) return;
+        if (auto* summary = qobject_cast<QMessageBox*>(dialog)) {
+            ++summaries;
+            summary->accept();
+        } else {
+            ++previews;
+            const auto* list = dialog->findChild<QPlainTextEdit*>();
+            sawPaths = list && list->toPlainText().contains(QDir::toNativeSeparators(source)) &&
+                       list->toPlainText().contains(QDir::toNativeSeparators(target));
+            movedBeforeConfirmation |= !QFile::exists(source) || QFile::exists(target);
+            confirm ? dialog->accept() : dialog->reject();
+        }
+    });
+    respond.start(20);
+    action->trigger();
+    QTRY_COMPARE(previews, 1);
+    QVERIFY(sawPaths);
+    QVERIFY(!movedBeforeConfirmation);
+    QVERIFY(QFile::exists(source));
+    QVERIFY(!QFile::exists(target));
+    QTRY_VERIFY(action->isEnabled());
+    confirm = true;
+    action->trigger();
+    QTRY_COMPARE(summaries, 1);
+    QCOMPARE(previews, 2);
+    QVERIFY(sawPaths);
+    QVERIFY(!movedBeforeConfirmation);
+    QVERIFY(!QFile::exists(source));
+    QVERIFY(QFile::exists(target));
+}
 
 void UiTest::initTestCase() {
     QVERIFY(m_tmp.isValid());

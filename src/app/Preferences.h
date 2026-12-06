@@ -21,6 +21,7 @@ struct Preferences {
     QString accent;                // color name, empty = system default
     AddOptions addOptions;
     bool checkForUpdatesAutomatically = true;
+    bool organizeLibrary = false;
 
     static Preferences load();
     void save() const;
@@ -49,6 +50,7 @@ private:
     QCheckBox* m_soundCheck;
     QSpinBox* m_threads;
     QCheckBox* m_checkForUpdates;
+    QCheckBox* m_organizeLibrary = nullptr;
     QList<QPair<BrowseView, QCheckBox*>> m_visibleViews;
     QComboBox* m_navigation;
     QComboBox* m_albumOpen;

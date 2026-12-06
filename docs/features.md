@@ -13,6 +13,7 @@ The search box filters the current browse view. Use **View** to change the cover
 - Browse, search, play and edit the music on your computer, with playlists and album art.
 - Add library folders and scan them in the background. Songs appear as the scan runs. Rescans read new and changed files, and keep missing songs visible in grey.
 - Import songs, playlists, ratings and play history from an iTunes Library XML export, or import M3U, M3U8 and PLS playlist files.
+- **File ? Organize Library?** previews moves into artist and album folders before renaming files. **Keep library folder organized** in Preferences applies the layout after tag edits and is off by default.
 - Edits to song tags are saved in the music files. Library ratings stay in mamPod's database. Removing songs from the library leaves their files on disk.
 - Copy library songs to the iPod or to one of its playlists, from the sidebar or the Edit menu. A song that's already on the iPod goes into the playlist without being copied again.
 

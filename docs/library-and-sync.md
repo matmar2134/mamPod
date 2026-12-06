@@ -60,6 +60,8 @@ Main tables (simplified):
 - Re-scans compare size and modification time and only read changed files, so a re-scan of an unchanged 20,000-song library takes seconds.
 - Re-scan happens at startup and on demand. Live watching of folders (`QFileSystemWatcher` and its Windows limits) can come later.
 - Missing files are marked "missing" (shown greyed out), not deleted, so a disconnected external drive doesn't empty the library.
+- **File ? Organize Library?** previews moves within each configured library folder. Songs go under the album artist and album, with track numbers in filenames. Compilations go under **Various Artists**, and filename conflicts get numbered suffixes. Only empty source folders are removed, so sidecar files stay in place.
+- **Keep library folder organized** in Preferences is off by default. Turn it on to organize files after edits to tags used in the path. Scans and file additions leave paths as they are. Moves preserve the song ID, stats, playlist membership and iPod sync links.
 - **Remove from Library** leaves the files on disk and records their paths so future scans skip them. Explicit additions, including file and folder drops and playlist or iTunes imports, can bring those songs back.
 
 ### Possible Duplicates

@@ -11,6 +11,10 @@
 #                    project(VERSION ...) in CMakeLists.txt and must be new.
 #                    Merges that don't raise the version skip this job, so
 #                    they never wait for an approval or hold up the next run.
+#
+# SignPath is optional. Once SIGNPATH_ORGANIZATION_ID and SIGNPATH_API_TOKEN
+# are configured, new versions sign the app binaries before packaging and
+# the MSI afterward. Each signing request requires approval in SignPath.
 name: Release
 
 on:
@@ -33,7 +37,10 @@ jobs:
     name: Package (Windows)
     needs: test
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' && 120 || 60 }}
+    permissions:
+      actions: read
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
       zip: ${{ steps.zip.outputs.name }}
@@ -87,6 +94,57 @@ jobs:
       - name: Build the self-contained package
         run: ./scripts/deploy-windows.sh
 
+      - name: Check whether this version needs signing
+        id: signing
+        if: vars.SIGNPATH_ORGANIZATION_ID != ''
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $response = Invoke-WebRequest -SkipHttpErrorCheck `
+            -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/releases/tags/v${{ steps.version.outputs.version }}" `
+            -Headers @{ Authorization = "Bearer $env:GH_TOKEN" }
+          switch ([int]$response.StatusCode) {
+            200 { 'needed=false' >> $env:GITHUB_OUTPUT }
+            404 { 'needed=true' >> $env:GITHUB_OUTPUT }
+            default { throw "Release lookup returned HTTP $($response.StatusCode)" }
+          }
+
+      - name: Upload app files for signing
+        id: unsigned-app
+        if: steps.signing.outputs.needed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-app
+          path: dist/mamPod
+          include-hidden-files: true
+          if-no-files-found: error
+
+      - name: Sign the app binaries
+        if: steps.signing.outputs.needed == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'mamPod' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: app
+          github-artifact-id: ${{ steps.unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: dist/signed-mamPod
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+
+      - name: Replace the app package with the signed output
+        if: steps.signing.outputs.needed == 'true'
+        shell: pwsh
+        run: |
+          $dist = (Resolve-Path -LiteralPath dist).Path
+          $unsigned = Join-Path $dist 'mamPod'
+          $signed = Join-Path $dist 'signed-mamPod'
+          Get-Item -LiteralPath "$signed/mamPod.exe", "$signed/libgpod.dll" | Out-Null
+          Rename-Item -LiteralPath $unsigned -NewName 'unsigned-mamPod'
+          Move-Item -LiteralPath $signed -Destination $unsigned
+
       # 7-Zip is installed on the runner but not visible inside the MSYS2
       # shell, so this step runs in PowerShell.
       - name: Zip it
@@ -109,6 +167,36 @@ jobs:
           $name = "mamPod-${{ steps.version.outputs.version }}-windows-x64.msi"
           ./scripts/build-msi.ps1 -Version "${{ steps.version.outputs.version }}" -Output $name
           "name=$name" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Upload the installer for signing
+        id: unsigned-msi
+        if: steps.signing.outputs.needed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-msi
+          path: ${{ steps.msi.outputs.name }}
+          if-no-files-found: error
+
+      - name: Sign the installer
+        if: steps.signing.outputs.needed == 'true'
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'mamPod' }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG || 'release-signing' }}
+          artifact-configuration-slug: msi
+          github-artifact-id: ${{ steps.unsigned-msi.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: dist/signed-msi
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+
+      - name: Replace the installer with the signed output
+        if: steps.signing.outputs.needed == 'true'
+        shell: pwsh
+        env:
+          MSI_NAME: ${{ steps.msi.outputs.name }}
+        run: Move-Item -LiteralPath "dist/signed-msi/$env:MSI_NAME" -Destination $env:MSI_NAME -Force
 
       - uses: actions/upload-artifact@v4
         with:
@@ -194,12 +282,12 @@ jobs:
           cat > notes.md <<EOF
           ## Install
 
-          1. Download \`${{ needs.package.outputs.msi }}\` below and run it. Windows may warn that the installer is from an unknown publisher, because it is not code-signed yet: choose **More info -> Run anyway**.
+          1. Download \`${{ needs.package.outputs.msi }}\` below and run it. If Windows warns that the installer is from an unknown publisher, choose **More info -> Run anyway**.
           2. Start mamPod from the Start menu.
 
           No installer wanted? Download \`${{ needs.package.outputs.zip }}\` instead, unzip it anywhere, and run \`mamPod\\mamPod.exe\`.
 
-          Windows 10 or 11 (64-bit). No iTunes or drivers needed. On Windows 11 with **Smart App Control** turned on, Windows refuses to run mamPod until it is code-signed: see Troubleshooting in the README.
+          Windows 10 or 11 (64-bit). No iTunes or drivers needed. If **Smart App Control** blocks an unsigned build, see Troubleshooting in the README.
 
           Third-party licenses and the versions of every bundled component are in the \`licenses\` folder of the download.
           EOF

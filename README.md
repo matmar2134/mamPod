@@ -9,6 +9,25 @@ mamPod manages the music, playlists and song info on classic-style iPods (classi
 
 > **Status: early development, Windows only.** mamPod hasn't been widely tested yet. It backs up the iPod's database before every change, but keep your own copy of your music too.
 
+![mamPod's album view, with an album open below its row and the playing song in the sidebar](docs/images/albums.png)
+
+<details>
+<summary><b>More screenshots</b></summary>
+
+Browsing albums and playing one. Click the small cover to make it large:
+
+![Opening albums and playing one](docs/images/browsing.gif)
+
+Artists, with every album and its songs:
+
+![The Artists view](docs/images/artists.png)
+
+An iPod's summary, with its sync options, backups and storage:
+
+![The iPod summary page](docs/images/ipod-summary.png)
+
+</details>
+
 ## Getting started
 
 You need Windows 10 or 11 (64-bit). The iPod must show up as a drive in Windows. No iTunes or drivers are needed.

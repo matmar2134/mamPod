@@ -523,6 +523,20 @@ bool LibraryDatabase::updateFileState(quint64 id, qint64 size, qint64 modifiedMs
     return false;
 }
 
+bool LibraryDatabase::moveTrackFile(quint64 id, const QString& path, qint64 size, qint64 modifiedMs) {
+    QSqlQuery q(QSqlDatabase::database(m_connection));
+    q.prepare(QStringLiteral("UPDATE tracks SET path = ?, path_key = ?, size = ?, modified_ms = ?, missing = 0 "
+                             "WHERE id = ?"));
+    q.addBindValue(normalizePath(path));
+    q.addBindValue(pathKey(path));
+    q.addBindValue(size);
+    q.addBindValue(modifiedMs);
+    q.addBindValue(id);
+    if (q.exec()) return true;
+    m_lastError = q.lastError().text();
+    return false;
+}
+
 bool LibraryDatabase::setMissing(quint64 id, bool missing) {
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.prepare(QStringLiteral("UPDATE tracks SET missing = ? WHERE id = ?"));

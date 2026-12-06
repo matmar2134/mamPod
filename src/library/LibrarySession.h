@@ -1,6 +1,7 @@
 #pragma once
 
 #include "device/ChangeSet.h"
+#include "library/LibraryOrganizer.h"
 #include "library/SyncPlan.h"
 #include "library/Track.h"
 
@@ -95,7 +96,9 @@ public Q_SLOTS:
 
     void removeExtraCopies(const QList<mampod::DuplicateRemoval>& groups);
     void requestArtwork(quint64 trackId, int size);
-    void applyChanges(const mampod::ChangeSet& changes, const QString& description);
+    void applyChanges(const mampod::ChangeSet& changes, const QString& description, bool organize = false);
+    void previewOrganization();
+    void organizeLibrary(const QList<mampod::LibraryMove>& moves);
 
     AddOptions deviceAddOptions(const QString& deviceKey, const AddOptions& options) const;
     bool importDeviceStats(const mampod::SnapshotPtr& ipod);
@@ -116,6 +119,8 @@ Q_SIGNALS:
     void scanFinished(const mampod::LibraryScanResult& result, const mampod::SnapshotPtr& snapshot,
                       const QStringList& folders);
     void importFinished(const mampod::LibraryImportResult& result, const mampod::SnapshotPtr& snapshot);
+    void organizationPreviewed(const QList<mampod::LibraryMove>& moves);
+    void libraryOrganized(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void duplicatesRemoved(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void changesApplied(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
     void volumeAnalyzed(const mampod::ChangeResult& result, const mampod::SnapshotPtr& snapshot);
@@ -133,6 +138,8 @@ Q_SIGNALS:
 
 private:
     void publish();
+    QList<LibraryMove> organizationPlan(const IpodSnapshot& snapshot, const QSet<quint64>* ids = nullptr) const;
+    int organizeFiles(const QList<LibraryMove>& moves, QStringList& failures);
     void importFiles(const QStringList& paths, bool itunes);
 
     std::unique_ptr<LibraryDatabase> m_db;

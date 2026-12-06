@@ -9,6 +9,7 @@
 #include "library/AlbumGroups.h"
 #include "library/LibraryDatabase.h"
 #include "library/LibraryImport.h"
+#include "library/LibraryOrganizer.h"
 #include "library/LibrarySession.h"
 #include "library/PlaylistNames.h"
 #include "library/SyncPlan.h"
@@ -154,6 +155,10 @@ class LibraryTest : public QObject {
     Q_OBJECT
 private Q_SLOTS:
     void initTestCase();
+    void organizerBuildsPaths();
+    void organizerPlansCollisions();
+    void organizerMovesFilesAndKeepsHistory();
+    void organizerRunsAfterEnabledTagEdits();
     void scansAndNoticesChanges();
     void groupsSongsIntoAlbums();
     void editsAreWrittenIntoFiles();
@@ -204,6 +209,209 @@ private:
 
     QTemporaryDir m_tmp;
 };
+
+void LibraryTest::organizerBuildsPaths() {
+    Track track;
+    track.localPath = QStringLiteral("original.FLAC");
+    QCOMPARE(LibraryOrganizer::relativePath(track), QStringLiteral("Unknown Artist/Unknown Album/Unknown Title.flac"));
+    track.artist = QStringLiteral("Fallback");
+    track.album = QStringLiteral("AUX.txt. ");
+    track.title = QStringLiteral("A/B:C*D?E\\F\"G<H>I|J\x01. ");
+    track.trackNumber = 3;
+    QCOMPARE(LibraryOrganizer::relativePath(track), QStringLiteral("Fallback/_AUX.txt/03 A_B_C_D_E_F_G_H_I_J_.flac"));
+    track.albumArtist = QStringLiteral("Album Artist");
+    track.discNumber = 1;
+    track.discCount = 2;
+    QVERIFY(LibraryOrganizer::relativePath(track).startsWith(QStringLiteral("Album Artist/_AUX.txt/1-03 ")));
+    track.compilation = true;
+    track.title = QString(150, u'a');
+    const QString relative = LibraryOrganizer::relativePath(track);
+    QVERIFY(relative.startsWith(QStringLiteral("Various Artists/_AUX.txt/1-03 ")));
+    QCOMPARE(QFileInfo(relative).fileName().size(), 72);
+    QVERIFY(relative.endsWith(QStringLiteral(".flac")));
+}
+
+void LibraryTest::organizerPlansCollisions() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString root = tmp.path();
+    QVERIFY(QDir(root).mkpath(QStringLiteral("Artist/Album")));
+    const QString base = tmp.filePath(QStringLiteral("Artist/Album/01 Song.mp3"));
+    QVERIFY(writeFixture(base, "existing"));
+    Track track;
+    track.id = 1;
+    track.localPath = tmp.filePath(QStringLiteral("first.mp3"));
+    track.artist = QStringLiteral("Artist");
+    track.album = QStringLiteral("Album");
+    track.title = QStringLiteral("Song");
+    track.trackNumber = 1;
+    QSet<QString> occupied;
+    QCOMPARE(LibraryOrganizer::planMove(track, {root}, occupied).target,
+             tmp.filePath(QStringLiteral("Artist/Album/01 Song (2).mp3")));
+    track.localPath = tmp.filePath(QStringLiteral("second.mp3"));
+    QCOMPARE(LibraryOrganizer::planMove(track, {root}, occupied).target,
+             tmp.filePath(QStringLiteral("Artist/Album/01 Song (3).mp3")));
+    track.localPath = base;
+    QCOMPARE(LibraryOrganizer::planMove(track, {root}, occupied).id, quint64(0));
+    QCOMPARE(LibraryOrganizer::planMove(track, {tmp.filePath(QStringLiteral("elsewhere"))}, occupied).id, quint64(0));
+
+    const QString nested = tmp.filePath(QStringLiteral("Artist"));
+    QCOMPARE(LibraryOrganizer::planMove(track, {root, nested}, occupied).root, nested);
+}
+
+void LibraryTest::organizerMovesFilesAndKeepsHistory() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    const QString root = tmp.filePath(QStringLiteral("music"));
+    QVERIFY(QDir(root).mkpath(QStringLiteral("old/empty")));
+    QVERIFY(QDir(root).mkpath(QStringLiteral("Artist/Album")));
+    QVERIFY(QDir(root).mkpath(QStringLiteral("sidecars")));
+    const QString first = root + QStringLiteral("/old/empty/source.mp3");
+    const QString caseSource = root + QStringLiteral("/Artist/Album/case.mp3");
+    const QString sidecarSource = root + QStringLiteral("/sidecars/source.mp3");
+    const QString sidecar = root + QStringLiteral("/sidecars/cover.jpg");
+    const QString blocked = root + QStringLiteral("/blocked.mp3");
+    const QString outside = tmp.filePath(QStringLiteral("outside.mp3"));
+    for (const auto& path : {first, caseSource, sidecarSource, sidecar, blocked, outside})
+        QVERIFY(writeFixture(path, "original"));
+
+    const QString dbPath = tmp.filePath(QStringLiteral("library.sqlite"));
+    LibraryDatabase db;
+    QString error;
+    QVERIFY2(db.open(dbPath, &error), qPrintable(error));
+    QVERIFY(db.addFolder(root, &error));
+    AudioTags tags;
+    tags.artist = QStringLiteral("Artist");
+    tags.album = QStringLiteral("Album");
+    auto insert = [&](const QString& path, const QString& title) {
+        tags.title = title;
+        return db.insertTrack(path, QFileInfo(path).size(), QFileInfo(path).lastModified().toMSecsSinceEpoch(), tags);
+    };
+    const quint64 id = insert(first, QStringLiteral("Song"));
+    const quint64 caseId = insert(caseSource, QStringLiteral("Case"));
+    const quint64 sidecarId = insert(sidecarSource, QStringLiteral("Sidecar"));
+    const quint64 blockedId = insert(blocked, QStringLiteral("Blocked"));
+    const quint64 outsideId = insert(outside, QStringLiteral("Outside"));
+    QVERIFY(id && caseId && sidecarId && blockedId && outsideId);
+    const quint64 playlist = db.createPlaylist(QStringLiteral("Saved"));
+    QVERIFY(db.addToPlaylist(playlist, {id}));
+    bool changed = false;
+    QVERIFY(db.mergeImportedStats(id, 4, 12, 2, 500, 0, changed));
+    QVERIFY(changed);
+    const QString key = QStringLiteral("TEST-IPOD");
+    const qint64 modified = QFileInfo(first).lastModified().toMSecsSinceEpoch();
+    QVERIFY(db.setSyncLinks(key, {{42, id, QFileInfo(first).size(), modified}}));
+    QVERIFY(db.setSyncLinks(QStringLiteral("STALE"), {{43, id, 1, 2}}));
+
+    Library library(dbPath);
+    QList<LibraryMove> moves;
+    QObject::connect(&library.session, &LibrarySession::organizationPreviewed,
+                     [&](const QList<LibraryMove>& plan) { moves = plan; });
+    QObject::connect(&library.session, &LibrarySession::libraryOrganized,
+                     [&](const ChangeResult& result, const SnapshotPtr& snapshot) {
+                         library.result = result;
+                         library.snapshot = snapshot;
+                     });
+    library.session.previewOrganization();
+    QCOMPARE(moves.size(), 4);
+    QVERIFY(QFile::exists(first));
+    const QString target = root + QStringLiteral("/Artist/Album/Song.mp3");
+    const QString blocker = root + QStringLiteral("/Artist/Album/Blocked.mp3");
+    QVERIFY(!QFile::exists(target));
+    QVERIFY(writeFixture(blocker, "new collision after preview"));
+
+    library.session.organizeLibrary(moves);
+    QCOMPARE(library.result.warnings.size(), 1);
+    QVERIFY(QFile::exists(blocked));
+    QFile existing(blocker);
+    QVERIFY(existing.open(QIODevice::ReadOnly));
+    QCOMPARE(existing.readAll(), QByteArray("new collision after preview"));
+    existing.close();
+    QVERIFY(QFile::exists(outside));
+    QCOMPARE(db.trackPath(outsideId), outside);
+    QCOMPARE(db.trackPath(blockedId), blocked);
+    QVERIFY(QFile::exists(target));
+    QVERIFY(!QFile::exists(first));
+    QVERIFY(!QFileInfo::exists(root + QStringLiteral("/old")));
+    QVERIFY(QFileInfo(root).isDir());
+    QVERIFY(QFile::exists(sidecar));
+    QCOMPARE(db.trackPath(sidecarId), root + QStringLiteral("/Artist/Album/Sidecar.mp3"));
+    QCOMPARE(db.trackPath(caseId), root + QStringLiteral("/Artist/Album/Case.mp3"));
+    QVERIFY(QDir(root + QStringLiteral("/Artist/Album")).entryList(QDir::Files).contains(QStringLiteral("Case.mp3")));
+    const Track* song = library.find(QStringLiteral("Song"));
+    QVERIFY(song);
+    QCOMPARE(song->id, id);
+    QCOMPARE(song->rating, 4);
+    QCOMPARE(song->playCount, 12);
+    QCOMPARE(song->skipCount, 2);
+    QVERIFY(library.playlist(QStringLiteral("Saved")));
+    QCOMPARE(library.titles(*library.playlist(QStringLiteral("Saved"))), QStringList{QStringLiteral("Song")});
+    const auto links = db.syncLinks(key);
+    QCOMPARE(links.size(), 1);
+    QCOMPARE(links.front().libraryTrackId, id);
+    QCOMPARE(links.front().sourceSize, song->sizeBytes);
+    QCOMPARE(links.front().sourceModifiedMs, song->sourceModifiedMs);
+    const auto stale = db.syncLinks(QStringLiteral("STALE"));
+    QCOMPARE(stale.size(), 1);
+    QCOMPARE(stale.front().sourceModifiedMs, qint64(2));
+
+    QFile::remove(blocker);
+    library.session.previewOrganization();
+    QCOMPARE(moves.size(), 1);
+    library.session.organizeLibrary(moves);
+    QVERIFY(library.result.ok);
+    library.session.previewOrganization();
+    QVERIFY(moves.isEmpty());
+
+    const QString emptyRoot = tmp.filePath(QStringLiteral("empty-library"));
+    QVERIFY(QDir(emptyRoot).mkpath(QStringLiteral("old/subfolder")));
+    LibraryOrganizer::removeEmptyParents(emptyRoot, emptyRoot + QStringLiteral("/old/subfolder/moved.mp3"));
+    QVERIFY(QFileInfo(emptyRoot).isDir());
+    QVERIFY(!QFileInfo::exists(emptyRoot + QStringLiteral("/old")));
+}
+
+void LibraryTest::organizerRunsAfterEnabledTagEdits() {
+    QTemporaryDir tmp;
+    QVERIFY(tmp.isValid());
+    QVERIFY(QDir(tmp.path()).mkpath(QStringLiteral("music")));
+    const QString root = tmp.filePath(QStringLiteral("music"));
+    const QString path = root + QStringLiteral("/original.mp3");
+    QString error;
+    QVERIFY2(makeSong(path, QStringLiteral("libmp3lame"), QStringLiteral("Original"), &error), qPrintable(error));
+    Library library(tmp.filePath(QStringLiteral("library.sqlite")));
+    QVERIFY(library.addFolder(root).ok);
+    QVERIFY(library.find(QStringLiteral("Original")));
+    const quint64 id = library.find(QStringLiteral("Original"))->id;
+
+    ChangeSet changes;
+    TrackEdit edit;
+    edit.trackIds = {id};
+    edit.fields.insert(TrackField::Title, QStringLiteral("Edited"));
+    changes.edits << edit;
+    QVERIFY(library.apply(changes).ok);
+    QVERIFY(QFile::exists(path));
+    QCOMPARE(QDir::fromNativeSeparators(library.find(QStringLiteral("Edited"))->localPath), path);
+    changes.edits[0].fields[TrackField::Rating] = 3;
+    changes.edits[0].fields.remove(TrackField::Title);
+    library.session.applyChanges(changes, QStringLiteral("rating"), true);
+    QVERIFY(library.result.ok);
+    QVERIFY(QFile::exists(path));
+
+    changes.edits[0].fields[TrackField::Title] = QStringLiteral("Organized");
+    library.session.applyChanges(changes, QStringLiteral("edit and organize"), true);
+    QVERIFY(library.result.ok);
+    QVERIFY2(library.result.warnings.isEmpty(), qPrintable(library.result.warnings.join(u'\n')));
+    QVERIFY(!QFile::exists(path));
+    const QString target = root + QStringLiteral("/Library Band/Shelf/Organized.mp3");
+    QVERIFY(QFile::exists(target));
+    QVERIFY(library.find(QStringLiteral("Organized")));
+    QCOMPARE(QDir::fromNativeSeparators(library.find(QStringLiteral("Organized"))->localPath), target);
+    QCOMPARE(library.find(QStringLiteral("Organized"))->id, id);
+    const auto scan = library.rescan();
+    QVERIFY(scan.ok);
+    QCOMPARE(scan.added, 0);
+    QCOMPARE(scan.updated, 0);
+}
 
 void LibraryTest::initTestCase() {
     QVERIFY(m_tmp.isValid());

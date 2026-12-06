@@ -60,6 +60,7 @@ Preferences Preferences::load() {
     p.addOptions.conversionThreads = std::clamp(s.value(QStringLiteral("add/conversionThreads"), 0).toInt(), 0,
                                                 CpuInfo::detect().threads);
     p.checkForUpdatesAutomatically = s.value(QStringLiteral("updates/automatic"), true).toBool();
+    p.organizeLibrary = s.value(QStringLiteral("library/organize"), false).toBool();
     return p;
 }
 
@@ -74,6 +75,7 @@ void Preferences::save() const {
     s.setValue(QStringLiteral("add/conversionCacheBytes"), addOptions.conversionCacheBytes);
     s.setValue(QStringLiteral("add/conversionThreads"), addOptions.conversionThreads);
     s.setValue(QStringLiteral("updates/automatic"), checkForUpdatesAutomatically);
+    s.setValue(QStringLiteral("library/organize"), organizeLibrary);
     // A lower limit takes effect right away.
     ConversionCache::trim(addOptions.conversionCacheBytes);
 }
@@ -305,6 +307,10 @@ void PreferencesDialog::addLibraryFolders(QWidget* folders) {
     auto* library = new QWidget(m_tabs);
     auto* layout = new QVBoxLayout(library);
     layout->addWidget(folders);
+    m_organizeLibrary = new QCheckBox(tr("Keep library folder organized"), library);
+    m_organizeLibrary->setChecked(Preferences::load().organizeLibrary);
+    m_organizeLibrary->setToolTip(tr("Renames and moves song files on disk into Artist/Album folders after tag edits."));
+    layout->addWidget(m_organizeLibrary);
     layout->addStretch();
     m_tabs->addTab(library, tr("Library"));
 }
@@ -333,6 +339,7 @@ Preferences PreferencesDialog::preferences() const {
     p.addOptions.conversionCacheBytes = m_cache->currentData().toLongLong();
     p.addOptions.conversionThreads = m_threads->value();
     p.checkForUpdatesAutomatically = m_checkForUpdates->isChecked();
+    p.organizeLibrary = m_organizeLibrary ? m_organizeLibrary->isChecked() : Preferences::load().organizeLibrary;
     return p;
 }
 

@@ -559,7 +559,7 @@ void NowPlayingBar::showQueue() {
         m_queueTabs->tabBar()->setExpanding(true);
         m_queueTabs->tabBar()->setDrawBase(false);
         m_queueTabs->tabBar()->setStyleSheet(QStringLiteral(
-            "QTabBar::tab { background: palette(alternate-base); color: palette(text);"
+            "QTabBar::tab { background: transparent; color: palette(text);"
             " padding: 6px 12px; border-radius: 4px; }"
             "QTabBar::tab:selected { background: palette(highlight); color: palette(highlighted-text); }"));
         followThemeChanges(m_queueTabs->tabBar());

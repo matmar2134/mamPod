@@ -698,7 +698,7 @@ void MainWindow::buildUi() {
     m_browseTabs->setObjectName(QStringLiteral("browseSwitcher"));
     m_browseTabs->setExpanding(false);
     m_browseTabs->setStyleSheet(QStringLiteral(
-        "QTabBar::tab { background: palette(alternate-base); color: palette(text); padding: 5px 12px; }"
+        "QTabBar::tab { background: palette(button); color: palette(text); padding: 5px 12px; }"
         "QTabBar::tab:first { border-top-left-radius: 7px; border-bottom-left-radius: 7px; }"
         "QTabBar::tab:last { border-top-right-radius: 7px; border-bottom-right-radius: 7px; }"
         "QTabBar::tab:hover { background: palette(midlight); }"
@@ -725,7 +725,7 @@ void MainWindow::buildUi() {
     m_playlistShuffle = new QPushButton(tr("Shuffle"), m_playlistHeader);
     for (auto* button : {m_playlistPlay, m_playlistShuffle}) {
         button->setStyleSheet(QStringLiteral(
-            "QPushButton { background: palette(alternate-base); border: 1px solid palette(mid);"
+            "QPushButton { background: palette(button); border: 1px solid palette(mid);"
             " border-radius: 12px; padding: 4px 12px; }"
             "QPushButton:hover { background: palette(midlight); }"));
         followThemeChanges(button);

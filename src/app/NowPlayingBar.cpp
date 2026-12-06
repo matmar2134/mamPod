@@ -8,6 +8,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMediaPlayer>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QSettings>
@@ -23,8 +24,8 @@ namespace {
 constexpr int kCoverSize = 48;
 constexpr int kPlaySize = 34;
 
-QPixmap placeholderCover(const QPalette& palette, qreal dpr) {
-    QPixmap pixmap(QSize(kCoverSize, kCoverSize) * dpr);
+QPixmap placeholderCover(const QPalette& palette, int size, qreal dpr) {
+    QPixmap pixmap(QSize(size, size) * dpr);
     pixmap.setDevicePixelRatio(dpr);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
@@ -33,27 +34,30 @@ QPixmap placeholderCover(const QPalette& palette, qreal dpr) {
     fill.setAlphaF(0.08);
     painter.setPen(Qt::NoPen);
     painter.setBrush(fill);
-    painter.drawRoundedRect(QRectF(0, 0, kCoverSize, kCoverSize), 4, 4);
+    painter.drawRoundedRect(QRectF(0, 0, size, size), 4, 4);
     QColor note = palette.color(QPalette::Text);
     note.setAlphaF(0.35);
     painter.setPen(note);
     QFont font = painter.font();
-    font.setPixelSize(kCoverSize / 2);
+    font.setPixelSize(size / 2);
     painter.setFont(font);
-    painter.drawText(QRectF(0, 0, kCoverSize, kCoverSize), Qt::AlignCenter, QStringLiteral("♪"));
+    painter.drawText(QRectF(0, 0, size, size), Qt::AlignCenter, QStringLiteral("♪"));
     return pixmap;
 }
 
-QPixmap roundedCover(const QPixmap& source, qreal dpr) {
-    QPixmap pixmap(QSize(kCoverSize, kCoverSize) * dpr);
+QPixmap roundedCover(const QPixmap& source, int size, qreal dpr) {
+    QPixmap pixmap(QSize(size, size) * dpr);
     pixmap.setDevicePixelRatio(dpr);
     pixmap.fill(Qt::transparent);
     QPainter painter(&pixmap);
     painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
     QPainterPath clip;
-    clip.addRoundedRect(QRectF(0, 0, kCoverSize, kCoverSize), 4, 4);
+    clip.addRoundedRect(QRectF(0, 0, size, size), size > kCoverSize ? 6 : 4, size > kCoverSize ? 6 : 4);
     painter.setClipPath(clip);
-    painter.drawPixmap(QRectF(0, 0, kCoverSize, kCoverSize), source, source.rect());
+    // Centre the artwork in the square, keeping its aspect ratio.
+    QSizeF fitted = QSizeF(source.size()).scaled(QSizeF(size, size), Qt::KeepAspectRatio);
+    painter.drawPixmap(QRectF(QPointF((size - fitted.width()) / 2, (size - fitted.height()) / 2), fitted), source,
+                       QRectF(source.rect()));
     return pixmap;
 }
 
@@ -68,6 +72,7 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
       m_next(new QToolButton(this)),
       m_card(new QFrame(this)),
       m_cover(new QLabel(m_card)),
+      m_largeCover(new QLabel(m_card)),
       m_title(new QLabel(m_card)),
       m_subtitle(new QLabel(m_card)),
       m_elapsed(new QLabel(this)),
@@ -99,6 +104,17 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
         "QFrame#nowPlayingCard { border-top: 1px solid palette(mid); }"));
     m_card->installEventFilter(this);
     m_cover->setFixedSize(kCoverSize, kCoverSize);
+    // Click the small cover to blow it up to the sidebar's width; click the large
+    // one to shrink it again. The choice is remembered.
+    m_expanded = QSettings().value(QStringLiteral("player/largeArtwork"), false).toBool();
+    for (QLabel* cover : {m_cover, m_largeCover}) {
+        cover->setCursor(Qt::PointingHandCursor);
+        cover->installEventFilter(this);
+    }
+    m_cover->setToolTip(tr("Show larger artwork"));
+    m_largeCover->setToolTip(tr("Show smaller artwork"));
+    m_largeCover->setAlignment(Qt::AlignCenter);
+    m_largeCover->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     QFont titleFont = m_title->font();
     titleFont.setBold(true);
     m_title->setFont(titleFont);
@@ -133,9 +149,13 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     layout->addWidget(m_volumeIcon);
     layout->addWidget(m_volume);
 
-    auto* cardLayout = new QHBoxLayout(m_card);
-    cardLayout->setContentsMargins(10, 8, 10, 8);
+    auto* cardColumn = new QVBoxLayout(m_card);
+    cardColumn->setContentsMargins(10, 8, 10, 8);
+    cardColumn->setSpacing(8);
+    cardColumn->addWidget(m_largeCover);
+    auto* cardLayout = new QHBoxLayout;
     cardLayout->setSpacing(10);
+    cardColumn->addLayout(cardLayout);
     cardLayout->addWidget(m_cover);
     auto* text = new QVBoxLayout;
     text->setSpacing(1);
@@ -144,6 +164,7 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     text->addWidget(m_subtitle);
     text->addStretch();
     cardLayout->addLayout(text, 1);
+    applyCoverMode();
     updateIcons();
 
     connect(m_prev, &QToolButton::clicked, this, &NowPlayingBar::previous);
@@ -314,9 +335,29 @@ void NowPlayingBar::elideCardText() {
 }
 
 bool NowPlayingBar::eventFilter(QObject* watched, QEvent* event) {
-    if (watched == m_card && (event->type() == QEvent::Resize || event->type() == QEvent::Show))
+    if (watched == m_card && (event->type() == QEvent::Resize || event->type() == QEvent::Show)) {
         QMetaObject::invokeMethod(this, &NowPlayingBar::elideCardText, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, &NowPlayingBar::updateCover, Qt::QueuedConnection);
+    }
+    if ((watched == m_cover || watched == m_largeCover) && event->type() == QEvent::MouseButtonRelease &&
+        static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton) {
+        m_expanded = watched == m_cover;
+        QSettings().setValue(QStringLiteral("player/largeArtwork"), m_expanded);
+        applyCoverMode();
+        return true;
+    }
     return QWidget::eventFilter(watched, event);
+}
+
+void NowPlayingBar::applyCoverMode() {
+    m_cover->setVisible(!m_expanded);
+    m_largeCover->setVisible(m_expanded);
+    updateCover();
+}
+
+int NowPlayingBar::largeCoverSize() const {
+    const QMargins margins = m_card->layout()->contentsMargins();
+    return qMax(kCoverSize, m_card->width() - margins.left() - margins.right());
 }
 
 void NowPlayingBar::changeEvent(QEvent* event) {
@@ -339,9 +380,16 @@ void NowPlayingBar::updateIcons() {
 
 void NowPlayingBar::updateCover() {
     const qreal dpr = devicePixelRatioF();
+    const int size = m_expanded ? largeCoverSize() : kCoverSize;
     QPixmap art;
-    if (m_covers && m_coverRequest.trackId) art = m_covers->cover(m_coverRequest, kCoverSize);
-    m_cover->setPixmap(art.isNull() ? placeholderCover(palette(), dpr) : roundedCover(art, dpr));
+    if (m_covers && m_coverRequest.trackId) art = m_covers->cover(m_coverRequest, size);
+    const QPixmap shown = art.isNull() ? placeholderCover(palette(), size, dpr) : roundedCover(art, size, dpr);
+    if (m_expanded) {
+        if (m_largeCover->height() != size) m_largeCover->setFixedHeight(size);
+        m_largeCover->setPixmap(shown);
+    } else {
+        m_cover->setPixmap(shown);
+    }
 }
 
 }  // namespace mampod

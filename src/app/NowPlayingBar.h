@@ -54,6 +54,8 @@ private:
     void elideCardText();
     void updateIcons();
     void updateCover();
+    void applyCoverMode();
+    int largeCoverSize() const;
     static QString formatTime(qint64 ms);
 
     QMediaPlayer* m_player;
@@ -63,6 +65,7 @@ private:
     QToolButton* m_next;
     QFrame* m_card;
     QLabel* m_cover;
+    QLabel* m_largeCover;
     QLabel* m_title;
     QLabel* m_subtitle;
     QLabel* m_elapsed;
@@ -77,6 +80,7 @@ private:
     int m_index = -1;
     QString m_mountPoint;
     bool m_seeking = false;
+    bool m_expanded = false;  // large artwork instead of the small cover
     QPointer<CoverCache> m_covers;
     CoverRequest m_coverRequest;
 };

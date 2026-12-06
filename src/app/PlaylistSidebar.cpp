@@ -42,11 +42,15 @@ void drawDisclosure(QPainter* painter, const QStyleOptionViewItem& option, bool 
     painter->restore();
 }
 
-QIcon sidebarIcon(PlaylistSidebar::Icon icon, const QColor& color, qreal scale) {
-    QPixmap pixmap(qRound(16 * scale), qRound(16 * scale));
+constexpr int kDeviceIndent = 18;
+
+QIcon sidebarIcon(PlaylistSidebar::Icon icon, const QColor& color, qreal scale,
+                  int indent, Qt::LayoutDirection direction) {
+    QPixmap pixmap(qRound((16 + indent) * scale), qRound(16 * scale));
     pixmap.setDevicePixelRatio(scale);
     pixmap.fill(Qt::transparent);
     QPainter p(&pixmap);
+    if (direction == Qt::LeftToRight) p.translate(indent, 0);
     p.setRenderHint(QPainter::Antialiasing);
     p.setPen(QPen(color, 1.2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
     using Icon = PlaylistSidebar::Icon;
@@ -113,6 +117,7 @@ public:
         // Roomier rows: section headings get space above them, items a comfortable click target.
         const bool section = index.data(PlaylistSidebar::SectionRole).toBool();
         size.setHeight(qMax(size.height(), section ? 28 : 26));
+        if (index.data(PlaylistSidebar::DeviceChildRole).toBool()) size.rwidth() += kDeviceIndent;
         return size;
     }
 
@@ -131,9 +136,12 @@ public:
         const auto icon = index.data(PlaylistSidebar::IconRole);
         if (icon.isValid()) {
             label.features |= QStyleOptionViewItem::HasDecoration;
-            label.decorationSize = QSize(16, 16);
+            // Pad the decoration so the style still paints the full row background.
+            const int indent = index.data(PlaylistSidebar::DeviceChildRole).toBool() ? kDeviceIndent : 0;
+            label.decorationSize = QSize(16 + indent, 16);
             label.icon = sidebarIcon(static_cast<PlaylistSidebar::Icon>(icon.toInt()),
-                                     option.palette.color(role), painter->device()->devicePixelRatioF());
+                                     option.palette.color(role), painter->device()->devicePixelRatioF(),
+                                     indent, option.direction);
         }
         const bool device = index.data(PlaylistSidebar::DeviceRowRole).toBool();
         const QRect button = ejectRect(option.rect, option.direction);

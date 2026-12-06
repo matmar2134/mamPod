@@ -31,6 +31,8 @@ public:
     static constexpr int ExpandedRole = Qt::UserRole + 13;
     static constexpr int PlayableRole = Qt::UserRole + 14;
 
+    static constexpr int DeviceChildRole = Qt::UserRole + 15;
+
     QListWidgetItem* addSection(const QString& title, const QString& key);
     void setDeviceRoot(QListWidgetItem* item);
     void applyExpansion();

@@ -1,3 +1,5 @@
+#include <QPainter>
+#include <QStyleOptionViewItem>
 // Smoke tests for the user interface, run without a screen
 // (QT_QPA_PLATFORM=offscreen). Uses fake iPods only.
 
@@ -309,7 +311,26 @@ void UiTest::browseNavigation() {
     QCOMPARE(sidebar->item(deviceRow - 1)->text(), QStringLiteral("DEVICES"));
     QCOMPARE(sidebar->item(deviceRow + 1)->text().trimmed(), QStringLiteral("Albums"));
     QCOMPARE(sidebar->item(deviceRow + 2)->text().trimmed(), QStringLiteral("Songs"));
-    QVERIFY(click(QStringLiteral("    Albums")));
+    QVERIFY(sidebar->item(deviceRow + 1)->data(PlaylistSidebar::DeviceChildRole).toBool());
+    QVERIFY(!device.first()->data(PlaylistSidebar::DeviceChildRole).toBool());
+    QStyleOptionViewItem option;
+    option.initFrom(sidebar);
+    option.widget = sidebar;
+    option.rect = QRect(0, 0, 200, 28);
+    const auto iconStart = [&](int row) {
+        QImage image(option.rect.size(), QImage::Format_ARGB32_Premultiplied);
+        image.fill(Qt::transparent);
+        QPainter painter(&image);
+        sidebar->itemDelegate()->paint(&painter, option, sidebar->model()->index(row, 0));
+        painter.end();
+        for (int x = 0; x < 55; ++x)
+            for (int y = 0; y < image.height(); ++y)
+                if (image.pixel(x, y) != image.pixel(0, y)) return x;
+        return -1;
+    };
+    QVERIFY(iconStart(deviceRow) >= 0);
+    QVERIFY(iconStart(deviceRow + 1) >= iconStart(deviceRow) + 12);
+    sidebar->setCurrentRow(deviceRow + 1);
     auto* deviceGrid = qobject_cast<AlbumGridView*>(stack->currentWidget());
     QVERIFY(deviceGrid);
     auto coverDevice = std::make_shared<IpodSnapshot>(*window.m_deviceSnapshot);
@@ -321,7 +342,7 @@ void UiTest::browseNavigation() {
     QTRY_VERIFY(!covers.isEmpty());
     const auto images = covers.first().at(0).value<QHash<quint64, QImage>>();
     QVERIFY(images.contains(coverDevice->tracks.first().id));
-    QVERIFY(click(QStringLiteral("    Songs")));
+    sidebar->setCurrentRow(sidebar->row(sidebar->findItems(QStringLiteral("Test iPod"), Qt::MatchExactly).first()) + 2);
     QVERIFY(qobject_cast<QTableView*>(stack->currentWidget()));
     QVERIFY(click(QStringLiteral("Test iPod")));
     QVERIFY(qobject_cast<DeviceSummaryPage*>(stack->currentWidget()));

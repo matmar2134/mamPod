@@ -29,6 +29,7 @@ public:
 
     static constexpr int ExpansionKeyRole = Qt::UserRole + 12;
     static constexpr int ExpandedRole = Qt::UserRole + 13;
+    static constexpr int PlayableRole = Qt::UserRole + 14;
 
     QListWidgetItem* addSection(const QString& title, const QString& key);
     void setDeviceRoot(QListWidgetItem* item);
@@ -39,6 +40,7 @@ public:
 
 Q_SIGNALS:
     void tracksDropped(bool fromLibrary, bool toLibrary, quint64 playlistId, const QList<quint64>& trackIds);
+    void playRequested(int row);
     void filesDropped(bool toLibrary, quint64 playlistId, const QStringList& paths);
 
 protected:

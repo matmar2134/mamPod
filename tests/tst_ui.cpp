@@ -7,6 +7,7 @@
 #include "library/LibrarySession.h"
 
 #include "app/MainWindow.h"
+#include "app/NowPlayingBar.h"
 #include "app/AlbumCategoryPage.h"
 #include "app/AlbumDetailWidget.h"
 #include <QElapsedTimer>
@@ -75,6 +76,8 @@ class UiTest : public QObject {
 
 private Q_SLOTS:
     void initTestCase();
+    void playbackQueue();
+    void playbackControlsAndPlaylist();
     void browseNavigation();
     void browseLargeLibrary();
     void browseSettingsRoundTrip();
@@ -226,6 +229,122 @@ void UiTest::browseNavigation() {
     QVERIFY(qobject_cast<QTableView*>(stack->currentWidget()));
     QVERIFY(click(QStringLiteral("Test iPod")));
     QVERIFY(qobject_cast<DeviceSummaryPage*>(stack->currentWidget()));
+}
+
+void UiTest::playbackQueue() {
+    QVector<Track> tracks(5);
+    for (int i = 0; i < tracks.size(); ++i) tracks[i].id = i + 1;
+
+    PlaybackQueue queue;
+    queue.start(tracks, 0, {});
+    queue.setShuffle(true);
+    QCOMPARE(queue.current()->track.id, quint64(1));
+    QSet<quint64> heard{1};
+    for (int i = 1; i < tracks.size(); ++i) {
+        QVERIFY(queue.advance());
+        QVERIFY(!heard.contains(queue.current()->track.id));
+        heard.insert(queue.current()->track.id);
+    }
+    QVERIFY(!queue.advance());
+    QCOMPARE(heard.size(), tracks.size());
+
+    queue.start(tracks, 2, {});
+    queue.setShuffle(false);
+    QCOMPARE(queue.remaining(), QVector<int>({3, 4}));
+    queue.removeSource(0);
+    QCOMPARE(queue.remaining(), QVector<int>({4}));
+    queue.setShuffle(true);
+    QVERIFY(!queue.remaining().contains(3));
+    queue.setShuffle(false);
+    QCOMPARE(queue.remaining(), QVector<int>({4}));
+    queue.enqueue({tracks[0], tracks[1]}, QStringLiteral("device"), false);
+    queue.enqueue({tracks[3], tracks[2]}, {}, true);
+    queue.removeQueued(1);
+    QVERIFY(queue.advance());
+    QCOMPARE(queue.current()->track.id, quint64(4));
+    QVERIFY(queue.advance());
+    QCOMPARE(queue.current()->track.id, quint64(1));
+    QCOMPARE(queue.current()->mountPoint, QStringLiteral("device"));
+    QVERIFY(queue.back());
+    QCOMPARE(queue.current()->track.id, quint64(4));
+    queue.clearUpNext();
+    QVERIFY(queue.advance());
+    QCOMPARE(queue.current()->track.id, quint64(1));
+    QVERIFY(queue.advance());
+    QCOMPARE(queue.current()->track.id, quint64(5));
+    QVERIFY(!queue.advance());
+
+    queue.setRepeat(PlaybackQueue::Repeat::All);
+    QVERIFY(queue.advance(true));
+    QCOMPARE(queue.current()->track.id, quint64(1));
+    queue.setRepeat(PlaybackQueue::Repeat::One);
+    QVERIFY(queue.advance(true));
+    QCOMPARE(queue.current()->track.id, quint64(1));
+    QVERIFY(queue.advance());
+    QCOMPARE(queue.current()->track.id, quint64(2));
+}
+
+void UiTest::playbackControlsAndPlaylist() {
+    QSettings().remove(QStringLiteral("player"));
+    const auto restore = qScopeGuard([] { QSettings().remove(QStringLiteral("player")); });
+    MainWindow window;
+    window.show();
+    QTRY_VERIFY(window.m_librarySnapshot);
+    auto snapshot = std::make_shared<IpodSnapshot>();
+    snapshot->device = window.m_librarySnapshot->device;
+    snapshot->tracks.resize(2);
+    for (int i = 0; i < snapshot->tracks.size(); ++i) {
+        auto& track = snapshot->tracks[i];
+        track.id = i + 100;
+        track.title = QStringLiteral("Track %1").arg(i);
+        track.lengthMs = 90000;
+        track.missing = true;
+    }
+    snapshot->playlists = {
+        Playlist{1, QStringLiteral("Songs"), Playlist::Kind::Master, {0, 1}},
+        Playlist{2, QStringLiteral("Listening"), Playlist::Kind::Normal, {1, 0}}
+    };
+    window.showSnapshot(snapshot);
+    const auto matches = window.m_playlists->findItems(QStringLiteral("Listening"), Qt::MatchContains);
+    QCOMPARE(matches.size(), 1);
+    window.m_playlists->setCurrentItem(matches.first());
+    QVERIFY(window.m_playlistHeader->isVisible());
+    QCOMPARE(window.m_playlistCount->text(), QStringLiteral("2 songs, 3 min"));
+
+    auto* shuffle = window.findChild<QAction*>(QStringLiteral("shufflePlaybackAction"));
+    auto* repeat = window.findChild<QAction*>(QStringLiteral("repeatPlaybackAction"));
+    QVERIFY(shuffle && repeat);
+    shuffle->trigger();
+    QVERIFY(window.m_player->shuffled());
+    QVERIFY(shuffle->isChecked());
+    repeat->trigger();
+    QCOMPARE(window.m_player->repeat(), PlaybackQueue::Repeat::All);
+    repeat->trigger();
+    QCOMPARE(window.m_player->repeat(), PlaybackQueue::Repeat::One);
+    QVERIFY(repeat->isChecked());
+    window.m_search->setFocus();
+    QTest::keyClick(window.m_search, Qt::Key_Space);
+    QCOMPARE(window.m_search->text(), QStringLiteral(" "));
+    window.m_search->clear();
+
+    QTest::mouseClick(window.m_playlistPlay, Qt::LeftButton);
+    QCOMPARE(window.m_player->currentTrackId(), quint64(101));
+    window.m_table->selectRow(0);
+    QStringList actions;
+    QTimer::singleShot(0, qApp, [&actions] {
+        if (auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget())) {
+            for (auto* action : menu->actions()) actions.append(action->text());
+            menu->close();
+        }
+    });
+    window.showTrackMenuAt(window.m_table->mapToGlobal(QPoint(20, 20)));
+    QVERIFY(actions.contains(QStringLiteral("Play Next")));
+    QVERIFY(actions.contains(QStringLiteral("Add to Up Next")));
+
+    NowPlayingBar restored;
+    QVERIFY(restored.shuffled());
+    QCOMPARE(restored.repeat(), PlaybackQueue::Repeat::One);
+    QCOMPARE(restored.currentTrackId(), quint64(0));
 }
 
 void UiTest::browseLargeLibrary() {

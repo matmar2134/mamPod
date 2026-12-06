@@ -7,6 +7,9 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QListWidget>
+#include <QShortcut>
+#include <QScreen>
 #include <QMediaPlayer>
 #include <QMouseEvent>
 #include <QPainter>
@@ -70,6 +73,9 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
       m_prev(new QToolButton(this)),
       m_play(new QToolButton(this)),
       m_next(new QToolButton(this)),
+      m_shuffleButton(new QToolButton(this)),
+      m_repeatButton(new QToolButton(this)),
+      m_queueButton(new QToolButton(this)),
       m_card(new QFrame(this)),
       m_cover(new QLabel(m_card)),
       m_largeCover(new QLabel(m_card)),
@@ -84,8 +90,8 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     m_prev->setToolTip(tr("Previous"));
     m_next->setToolTip(tr("Next"));
     m_play->setToolTip(tr("Play/Pause (Space)"));
-    for (QToolButton* b : {m_prev, m_play, m_next}) b->setAutoRaise(true);
-    for (QToolButton* b : {m_prev, m_next}) {
+    for (QToolButton* b : {m_prev, m_play, m_next, m_shuffleButton, m_repeatButton, m_queueButton}) b->setAutoRaise(true);
+    for (QToolButton* b : {m_prev, m_next, m_shuffleButton, m_repeatButton, m_queueButton}) {
         b->setIconSize(QSize(18, 18));
         b->setFixedSize(32, 32);
     }
@@ -128,6 +134,9 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     m_elapsed->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
 
     QSettings settings;
+    m_queue.setShuffle(settings.value(QStringLiteral("player/shuffle"), false).toBool());
+    m_queue.setRepeat(static_cast<PlaybackQueue::Repeat>(
+        qBound(0, settings.value(QStringLiteral("player/repeat"), 0).toInt(), 2)));
     m_volume->setRange(0, 100);
     m_volume->setValue(settings.value(QStringLiteral("player/volume"), 80).toInt());
     m_volume->setMaximumWidth(110);
@@ -137,14 +146,21 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     auto* layout = new QHBoxLayout(this);
     layout->setContentsMargins(10, 6, 12, 6);
     layout->setSpacing(4);
+    m_shuffleButton->setCheckable(true);
+    m_shuffleButton->setToolTip(tr("Shuffle"));
+    m_repeatButton->setCheckable(true);
+    m_queueButton->setToolTip(tr("Show playback queue"));
+    layout->addWidget(m_shuffleButton);
     layout->addWidget(m_prev);
     layout->addWidget(m_play);
     layout->addWidget(m_next);
+    layout->addWidget(m_repeatButton);
     layout->addSpacing(16);
     layout->addWidget(m_elapsed);
     layout->addWidget(m_position, 3);
     layout->addWidget(m_remaining);
     layout->addSpacing(8);
+    layout->addWidget(m_queueButton);
     m_volumeIcon = new QLabel(this);
     layout->addWidget(m_volumeIcon);
     layout->addWidget(m_volume);
@@ -167,6 +183,12 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     applyCoverMode();
     updateIcons();
 
+    connect(m_shuffleButton, &QToolButton::clicked, this, &NowPlayingBar::setShuffle);
+    connect(m_repeatButton, &QToolButton::clicked, this, &NowPlayingBar::cycleRepeat);
+    connect(m_queueButton, &QToolButton::clicked, this, &NowPlayingBar::showQueue);
+    connect(this, &NowPlayingBar::playbackOptionsChanged, this, &NowPlayingBar::updateIcons);
+    connect(this, &NowPlayingBar::playbackOptionsChanged, this, &NowPlayingBar::refreshQueue);
+    connect(this, &NowPlayingBar::currentTrackChanged, this, &NowPlayingBar::refreshQueue);
     connect(m_prev, &QToolButton::clicked, this, &NowPlayingBar::previous);
     connect(m_play, &QToolButton::clicked, this, &NowPlayingBar::togglePlayPause);
     connect(m_next, &QToolButton::clicked, this, &NowPlayingBar::next);
@@ -189,7 +211,13 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     });
     connect(m_player, &QMediaPlayer::playbackStateChanged, this, &NowPlayingBar::updateButtons);
     connect(m_player, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus status) {
-        if (status == QMediaPlayer::EndOfMedia) next();
+        if (status != QMediaPlayer::EndOfMedia || !m_queue.current()) return;
+        if (m_queue.repeat() == PlaybackQueue::Repeat::One) {
+            m_player->setPosition(0);
+            m_player->play();
+        } else {
+            next();
+        }
     });
     connect(m_player, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString& message) {
         m_fullTitle = tr("Cannot play: %1").arg(message);
@@ -206,19 +234,43 @@ QString NowPlayingBar::formatTime(qint64 ms) {
                      : QStringLiteral("%1:%2").arg(s / 60).arg(s % 60, 2, 10, QLatin1Char('0'));
 }
 
-void NowPlayingBar::playQueue(const QVector<Track>& queue, int start, const QString& mountPoint) {
-    m_queue = queue;
-    m_mountPoint = mountPoint;
-    m_index = start;
+void NowPlayingBar::playQueue(const QVector<Track>& queue, int start, const QString& mountPoint,
+                              bool shuffleStart) {
+    if (shuffleStart) setShuffle(true);
+    m_queue.start(queue, start, mountPoint, shuffleStart);
     playCurrent();
 }
 
+void NowPlayingBar::setShuffle(bool enabled) {
+    if (shuffled() == enabled) return;
+    m_queue.setShuffle(enabled);
+    QSettings().setValue(QStringLiteral("player/shuffle"), enabled);
+    Q_EMIT playbackOptionsChanged();
+}
+
+void NowPlayingBar::cycleRepeat() {
+    m_queue.setRepeat(static_cast<PlaybackQueue::Repeat>((int(repeat()) + 1) % 3));
+    QSettings().setValue(QStringLiteral("player/repeat"), int(repeat()));
+    Q_EMIT playbackOptionsChanged();
+}
+
+const QString& NowPlayingBar::mountPoint() const {
+    static const QString empty;
+    return m_queue.current() ? m_queue.current()->mountPoint : empty;
+}
+
+void NowPlayingBar::enqueue(const QVector<Track>& tracks, const QString& mountPoint, bool first) {
+    m_queue.enqueue(tracks, mountPoint, first);
+    updateButtons();
+    refreshQueue();
+}
+
 void NowPlayingBar::playCurrent() {
-    if (m_index < 0 || m_index >= m_queue.size()) {
+    if (!m_queue.current()) {
         stop();
         return;
     }
-    const Track& t = m_queue[m_index];
+    const Track& t = m_queue.current()->track;
     if (t.missing) {
         m_player->setSource(QUrl());
         setCardText(tr("File missing: %1").arg(t.title), t.artist);
@@ -229,13 +281,13 @@ void NowPlayingBar::playCurrent() {
         updateButtons();
         return;
     }
-    m_player->setSource(QUrl::fromLocalFile(t.filePath(m_mountPoint)));
+    m_player->setSource(QUrl::fromLocalFile(t.filePath(mountPoint())));
     m_player->play();
     QStringList details;
     if (!t.artist.isEmpty()) details << t.artist;
     if (!t.album.isEmpty()) details << t.album;
     setCardText(t.title, details.join(QStringLiteral(" — ")));
-    m_coverRequest = {m_mountPoint.isEmpty(), t.hasArtwork ? t.id : 0, t.localPath, t.sourceModifiedMs};
+    m_coverRequest = {mountPoint().isEmpty(), t.hasArtwork ? t.id : 0, t.localPath, t.sourceModifiedMs};
     updateCover();
     Q_EMIT currentTrackChanged(t.id);
     updateButtons();
@@ -244,32 +296,30 @@ void NowPlayingBar::playCurrent() {
 void NowPlayingBar::togglePlayPause() {
     if (m_player->playbackState() == QMediaPlayer::PlayingState) {
         m_player->pause();
-    } else if (m_index >= 0) {
+    } else if (m_queue.current()) {
         m_player->play();
+    } else if (!m_queue.upNext().isEmpty()) {
+        next();
     }
 }
 
 void NowPlayingBar::next() {
-    if (m_index < 0) return;
-    ++m_index;
-    playCurrent();
+    if (m_queue.advance()) playCurrent();
+    else stop();
 }
 
 void NowPlayingBar::previous() {
-    if (m_index < 0) return;
-    // Restart the song unless we are at its very beginning.
-    if (m_player->position() > 3000 || m_index == 0) {
+    if (!m_queue.current()) return;
+    if (m_player->position() > 3000 || !m_queue.back()) {
         m_player->setPosition(0);
         return;
     }
-    --m_index;
     playCurrent();
 }
 
 void NowPlayingBar::stop() {
     m_player->stop();
     m_player->setSource(QUrl());
-    m_index = -1;
     m_queue.clear();
     showIdle();
     m_elapsed->clear();
@@ -284,7 +334,7 @@ bool NowPlayingBar::isPlaying() const {
 }
 
 quint64 NowPlayingBar::currentTrackId() const {
-    return m_index >= 0 && m_index < m_queue.size() ? m_queue[m_index].id : 0;
+    return m_queue.current() ? m_queue.current()->track.id : 0;
 }
 
 void NowPlayingBar::updateButtons() {
@@ -293,10 +343,10 @@ void NowPlayingBar::updateButtons() {
     QIcon play;
     for (qreal dpr : {1.0, 2.0}) play.addPixmap(lineIconPixmap(state, glyph, 16, dpr));
     m_play->setIcon(play);
-    const bool active = m_index >= 0;
+    const bool active = m_queue.current();
     m_prev->setEnabled(active);
     m_next->setEnabled(active);
-    m_play->setEnabled(active && !m_queue[m_index].missing);
+    m_play->setEnabled(active ? !m_queue.current()->track.missing : !m_queue.upNext().isEmpty());
     m_position->setEnabled(active);
 }
 
@@ -373,9 +423,98 @@ void NowPlayingBar::updateIcons() {
     if (!m_volumeIcon) return;  // still constructing
     m_prev->setIcon(lineIcon(LineIcon::Previous, palette(), 18));
     m_next->setIcon(lineIcon(LineIcon::Next, palette(), 18));
+    const auto color = [this](bool active) {
+        return palette().color(active ? QPalette::Highlight : QPalette::WindowText);
+    };
+    m_shuffleButton->setChecked(shuffled());
+    m_shuffleButton->setIcon(QIcon(lineIconPixmap(LineIcon::Shuffle, color(shuffled()), 18, devicePixelRatioF())));
+    const auto mode = repeat();
+    const bool repeating = mode != PlaybackQueue::Repeat::Off;
+    const bool one = mode == PlaybackQueue::Repeat::One;
+    m_repeatButton->setChecked(repeating);
+    m_repeatButton->setToolTip(one ? tr("Repeat One") : repeating ? tr("Repeat All") : tr("Repeat Off"));
+    m_repeatButton->setIcon(QIcon(lineIconPixmap(one ? LineIcon::RepeatOne : LineIcon::Repeat,
+                                               color(repeating), 18, devicePixelRatioF())));
+    m_queueButton->setIcon(lineIcon(LineIcon::Queue, palette(), 18));
     m_volumeIcon->setPixmap(lineIcon(LineIcon::Volume, palette(), 16).pixmap(16, 16));
     updateButtons();
     updateCover();
+}
+
+void NowPlayingBar::showQueue() {
+    if (!m_queuePopup) {
+        m_queuePopup = new QFrame(this, Qt::Popup);
+        m_queuePopup->setFrameShape(QFrame::StyledPanel);
+        auto* layout = new QVBoxLayout(m_queuePopup);
+        m_queueList = new QListWidget(m_queuePopup);
+        m_queueList->setAccessibleName(tr("Playback queue"));
+        layout->addWidget(m_queueList);
+        m_clearQueue = new QLabel(m_queuePopup);
+        m_clearQueue->setText(QStringLiteral("<a href='clear'>%1</a>").arg(tr("Clear Up Next").toHtmlEscaped()));
+        m_clearQueue->setTextInteractionFlags(Qt::LinksAccessibleByMouse | Qt::LinksAccessibleByKeyboard);
+        m_clearQueue->setFocusPolicy(Qt::StrongFocus);
+        layout->addWidget(m_clearQueue);
+        connect(m_clearQueue, &QLabel::linkActivated, this, [this] {
+            m_queue.clearUpNext();
+            updateButtons();
+            refreshQueue();
+        });
+        connect(m_queueList, &QListWidget::itemDoubleClicked, this, [this](QListWidgetItem* item) {
+            if (!item->data(Qt::UserRole).isValid()) return;
+            const int row = item->data(Qt::UserRole).toInt();
+            if (item->data(Qt::UserRole + 1).toBool()) m_queue.jumpQueued(row);
+            else m_queue.jumpSource(row);
+            playCurrent();
+        });
+        auto* remove = new QShortcut(QKeySequence(Qt::Key_Delete), m_queueList);
+        remove->setContext(Qt::WidgetShortcut);
+        connect(remove, &QShortcut::activated, this, [this] {
+            const auto* item = m_queueList->currentItem();
+            if (!item || !item->data(Qt::UserRole).isValid()) return;
+            const int selection = m_queueList->currentRow();
+            const int row = item->data(Qt::UserRole).toInt();
+            if (item->data(Qt::UserRole + 1).toBool()) m_queue.removeQueued(row);
+            else m_queue.removeSource(row);
+            updateButtons();
+            refreshQueue();
+            m_queueList->setCurrentRow(qMin(selection, m_queueList->count() - 1));
+        });
+        m_queuePopup->resize(340, 320);
+    }
+    refreshQueue();
+    const QPoint anchor = m_queueButton->mapToGlobal(QPoint(m_queueButton->width(), m_queueButton->height()));
+    const QRect available = screen()->availableGeometry();
+    const int x = qMax(available.left(), anchor.x() - m_queuePopup->width());
+    const int y = anchor.y() + m_queuePopup->height() <= available.bottom()
+                      ? anchor.y() : anchor.y() - m_queueButton->height() - m_queuePopup->height();
+    m_queuePopup->move(x, qMax(available.top(), y));
+    m_queuePopup->show();
+    m_queueList->setFocus();
+}
+
+void NowPlayingBar::refreshQueue() {
+    if (!m_queueList) return;
+    m_queueList->clear();
+    const auto heading = [this](const QString& text) {
+        auto* item = new QListWidgetItem(text, m_queueList);
+        item->setFlags(Qt::NoItemFlags);
+        auto font = item->font();
+        font.setBold(true);
+        item->setFont(font);
+    };
+    const auto add = [this](const Track& track, int row, bool queued) {
+        const QString text = track.artist.isEmpty() ? track.title : tr("%1  -  %2").arg(track.title, track.artist);
+        auto* item = new QListWidgetItem(text, m_queueList);
+        item->setToolTip(text);
+        item->setData(Qt::UserRole, row);
+        item->setData(Qt::UserRole + 1, queued);
+    };
+    heading(tr("Up Next"));
+    for (int i = 0; i < m_queue.upNext().size(); ++i) add(m_queue.upNext().at(i).track, i, true);
+    heading(tr("From the current list"));
+    for (int i = 0; i < qMin(50, int(m_queue.remaining().size())); ++i)
+        add(m_queue.sourceTrack(m_queue.remaining().at(i)), i, false);
+    m_clearQueue->setEnabled(!m_queue.upNext().isEmpty());
 }
 
 void NowPlayingBar::updateCover() {

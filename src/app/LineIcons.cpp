@@ -66,6 +66,27 @@ QPixmap lineIconPixmap(LineIcon icon, const QColor& color, int size, qreal dpr) 
         p.drawRoundedRect(QRectF(4, 3, 3, 10), 0.8, 0.8);
         p.drawRoundedRect(QRectF(9, 3, 3, 10), 0.8, 0.8);
         break;
+    case LineIcon::Shuffle:
+        p.drawPolyline(QPolygonF{{2, 4}, {5, 4}, {11, 12}, {14, 12}});
+        p.drawPolyline(QPolygonF{{2, 12}, {5, 12}, {11, 4}, {14, 4}});
+        p.drawPolyline(QPolygonF{{12, 2}, {14, 4}, {12, 6}});
+        p.drawPolyline(QPolygonF{{12, 10}, {14, 12}, {12, 14}});
+        break;
+    case LineIcon::Repeat:
+    case LineIcon::RepeatOne:
+        p.drawPolyline(QPolygonF{{2, 7}, {2, 4}, {14, 4}});
+        p.drawPolyline(QPolygonF{{12, 2}, {14, 4}, {12, 6}});
+        p.drawPolyline(QPolygonF{{14, 9}, {14, 12}, {2, 12}});
+        p.drawPolyline(QPolygonF{{4, 10}, {2, 12}, {4, 14}});
+        if (icon == LineIcon::RepeatOne)
+            p.drawPolyline(QPolygonF{{7, 7}, {8.5, 6}, {8.5, 10}});
+        break;
+    case LineIcon::Queue:
+        for (int y : {4, 8, 12}) {
+            p.drawPoint(QPointF(2, y));
+            p.drawLine(QPointF(5, y), QPointF(14, y));
+        }
+        break;
     case LineIcon::Volume:
         p.drawPolygon(QPolygonF{{2.5, 6}, {5, 6}, {8.5, 3}, {8.5, 13}, {5, 10}, {2.5, 10}});
         p.drawArc(QRectF(7, 5, 5, 6), -60 * 16, 120 * 16);

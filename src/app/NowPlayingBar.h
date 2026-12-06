@@ -1,7 +1,7 @@
 #pragma once
 
 #include "app/CoverCache.h"
-#include "library/Track.h"
+#include "app/PlaybackQueue.h"
 
 #include <QPointer>
 
@@ -10,6 +10,7 @@
 class QAudioOutput;
 class QFrame;
 class QLabel;
+class QListWidget;
 class QMediaPlayer;
 class QSlider;
 class QToolButton;
@@ -28,18 +29,25 @@ public:
     // The cover, title and artist of the playing song. Hidden when idle; the
     // main window places it at the bottom of the sidebar.
     QWidget* infoCard() const;
-    void playQueue(const QVector<Track>& queue, int start, const QString& mountPoint);
+    void playQueue(const QVector<Track>& queue, int start, const QString& mountPoint, bool shuffleStart = false);
     void togglePlayPause();
     void next();
     void previous();
     // Stops and releases the current file (before deleting or ejecting).
     void stop();
 
-    const QString& mountPoint() const { return m_mountPoint; }
+    const QString& mountPoint() const;
+    bool usesMountPoint(const QString& mountPoint) const { return m_queue.usesMountPoint(mountPoint); }
+    void enqueue(const QVector<Track>& tracks, const QString& mountPoint, bool first);
+    bool shuffled() const { return m_queue.shuffled(); }
+    PlaybackQueue::Repeat repeat() const { return m_queue.repeat(); }
+    void setShuffle(bool enabled);
+    void cycleRepeat();
     bool isPlaying() const;
     quint64 currentTrackId() const;
 
 Q_SIGNALS:
+    void playbackOptionsChanged();
     void currentTrackChanged(quint64 trackId);  // 0 when stopped
 
 protected:
@@ -53,6 +61,8 @@ private:
     void setCardText(const QString& title, const QString& subtitle);
     void elideCardText();
     void updateIcons();
+    void refreshQueue();
+    void showQueue();
     void updateCover();
     void applyCoverMode();
     int largeCoverSize() const;
@@ -63,6 +73,12 @@ private:
     QToolButton* m_prev;
     QToolButton* m_play;
     QToolButton* m_next;
+    QToolButton* m_shuffleButton;
+    QToolButton* m_repeatButton;
+    QToolButton* m_queueButton;
+    QFrame* m_queuePopup = nullptr;
+    QListWidget* m_queueList = nullptr;
+    QLabel* m_clearQueue = nullptr;
     QFrame* m_card;
     QLabel* m_cover;
     QLabel* m_largeCover;
@@ -76,9 +92,7 @@ private:
     QString m_fullTitle;
     QString m_fullSubtitle;
 
-    QVector<Track> m_queue;
-    int m_index = -1;
-    QString m_mountPoint;
+    PlaybackQueue m_queue;
     bool m_seeking = false;
     bool m_expanded = false;  // large artwork instead of the small cover
     QPointer<CoverCache> m_covers;

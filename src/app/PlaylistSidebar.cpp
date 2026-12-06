@@ -1,3 +1,4 @@
+#include "app/LineIcons.h"
 #include "app/PlaylistSidebar.h"
 
 #include "library/TrackTableModel.h"
@@ -136,11 +137,18 @@ public:
         }
         const bool device = index.data(PlaylistSidebar::DeviceRowRole).toBool();
         const QRect button = ejectRect(option.rect, option.direction);
-        if (device) {
+        const bool play = index.data(PlaylistSidebar::PlayableRole).toBool() &&
+                          (option.state & QStyle::State_MouseOver);
+        if (device || play) {
             const int width = option.rect.width() - button.width() - 24 - label.decorationSize.width() - 12;
             label.text = label.fontMetrics.elidedText(label.text, Qt::ElideRight, width);
         }
         option.widget->style()->drawControl(QStyle::CE_ItemViewItem, &label, painter, option.widget);
+        if (play) {
+            const auto icon = lineIconPixmap(LineIcon::Play, option.palette.color(role), 14,
+                                             painter->device()->devicePixelRatioF());
+            painter->drawPixmap(button.center() - QPoint(7, 7), icon);
+        }
         if (!device) return;
         drawDisclosure(painter, option, true, index.data(PlaylistSidebar::ExpandedRole).toBool());
         const auto group = m_eject->isEnabled() ? QPalette::Active : QPalette::Disabled;
@@ -177,6 +185,7 @@ bool acceptsDrop(const QListWidgetItem* target, const QMimeData* mime) {
 }  // namespace
 
 PlaylistSidebar::PlaylistSidebar(QWidget* parent) : QListWidget(parent) {
+    setMouseTracking(true);
     setIconSize(QSize(16, 16));
     setAcceptDrops(true);
     setDropIndicatorShown(true);
@@ -243,6 +252,11 @@ void PlaylistSidebar::mousePressEvent(QMouseEvent* event) {
     if (m_ejectAction && m_ejectAction->isEnabled() && event->button() == Qt::LeftButton &&
         item && item->data(DeviceRowRole).toBool() && ejectRect(visualItemRect(item), layoutDirection()).contains(pos)) {
         m_ejectAction->trigger();
+        return;
+    }
+    if (event->button() == Qt::LeftButton && item && item->data(PlayableRole).toBool() &&
+        ejectRect(visualItemRect(item), layoutDirection()).contains(pos)) {
+        Q_EMIT playRequested(row(item));
         return;
     }
     QListWidget::mousePressEvent(event);

@@ -23,20 +23,20 @@ struct SoundSuggestion {
     TrackEdit editFor(const Track& track) const;
 };
 
-// Runs on the library worker, with at most two local decoders and one
-// AcoustID request at a time. The database must belong to the calling thread.
+// Runs on the library worker, with a pool of local decoders and one AcoustID
+// request at a time. The database must belong to the calling thread.
 class AcoustIdLookup {
 public:
     enum class Outcome { Finished, UserKeyNeeded };
     using Found = std::function<void(int index, const SoundSuggestion&)>;
-    using FingerprintReader = decltype(&fingerprintAudio);
+    using FingerprintReader = std::function<AudioFingerprint(const QString&, qint64, const std::atomic<bool>&)>;
 
     explicit AcoustIdLookup(const QString& clientKey, const QString& userKey = {},
                             FingerprintReader fingerprint = fingerprintAudio);
     static QString configuredClientKey();
     void setServiceUrls(const QString& acoustId, const QString& musicBrainz);
     Outcome lookUp(LibraryDatabase& db, const QList<Track>& tracks, const std::atomic<bool>& cancel,
-                   const Found& found) const;
+                   const Found& found, int processingThreads = 0) const;
 
 private:
     QString m_clientKey;

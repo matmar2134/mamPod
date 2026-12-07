@@ -643,8 +643,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
     // of the one being copied; copying and every libgpod call stay on this
     // thread, in order. The workers only see the songs that were on the iPod
     // before (duplicates among the files being added are caught below).
-    const int threads =
-        std::max(1, options.conversionThreads > 0 ? options.conversionThreads : CpuInfo::defaultConversionThreads());
+    const int threads = CpuInfo::effectiveProcessingThreads(options.processingThreads);
     QThreadPool pool;
     pool.setMaxThreadCount(threads);
     const QSet<QString> onIpod = existing;

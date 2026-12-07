@@ -25,6 +25,7 @@
 #include <taglib/mpegfile.h>
 #include <taglib/tpropertymap.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -36,6 +37,10 @@
 #include <QFileInfo>
 #include <QImage>
 #include <QJsonObject>
+#include <QMutex>
+#include <QSemaphore>
+#include <QSet>
+#include <QThread>
 #include <QtEndian>
 #include <QTemporaryDir>
 #include <QSqlDatabase>
@@ -197,6 +202,8 @@ private Q_SLOTS:
     void addsTaggedSoundCheck();
     void migratesVolumeGain_data();
     void migratesVolumeGain();
+    void analyzesVolumeWithProcessingLimit_data();
+    void analyzesVolumeWithProcessingLimit();
     void syncsVolumeInPlace();
     void syncsToAnIpod();
     void syncsMisnamedAudio();
@@ -2292,6 +2299,93 @@ void LibraryTest::migratesVolumeGain() {
     const auto snapshot = db.snapshot();
     QCOMPARE(snapshot.tracks.front().volumeGainDb, std::optional<double>(0.0));
     QVERIFY(snapshot.tracks.front().volumeTagsChecked);
+}
+
+void LibraryTest::analyzesVolumeWithProcessingLimit_data() {
+    QTest::addColumn<int>("threads");
+    QTest::addColumn<bool>("cancel");
+    QTest::newRow("one") << 1 << false;
+    QTest::newRow("two") << 2 << false;
+    QTest::newRow("cancel") << 2 << true;
+}
+
+void LibraryTest::analyzesVolumeWithProcessingLimit() {
+    QFETCH(int, threads);
+    QFETCH(bool, cancel);
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString path = temp.filePath("library.sqlite");
+    const QString first = temp.filePath("first.mp3");
+    LibraryDatabase db;
+    QString error;
+    QVERIFY2(db.open(path, &error), qPrintable(error));
+    AudioTags tags;
+    tags.title = QStringLiteral("Song");
+    QVERIFY(db.insertTrack(first, 0, 0, tags));
+    QVERIFY(db.insertTrack(temp.filePath("second.mp3"), 0, 0, tags));
+    QVERIFY(db.insertTrack(temp.filePath("third.mp3"), 0, 0, tags));
+
+    QSemaphore firstStarted, releaseFirst;
+    std::atomic<bool> stalled{false};
+    QMutex mutex;
+    QSet<QThread*> workers;
+    int active = 0;
+    int peak = 0;
+    LibrarySession session([&](const QString& song, const std::atomic<bool>& cancelled, QString*)
+                               -> std::optional<double> {
+        {
+            QMutexLocker lock(&mutex);
+            workers.insert(QThread::currentThread());
+            peak = std::max(peak, ++active);
+        }
+        const auto finished = qScopeGuard([&] {
+            QMutexLocker lock(&mutex);
+            --active;
+        });
+        if (threads > 1) {
+            if (QDir::fromNativeSeparators(song) == first) {
+                firstStarted.release(2);
+                if (!releaseFirst.tryAcquire(1, 5000)) stalled = true;
+            } else if (!firstStarted.tryAcquire(1, 5000)) {
+                stalled = true;
+            }
+        }
+        if (cancelled) return {};
+        return -4.0;
+    });
+    QSignalSpy opened(&session, &LibrarySession::opened);
+    session.open(path);
+    QCOMPARE(opened.size(), 1);
+
+    QList<int> progress;
+    connect(&session, &LibrarySession::progress, this, [&](const QString&, int done, int total) {
+        progress << done;
+        QCOMPARE(total, 3);
+        if (threads == 1 || done != 2) return;
+        const auto release = qScopeGuard([&] { releaseFirst.release(); });
+        const auto tracks = db.snapshot().tracks;
+        QCOMPARE(tracks.size(), 3);
+        // The first song is still running while the next two are already saved.
+        QVERIFY(!tracks[0].volumeGainDb);
+        QCOMPARE(tracks[1].volumeGainDb, std::optional<double>(-4.0));
+        QCOMPARE(tracks[2].volumeGainDb, std::optional<double>(-4.0));
+        if (cancel) session.requestCancel();
+    });
+    QSignalSpy analyzed(&session, &LibrarySession::volumeAnalyzed);
+    session.analyzeVolume({}, threads);
+    QVERIFY2(!stalled, "Volume analysis waited for the first song before saving the next two");
+    QCOMPARE(peak, threads);
+    QCOMPARE(workers.size(), threads);
+    QCOMPARE(progress, (QList<int>{0, 1, 2, 3}));
+    QCOMPARE(analyzed.size(), 1);
+    const auto result = analyzed.first().at(0).value<ChangeResult>();
+    QVERIFY(result.ok);
+    QVERIFY(result.warnings.isEmpty());
+    QCOMPARE(result.message.contains(QStringLiteral("Analysis stopped.")), cancel);
+    const auto tracks = db.snapshot().tracks;
+    QCOMPARE(tracks[0].volumeGainDb, cancel ? std::nullopt : std::optional<double>(-4.0));
+    QCOMPARE(tracks[1].volumeGainDb, std::optional<double>(-4.0));
+    QCOMPARE(tracks[2].volumeGainDb, std::optional<double>(-4.0));
 }
 
 void LibraryTest::syncsVolumeInPlace() {

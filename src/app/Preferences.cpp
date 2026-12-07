@@ -57,7 +57,7 @@ Preferences Preferences::load() {
     p.addOptions.skipDuplicates = s.value(QStringLiteral("add/skipDuplicates"), true).toBool();
     p.addOptions.conversionCacheBytes =
         s.value(QStringLiteral("add/conversionCacheBytes"), kDefaultCacheBytes).toLongLong();
-    p.addOptions.conversionThreads = std::clamp(s.value(QStringLiteral("add/conversionThreads"), 0).toInt(), 0,
+    p.addOptions.processingThreads = std::clamp(s.value(QStringLiteral("add/conversionThreads"), 0).toInt(), 0,
                                                 CpuInfo::detect().threads);
     p.checkForUpdatesAutomatically = s.value(QStringLiteral("updates/automatic"), true).toBool();
     p.organizeLibrary = s.value(QStringLiteral("library/organize"), false).toBool();
@@ -73,7 +73,7 @@ void Preferences::save() const {
     s.setValue(QStringLiteral("add/setSoundCheck"), addOptions.setSoundCheck);
     s.setValue(QStringLiteral("add/skipDuplicates"), addOptions.skipDuplicates);
     s.setValue(QStringLiteral("add/conversionCacheBytes"), addOptions.conversionCacheBytes);
-    s.setValue(QStringLiteral("add/conversionThreads"), addOptions.conversionThreads);
+    s.setValue(QStringLiteral("add/conversionThreads"), addOptions.processingThreads);
     s.setValue(QStringLiteral("updates/automatic"), checkForUpdatesAutomatically);
     s.setValue(QStringLiteral("library/organize"), organizeLibrary);
     // A lower limit takes effect right away.
@@ -152,9 +152,9 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     // 0 = automatic: one song per physical core.
     const CpuInfo cpu = CpuInfo::detect();
     m_threads->setRange(0, cpu.threads);
-    m_threads->setSpecialValueText(tr("Automatic (%1)").arg(CpuInfo::defaultConversionThreads()));
+    m_threads->setSpecialValueText(tr("Automatic (%1)").arg(CpuInfo::effectiveProcessingThreads(0)));
     m_threads->setSuffix(tr(" at a time"));
-    m_threads->setValue(p.addOptions.conversionThreads);
+    m_threads->setValue(p.addOptions.processingThreads);
 
     auto* look = new QGroupBox(tr("Appearance"), this);
     look->setObjectName(QStringLiteral("appearanceSettings"));
@@ -179,9 +179,6 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
                               "You can also choose AAC for all lossless songs in an iPod's Sync Settings."));
     addForm->addRow(tr("AAC bitrate"), m_bitrate);
     m_bitrate->setToolTip(tr("Used whenever mamPod converts a song to AAC."));
-    addForm->addRow(tr("Parallel conversions"), m_threads);
-    m_threads->setToolTip(tr("Automatic uses one conversion per physical processor core. "
-                             "Lower this setting to leave more resources for other apps."));
 
     // Converted files: kept so adding a song again (to another iPod, or after
     // deleting it) doesn't convert it again.
@@ -207,6 +204,13 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     });
     addForm->addRow(cacheNote);
 
+    auto* performance = new QGroupBox(tr("Performance"), this);
+    auto* performanceForm = new QFormLayout(performance);
+    performanceForm->addRow(tr("Songs processed at once"), m_threads);
+    m_threads->setToolTip(tr("Applies to converting songs for the iPod, Analyze Volume, and fingerprinting "
+                             "for Identify by Sound. Automatic uses one song per physical processor core "
+                             "where available. Lower this setting to leave more resources for other apps."));
+
     auto* updates = new QGroupBox(tr("Updates"), this);
     auto* updatesLayout = new QVBoxLayout(updates);
     m_checkForUpdates->setChecked(p.checkForUpdatesAutomatically);
@@ -214,16 +218,16 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
                                     "You can check manually from the Help menu at any time."));
     updatesLayout->addWidget(m_checkForUpdates);
 
-    // Keep the form fields in both groups on the same column.
+    // Keep the form fields in the groups on the same column.
     int labelWidth = 0;
-    for (auto* form : {lookForm, addForm}) {
+    for (auto* form : {lookForm, addForm, performanceForm}) {
         for (int row = 0; row < form->rowCount(); ++row) {
             if (auto* item = form->itemAt(row, QFormLayout::LabelRole)) {
                 labelWidth = std::max(labelWidth, item->sizeHint().width());
             }
         }
     }
-    for (auto* form : {lookForm, addForm}) {
+    for (auto* form : {lookForm, addForm, performanceForm}) {
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         for (int row = 0; row < form->rowCount(); ++row) {
             if (auto* item = form->itemAt(row, QFormLayout::LabelRole)) {
@@ -244,6 +248,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     generalLayout->addWidget(look);
     generalLayout->addWidget(transfer);
     generalLayout->addWidget(adding);
+    generalLayout->addWidget(performance);
     generalLayout->addWidget(updates);
     generalLayout->addStretch();
     m_tabs->addTab(general, tr("General"));
@@ -333,7 +338,7 @@ Preferences PreferencesDialog::preferences() const {
     p.addOptions.setSoundCheck = m_soundCheck->isChecked();
     p.addOptions.skipDuplicates = m_skipDuplicates->isChecked();
     p.addOptions.conversionCacheBytes = m_cache->currentData().toLongLong();
-    p.addOptions.conversionThreads = m_threads->value();
+    p.addOptions.processingThreads = m_threads->value();
     p.checkForUpdatesAutomatically = m_checkForUpdates->isChecked();
     p.organizeLibrary = m_organizeLibrary ? m_organizeLibrary->isChecked() : Preferences::load().organizeLibrary;
     return p;

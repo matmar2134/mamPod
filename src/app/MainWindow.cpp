@@ -379,10 +379,13 @@ void MainWindow::buildActions() {
     m_playAction = make(tr("&Play"), &MainWindow::playSelected);
     m_editAction = make(tr("Song &Info…"), &MainWindow::editSelected, QKeySequence(tr("Ctrl+I")));
     m_removeExtraCopiesAction = make(tr("Remove E&xtra Copies\u2026"), &MainWindow::removeExtraCopies);
-    m_analyzeVolumeAction = make(tr("Analyze Volume\u2026"), [this] {
+    m_analyzeVolumeAction = make(tr("Analyze Volume…"), [this] {
         const auto selected = ids(selectedTracks());
-        startLibraryJob(tr("Analyzing volume\u2026"));
-        QMetaObject::invokeMethod(m_library, [library = m_library, selected] { library->analyzeVolume(selected); });
+        const int processingThreads = Preferences::load().addOptions.processingThreads;
+        startLibraryJob(tr("Analyzing volume…"));
+        QMetaObject::invokeMethod(m_library, [library = m_library, selected, processingThreads] {
+            library->analyzeVolume(selected, processingThreads);
+        });
     });
     m_findArtworkAction = make(tr("Find Album &Artwork…"), [this] { findArtwork(!songsViewActive() && !selectedTracks().isEmpty()); });
     m_albumInfoAction = make(tr("Look Up Album I&nfo…"), [this] { showAlbumInfoDialog(!songsViewActive() && !selectedTracks().isEmpty()); });

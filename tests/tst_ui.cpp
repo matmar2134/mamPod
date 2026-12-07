@@ -28,6 +28,7 @@
 #include "device/DeviceWatcher.h"
 #include "library/TrackFilterProxy.h"
 #include "library/TrackTableModel.h"
+#include "media/CpuInfo.h"
 #include "media/TagReader.h"
 
 #include <taglib/id3v2tag.h>
@@ -47,6 +48,7 @@
 #include <QDropEvent>
 #include <QDir>
 #include <QFile>
+#include <QFormLayout>
 #include <QMimeData>
 #include <QUrl>
 #include <QInputDialog>
@@ -1504,13 +1506,16 @@ void UiTest::preferencesPreviewAndKeys() {
     QSettings settings;
     const auto originalTheme = settings.value("ui/theme");
     const auto originalAccent = settings.value("ui/accent");
+    const auto originalThreads = settings.value("add/conversionThreads");
     const auto restore = qScopeGuard([&] {
         settings.setValue("ui/theme", originalTheme);
         settings.setValue("ui/accent", originalAccent);
+        settings.setValue("add/conversionThreads", originalThreads);
         Preferences::load().applyTheme();
     });
     settings.setValue("ui/theme", int(ThemeMode::Light));
     settings.setValue("ui/accent", "#2f7cf6");
+    settings.setValue("add/conversionThreads", 1);
     Preferences::load().applyTheme();
 
     const QString path = m_tmp.filePath("music-" + QString(120, u'a') + "-folder");
@@ -1538,6 +1543,22 @@ void UiTest::preferencesPreviewAndKeys() {
     QCOMPARE(appearance->title(), "Appearance");
     const auto combos = appearance->findChildren<QComboBox*>();
     QCOMPARE(combos.size(), 2);
+    QGroupBox* performance = nullptr;
+    for (auto* group : dialog->findChildren<QGroupBox*>())
+        if (group->title() == QStringLiteral("Performance")) performance = group;
+    QVERIFY(performance);
+    auto* form = qobject_cast<QFormLayout*>(performance->layout());
+    QVERIFY(form);
+    auto* threads = performance->findChild<QSpinBox*>();
+    QVERIFY(threads);
+    auto* label = qobject_cast<QLabel*>(form->labelForField(threads));
+    QVERIFY(label);
+    QCOMPARE(label->text(), QStringLiteral("Songs processed at once"));
+    QCOMPARE(threads->text(), QStringLiteral("1 at a time"));
+    QCOMPARE(dialog->preferences().addOptions.processingThreads, 1);
+    threads->setValue(0);
+    QCOMPARE(threads->text(), QStringLiteral("Automatic (%1)").arg(CpuInfo::effectiveProcessingThreads(0)));
+    threads->setValue(1);
     auto* folders = dialog->findChild<QListWidget*>("libraryFolders");
     QVERIFY(folders);
     const QString displayPath = QDir::toNativeSeparators(path);

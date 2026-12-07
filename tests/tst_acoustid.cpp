@@ -6,6 +6,11 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QMutex>
+#include <QScopeGuard>
+#include <QSemaphore>
+#include <QSet>
+#include <QThread>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QTemporaryDir>
@@ -99,6 +104,63 @@ Track makeFile(const QString& path, const QByteArray& fingerprint, quint64 id) {
 class TestAcoustId : public QObject {
     Q_OBJECT
 private Q_SLOTS:
+    void fingerprintsWithProcessingLimit_data() {
+        QTest::addColumn<int>("threads");
+        QTest::newRow("one") << 1;
+        QTest::newRow("two") << 2;
+    }
+
+    void fingerprintsWithProcessingLimit() {
+        QFETCH(int, threads);
+        QTemporaryDir temp;
+        QVERIFY(temp.isValid());
+        LibraryDatabase db;
+        QString error;
+        QVERIFY2(db.open(temp.filePath("library.sqlite"), &error), qPrintable(error));
+        const auto first = makeFile(temp.filePath("one"), "a", 1);
+        const auto second = makeFile(temp.filePath("two"), "b", 2);
+        const auto third = makeFile(temp.filePath("three"), "c", 3);
+        QVERIFY(first.id && second.id && third.id);
+
+        QSemaphore firstStarted, thirdStarted;
+        std::atomic<bool> stalled{false};
+        QMutex mutex;
+        QSet<QThread*> workers;
+        int active = 0;
+        int peak = 0;
+        AcoustIdLookup lookup(QStringLiteral("test-key"), {},
+            [&](const QString& path, qint64, const std::atomic<bool>&) {
+                {
+                    QMutexLocker lock(&mutex);
+                    workers.insert(QThread::currentThread());
+                    peak = std::max(peak, ++active);
+                }
+                const auto finished = qScopeGuard([&] {
+                    QMutexLocker lock(&mutex);
+                    --active;
+                });
+                if (threads > 1) {
+                    if (path == first.localPath) {
+                        firstStarted.release(2);
+                        if (!thirdStarted.tryAcquire(1, 5000)) stalled = true;
+                    } else {
+                        if (!firstStarted.tryAcquire(1, 5000)) stalled = true;
+                        if (path == third.localPath) thirdStarted.release();
+                    }
+                }
+                // No fingerprint to send, so the pool can be tested without requests.
+                return AudioFingerprint{};
+            });
+        std::atomic<bool> cancel{false};
+        QList<int> found;
+        lookup.lookUp(db, {first, second, third}, cancel,
+                      [&](int index, const SoundSuggestion&) { found << index; }, threads);
+        QVERIFY2(!stalled, "The third fingerprint waited for the first despite a free worker");
+        QCOMPARE(peak, threads);
+        QCOMPARE(workers.size(), threads);
+        QCOMPARE(found, (QList<int>{0, 1, 2}));
+    }
+
     void requestsMatchesAndCache() {
         QTemporaryDir temp;
         QVERIFY(temp.isValid());

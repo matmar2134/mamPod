@@ -11,7 +11,9 @@
 #include <QStringList>
 
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <optional>
 
 Q_MOC_INCLUDE("library/AcoustIdLookup.h")
 
@@ -67,7 +69,10 @@ struct LibraryImportResult {
 class LibrarySession : public QObject {
     Q_OBJECT
 public:
+    using VolumeAnalyzer = std::function<std::optional<double>(const QString&, const std::atomic<bool>&, QString*)>;
+
     explicit LibrarySession(QObject* parent = nullptr);
+    explicit LibrarySession(VolumeAnalyzer analyzer, QObject* parent = nullptr);
     ~LibrarySession() override;
 
     // Where the library is kept: MAMPOD_DATA_DIR, or %LOCALAPPDATA%\mamPod,
@@ -78,7 +83,7 @@ public:
     // current file. Everything done so far is kept.
     void requestCancel() { m_cancel = true; }
     void identifySongs(const QList<Track>& tracks, const QString& userKey,
-                       const std::shared_ptr<std::atomic<bool>>& cancel);
+                       const std::shared_ptr<std::atomic<bool>>& cancel, int processingThreads = 0);
 
 public Q_SLOTS:
     // Opens (creating if needed) the library. Emits opened() or openFailed().
@@ -94,7 +99,7 @@ public Q_SLOTS:
     // library folder. Cheap when nothing changed (size + modification time).
     void rescan();
     void checkArtwork();
-    void analyzeVolume(const QList<quint64>& trackIds);
+    void analyzeVolume(const QList<quint64>& trackIds, int processingThreads = 0);
     // Imports only the supplied files. Cancellation rolls back the import.
     void importITunesLibrary(const QString& path);
     void importPlaylists(const QStringList& paths);
@@ -152,6 +157,7 @@ private:
 
     std::unique_ptr<LibraryDatabase> m_db;
     SnapshotPtr m_snapshot;
+    VolumeAnalyzer m_analyzeVolume;
     std::atomic<bool> m_cancel{false};
 };
 

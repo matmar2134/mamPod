@@ -39,8 +39,8 @@ CpuInfo CpuInfo::detect() {
     return info;
 }
 
-int CpuInfo::defaultConversionThreads() {
-    return std::max(1, detect().cores);
+int CpuInfo::effectiveProcessingThreads(int configuredThreads) {
+    return std::max(1, configuredThreads > 0 ? configuredThreads : detect().cores);
 }
 
 }  // namespace mampod

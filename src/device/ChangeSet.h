@@ -67,8 +67,8 @@ struct AddOptions {
     // Converted files are kept up to this size so they aren't converted again
     // (0 = don't keep them). See ConversionCache.
     qint64 conversionCacheBytes = 0;
-    // Songs converted at the same time (0 = CpuInfo::defaultConversionThreads()).
-    int conversionThreads = 0;
+    // Songs processed at the same time (0 = automatic).
+    int processingThreads = 0;
     // Per-iPod AAC bitrate for lossless sources. Zero uses the usual add policy.
     int losslessAacBitrateKbps = 0;
     bool setSoundCheck = true;

@@ -30,8 +30,10 @@
 
 #include <memory>
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
 #include <QJsonObject>
 #include <QtEndian>
@@ -158,6 +160,7 @@ class LibraryTest : public QObject {
     Q_OBJECT
 private Q_SLOTS:
     void initTestCase();
+    void ffmpegPathSkipsFolders();
     void organizerBuildsPaths();
     void organizerPlansCollisions();
     void organizerMovesFilesAndKeepsHistory();
@@ -213,6 +216,20 @@ private:
 
     QTemporaryDir m_tmp;
 };
+
+void LibraryTest::ffmpegPathSkipsFolders() {
+    // A build folder holds a "ffmpeg" folder next to the app; it isn't the program.
+    const QDir appDir(QCoreApplication::applicationDirPath());
+    const QString folder = appDir.filePath(QStringLiteral("ffmpeg"));
+    const bool made = !QFileInfo::exists(folder) && appDir.mkdir(QStringLiteral("ffmpeg"));
+    const QByteArray configured = qgetenv("MAMPOD_FFMPEG");
+    qunsetenv("MAMPOD_FFMPEG");
+    const QString found = Transcoder::ffmpegPath();
+    qputenv("MAMPOD_FFMPEG", configured);
+    if (configured.isEmpty()) qunsetenv("MAMPOD_FFMPEG");
+    if (made) appDir.rmdir(QStringLiteral("ffmpeg"));
+    QVERIFY(found.isEmpty() || QFileInfo(found).isFile());
+}
 
 void LibraryTest::organizerBuildsPaths() {
     Track track;

@@ -98,7 +98,7 @@ QString Transcoder::ffmpegPath() {
     const QDir appDir(QCoreApplication::applicationDirPath());
     for (const QString& name : {QStringLiteral("ffmpeg.exe"), QStringLiteral("ffmpeg")}) {
         const QString candidate = appDir.filePath(name);
-        if (QFileInfo(candidate).isExecutable()) return candidate;
+        if (const QFileInfo info(candidate); info.isFile() && info.isExecutable()) return candidate;
     }
     return QStandardPaths::findExecutable(QStringLiteral("ffmpeg"));
 }

@@ -1,5 +1,6 @@
 #include "app/ArtworkDialog.h"
 
+#include "app/CoverCache.h"
 #include "library/Plural.h"
 #include "media/TagReader.h"
 
@@ -127,9 +128,8 @@ public:
     // Results of a search; a cover is picked for albums without artwork.
     void setCandidates(const QList<ArtworkCandidate>& found, const QString& error) {
         searched = error.isEmpty();
-        // Square covers first (within 2% counts as square), then the closest
-        // to square. Otherwise the order is kept: folder images, then the
-        // best online match.
+        // For albums, put square covers first. For singles, keep the order
+        // from the lookup so exact title and artist matches stay first.
         auto offSquare = [](const ArtworkCandidate& c) {
             const QSize s = c.originalSize;
             if (s.isEmpty()) return 1.0;
@@ -137,8 +137,9 @@ public:
             return off <= 0.02 ? 0.0 : off;
         };
         QList<ArtworkCandidate> ordered = found;
-        std::stable_sort(ordered.begin(), ordered.end(),
-                         [&](const ArtworkCandidate& a, const ArtworkCandidate& b) { return offSquare(a) < offSquare(b); });
+        if (!group.single)
+            std::stable_sort(ordered.begin(), ordered.end(),
+                             [&](const ArtworkCandidate& a, const ArtworkCandidate& b) { return offSquare(a) < offSquare(b); });
         for (const ArtworkCandidate& c : ordered) {
             if (std::none_of(m_candidates.begin(), m_candidates.end(),
                              [&](const ArtworkCandidate& existing) { return existing.image == c.image; }))
@@ -254,11 +255,12 @@ private:
     bool m_suggested = false;
 };
 
-ArtworkDialog::ArtworkDialog(const SnapshotPtr& library, const QSet<quint64>& selected, QWidget* parent)
-    : QDialog(parent), m_library(library), m_selected(selected) {
+ArtworkDialog::ArtworkDialog(const SnapshotPtr& source, const QSet<quint64>& selected, QWidget* parent,
+                             CoverCache* deviceCovers)
+    : QDialog(parent), m_source(source), m_deviceCovers(deviceCovers), m_selected(selected) {
     setWindowTitle(tr("Album Artwork"));
     resize(900, 640);
-    m_albums = groupAlbums(*library);
+    m_albums = groupAlbums(*source, nullptr, AlbumGrouping::AlbumsAndSingles);
 
     auto* layout = new QVBoxLayout(this);
     auto* controls = new QHBoxLayout;
@@ -266,24 +268,30 @@ ArtworkDialog::ArtworkDialog(const SnapshotPtr& library, const QSet<quint64>& se
     m_scope = new QComboBox(this);
     int missing = 0;
     for (const AlbumGroup& a : std::as_const(m_albums)) missing += !a.hasArtwork();
-    m_scope->addItem(tr("Albums missing artwork (%L1)").arg(missing), static_cast<int>(Scope::Missing));
+    m_scope->addItem(tr("Missing artwork (%L1)").arg(missing), static_cast<int>(Scope::Missing));
     if (!selected.isEmpty()) {
-        const int count = static_cast<int>(groupAlbums(*library, &selected).size());
-        m_scope->addItem(tr("Selected albums (%L1)").arg(count), static_cast<int>(Scope::Selected));
+        const int count = static_cast<int>(groupAlbums(*source, &selected, AlbumGrouping::AlbumsAndSingles).size());
+        m_scope->addItem(tr("Selected albums and singles (%L1)").arg(count), static_cast<int>(Scope::Selected));
     }
-    m_scope->addItem(tr("All albums (%L1)").arg(m_albums.size()), static_cast<int>(Scope::All));
+    m_scope->addItem(tr("All albums and singles (%L1)").arg(m_albums.size()), static_cast<int>(Scope::All));
     if (!selected.isEmpty()) m_scope->setCurrentIndex(1);
     controls->addWidget(m_scope);
+    m_type = new QComboBox(this);
+    m_type->setObjectName(QStringLiteral("artworkType"));
+    m_type->setAccessibleName(tr("Release type"));
+    m_type->addItem(tr("All"), static_cast<int>(Type::All));
+    m_type->addItem(tr("Albums"), static_cast<int>(Type::Albums));
+    m_type->addItem(tr("Singles"), static_cast<int>(Type::Singles));
+    controls->addWidget(m_type);
     m_filter = new QLineEdit(this);
-    m_filter->setPlaceholderText(tr("Filter albums"));
+    m_filter->setPlaceholderText(tr("Filter by title or artist"));
     m_filter->setClearButtonEnabled(true);
     controls->addWidget(m_filter, 1);
     layout->addLayout(controls);
 
     auto* searchRow = new QHBoxLayout;
     m_online = new QCheckBox(tr("Also search online (MusicBrainz and Cover Art Archive)"), this);
-    m_online->setToolTip(tr("Album and artist names are sent to musicbrainz.org to find covers. "
-                            "Images in the album folders are always checked first."));
+    m_online->setToolTip(tr("The album or song title and artist are sent to musicbrainz.org to find covers."));
     m_online->setChecked(QSettings().value(kOnlineSetting, true).toBool());
     searchRow->addWidget(m_online);
     searchRow->addStretch();
@@ -291,8 +299,8 @@ ArtworkDialog::ArtworkDialog(const SnapshotPtr& library, const QSet<quint64>& se
     searchRow->addWidget(m_search);
     layout->addLayout(searchRow);
 
-    auto* hint = new QLabel(tr("Click a cover to use it for the album, or click it again to leave the album as it is. "
-                               "Covers are saved into the song files at up to %1 × %1 pixels.")
+    auto* hint = new QLabel(tr("Click a cover to select it, or click it again to clear the selection. "
+                               "Covers are saved at up to %1 × %1 pixels.")
                                 .arg(kArtworkMaxSide),
                             this);
     hint->setWordWrap(true);
@@ -338,7 +346,11 @@ ArtworkDialog::ArtworkDialog(const SnapshotPtr& library, const QSet<quint64>& se
 
     connect(m_scope, &QComboBox::currentIndexChanged, this, [this] {
         updateRows();
-        startSearch();
+        search(false);
+    });
+    connect(m_type, &QComboBox::currentIndexChanged, this, [this] {
+        updateRows();
+        search(false);
     });
     connect(m_filter, &QLineEdit::textChanged, this, [this] { updateRows(); });
     connect(m_online, &QCheckBox::toggled, this, [](bool on) { QSettings().setValue(kOnlineSetting, on); });
@@ -350,9 +362,9 @@ ArtworkDialog::ArtworkDialog(const SnapshotPtr& library, const QSet<quint64>& se
     m_filter->setFocus();
     updateRows();
     updateApply();
-    // Start right away: the folder images are quick, and the list fills in
-    // as covers are found.
-    QMetaObject::invokeMethod(this, [this] { startSearch(); }, Qt::QueuedConnection);
+    // Check folders right away. The person can choose what to search before
+    // any requests are sent to MusicBrainz.
+    QMetaObject::invokeMethod(this, [this] { if (!m_lookup) search(false); }, Qt::QueuedConnection);
 }
 
 ArtworkDialog::~ArtworkDialog() {
@@ -374,8 +386,7 @@ void ArtworkDialog::reject() {
     if (chosen > 0) {
         const auto answer = QMessageBox::question(
             this, tr("Album Artwork"),
-            tr("Close without applying? The selected covers for %1 won't be saved.")
-                .arg(plural(chosen, "album", "albums")),
+            tr("Close without applying? The selected covers won't be saved."),
             QMessageBox::Close | QMessageBox::Cancel, QMessageBox::Cancel);
         if (answer != QMessageBox::Close) return;
     }
@@ -420,6 +431,7 @@ void ArtworkDialog::choose(const QString& album, int candidate) {
 
 void ArtworkDialog::updateRows() {
     const auto scope = static_cast<Scope>(m_scope->currentData().toInt());
+    const auto type = static_cast<Type>(m_type->currentData().toInt());
     const QString filter = m_filter->text().trimmed();
     int shown = 0;
     for (auto* row : std::as_const(m_rows)) {
@@ -432,6 +444,7 @@ void ArtworkDialog::updateRows() {
         // An album with a cover picked stays in the list when the scope
         // changes, so a choice doesn't disappear (the filter still applies).
         visible = visible || row->chosen() >= 0;
+        visible = visible && (type == Type::All || a.single == (type == Type::Singles));
         if (visible && !filter.isEmpty())
             visible = a.album.contains(filter, Qt::CaseInsensitive) || a.artist.contains(filter, Qt::CaseInsensitive);
         row->setVisible(visible);
@@ -442,18 +455,28 @@ void ArtworkDialog::updateRows() {
     }
     m_empty->setVisible(shown == 0);
     if (!m_lookup) m_search->setEnabled(shown > 0);
-    if (m_albums.isEmpty()) m_empty->setText(tr("No albums with available songs."));
-    else if (scope == Scope::Missing && filter.isEmpty()) m_empty->setText(tr("Every album has artwork."));
-    else m_empty->setText(tr("No albums to show."));
+    m_empty->setText(tr("No matching albums or singles."));
 }
 
 void ArtworkDialog::loadCurrentArtwork(AlbumArtworkRow* row) {
     if (!row->group.artworkTrackId || row->property("artworkRequested").toBool()) return;
     row->setProperty("artworkRequested", true);
-    QString path;
-    for (const Track& t : m_library->tracks) {
-        if (t.id == row->group.artworkTrackId) path = t.localPath;
+    if (!m_source->device.isLibrary && m_deviceCovers) {
+        const CoverRequest request{false, row->group.artworkTrackId, {}, 0};
+        const auto current = m_deviceCovers->cover(request, kCurrentSize);
+        if (!current.isNull() || m_deviceCovers->isMissing(request)) {
+            row->setCurrent(current.toImage());
+        } else {
+            connect(m_deviceCovers, &CoverCache::coverReady, row, [cache = m_deviceCovers, row, request]
+                    (bool library, quint64 id) {
+                if (!library && id == request.trackId) row->setCurrent(cache->cover(request, kCurrentSize).toImage());
+            });
+        }
+        return;
     }
+    const int index = m_source->indexOf(row->group.artworkTrackId);
+    if (index < 0) return;
+    const QString path = m_source->tracks[index].filePath(m_source->device.mountPoint);
     auto* watcher = new QFutureWatcher<QImage>(row);
     connect(watcher, &QFutureWatcher<QImage>::finished, row, [row, watcher] {
         row->setCurrent(watcher->result());
@@ -470,14 +493,18 @@ void ArtworkDialog::loadCurrentArtwork(AlbumArtworkRow* row) {
 }
 
 void ArtworkDialog::startSearch() {
+    search(m_online->isChecked());
+}
+
+void ArtworkDialog::search(bool online) {
     stopSearch();
     QList<AlbumQuery> queries;
     m_searchRows.clear();
     for (int i = 0; i < m_rows.size(); ++i) {
         AlbumArtworkRow* row = m_rows[i];
-        if (row->isHidden() || (row->searched && (!m_online->isChecked() || row->searchedOnline))) continue;
+        if (row->isHidden() || (row->searched && (!online || row->searchedOnline))) continue;
         const AlbumGroup& a = row->group;
-        queries.append({a.artist, a.album, a.year, static_cast<int>(a.trackIds.size()), a.folders});
+        queries.append({a.artist, a.album, a.year, static_cast<int>(a.trackIds.size()), a.folders, a.single});
         m_searchRows.append(i);
         row->searchPending = true;
         row->setStatus(tr("Waiting…"));
@@ -497,7 +524,6 @@ void ArtworkDialog::startSearch() {
     m_lookup = lookup;
 
     const QList<int> rows = m_searchRows;
-    const bool online = m_online->isChecked();
     connect(lookup, &ArtworkLookup::albumFound, this,
             [this, lookup, rows, online](int index, const QList<ArtworkCandidate>& candidates, const QString& error) {
                 if (lookup != m_lookup || index < 0 || index >= rows.size()) return;
@@ -512,7 +538,7 @@ void ArtworkDialog::startSearch() {
         if (lookup != m_lookup) return;
         m_progress->setRange(0, total);
         m_progress->setValue(done);
-        m_status->setText(tr("Looking for artwork: %L1 of %L2 albums").arg(done).arg(total));
+        m_status->setText(tr("Looking for artwork: %L1 of %L2").arg(done).arg(total));
     });
     connect(lookup, &ArtworkLookup::finished, this, [this, lookup] {
         if (lookup != m_lookup) return;
@@ -552,9 +578,16 @@ void ArtworkDialog::stopSearch() {
 
 void ArtworkDialog::updateApply() {
     int chosen = 0;
-    for (const auto* row : std::as_const(m_rows)) chosen += row->chosen() >= 0;
+    bool includesSingles = false;
+    for (const auto* row : std::as_const(m_rows)) {
+        if (row->chosen() < 0) continue;
+        ++chosen;
+        includesSingles |= row->group.single;
+    }
     m_apply->setEnabled(chosen > 0);
-    m_apply->setText(chosen > 0 ? tr("Apply to %1").arg(plural(chosen, "Album", "Albums")) : tr("Apply"));
+    if (!chosen) m_apply->setText(tr("Apply"));
+    else if (includesSingles) m_apply->setText(tr("Apply (%L1)").arg(chosen));
+    else m_apply->setText(tr("Apply to %1").arg(plural(chosen, "Album", "Albums")));
 }
 
 QList<ArtworkDialog::Choice> ArtworkDialog::choices() const {

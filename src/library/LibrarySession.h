@@ -106,6 +106,7 @@ public Q_SLOTS:
     void organizeLibrary(const QList<mampod::LibraryMove>& moves);
 
     AddOptions deviceAddOptions(const QString& deviceKey, const AddOptions& options) const;
+    QHash<quint64, quint64> linkedLibraryTracks(const QString& deviceKey, QString* error) const;
     bool importDeviceStats(const mampod::SnapshotPtr& ipod);
     // Imports device stats before emitting syncPlanned().
     void setSyncSettings(const QString& deviceKey, const QString& name, const mampod::SyncSettings& settings);

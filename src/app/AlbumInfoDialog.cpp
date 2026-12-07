@@ -345,12 +345,12 @@ bool AlbumInfoDialog::missingInfo(const Track& t) {
     return t.year <= 0 || t.trackNumber <= 0 || t.trackCount <= 0 || t.genre.trimmed().isEmpty();
 }
 
-AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& library, const QSet<quint64>& selected, QWidget* parent)
-    : QDialog(parent), m_library(library), m_selected(selected) {
+AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& source, const QSet<quint64>& selected, QWidget* parent)
+    : QDialog(parent), m_selected(selected) {
     setWindowTitle(tr("Album Info"));
     resize(920, 680);
-    for (const Track& t : library->tracks) m_songs.insert(t.id, t);
-    m_albums = groupAlbums(*library);
+    for (const Track& t : source->tracks) m_songs.insert(t.id, t);
+    m_albums = groupAlbums(*source, nullptr, AlbumGrouping::AlbumsOnly);
 
     auto* layout = new QVBoxLayout(this);
     auto* controls = new QHBoxLayout;
@@ -363,7 +363,7 @@ AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& library, const QSet<quint64>
     }
     m_scope->addItem(tr("Albums with missing info (%L1)").arg(missing), static_cast<int>(Scope::Missing));
     if (!selected.isEmpty()) {
-        const int count = static_cast<int>(groupAlbums(*library, &selected).size());
+        const int count = static_cast<int>(groupAlbums(*source, &selected, AlbumGrouping::AlbumsOnly).size());
         m_scope->addItem(tr("Selected albums (%L1)").arg(count), static_cast<int>(Scope::Selected));
     }
     m_scope->addItem(tr("All albums (%L1)").arg(m_albums.size()), static_cast<int>(Scope::All));

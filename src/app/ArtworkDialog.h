@@ -21,6 +21,7 @@ class QVBoxLayout;
 namespace mampod {
 
 class AlbumArtworkRow;
+class CoverCache;
 
 // Finds album artwork (images in the album folders, or online) and lets the
 // person pick a cover per album. Nothing changes until Apply; then
@@ -38,7 +39,8 @@ public:
 
     // `selected`: songs selected when the dialog was opened; with any, the
     // dialog starts with their albums.
-    ArtworkDialog(const SnapshotPtr& library, const QSet<quint64>& selected, QWidget* parent = nullptr);
+    ArtworkDialog(const SnapshotPtr& source, const QSet<quint64>& selected, QWidget* parent = nullptr,
+                  CoverCache* deviceCovers = nullptr);
     ~ArtworkDialog() override;
 
     QList<Choice> choices() const;
@@ -58,12 +60,15 @@ public:
     void keyPressEvent(QKeyEvent* event) override;
 
 private:
+    enum class Type { All, Albums, Singles };
     void updateRows();
     void updateApply();
+    void search(bool online);
     void stopSearch();
     void loadCurrentArtwork(AlbumArtworkRow* row);
 
-    SnapshotPtr m_library;
+    SnapshotPtr m_source;
+    CoverCache* m_deviceCovers;
     QList<AlbumGroup> m_albums;
     QSet<quint64> m_selected;
     QList<AlbumArtworkRow*> m_rows;
@@ -71,6 +76,7 @@ private:
     QString m_coverArtArchiveUrl;
 
     QComboBox* m_scope;
+    QComboBox* m_type;
     QLineEdit* m_filter;
     QCheckBox* m_online;
     QPushButton* m_search;

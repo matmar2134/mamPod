@@ -1196,7 +1196,8 @@ void MainWindow::connectLibrary() {
     connect(m_library, &LibrarySession::artworkChecked, this, [this](int, const SnapshotPtr& snapshot) {
         if (snapshot) showSnapshot(snapshot);
         finishLibraryJob();
-        if (std::exchange(m_artworkDialogPending, false)) showArtworkDialog(m_artworkForSelection);
+        if (auto selected = std::exchange(m_pendingArtworkSelection, std::nullopt))
+            showArtworkDialog(m_librarySnapshot, *selected);
     });
     connect(m_library, &LibrarySession::updated, this, [this](const SnapshotPtr& snapshot) {
         if (snapshot) showSnapshot(snapshot);
@@ -2005,7 +2006,7 @@ void MainWindow::updateActions() {
     m_removeExtraCopiesAction->setEnabled(writable && library && pl && pl->kind == Playlist::Kind::Duplicates);
     m_analyzeVolumeAction->setEnabled(m_snapshot && m_snapshot == m_librarySnapshot &&
                                       m_librarySnapshot->device.canWrite && !m_libraryBusy);
-    m_findArtworkAction->setEnabled(m_librarySnapshot && m_librarySnapshot->device.canWrite && !m_libraryBusy);
+    m_findArtworkAction->setEnabled(canApplyAlbumLookup(m_snapshot));
     m_albumInfoAction->setEnabled(m_findArtworkAction->isEnabled());
     m_identifySongsAction->setEnabled(m_identifySongsAction->isVisible() && library && writable && selected);
     const bool inEditablePlaylist = writable && pl && pl->isEditable();
@@ -2110,9 +2111,10 @@ void MainWindow::apply(const ChangeSet& changes, const QString& description) {
     applyTo(m_snapshot, changes, description);
 }
 
-void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, const QString& description) {
+bool MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, const QString& description,
+                         const std::shared_ptr<QTemporaryDir>& artworkFiles) {
     const SnapshotPtr snapshot = target;
-    if (!snapshot || changes.isEmpty()) return;
+    if (!snapshot || changes.isEmpty()) return false;
     const auto artworkEdits = [&changes] {
         QList<quint64> edited;
         for (const auto& edit : changes.edits)
@@ -2121,21 +2123,21 @@ void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, co
         return edited;
     };
     if (snapshot->device.isLibrary) {
-        if (snapshot != m_librarySnapshot || m_libraryBusy || !snapshot->device.canWrite) return;
+        if (snapshot != m_librarySnapshot || m_libraryBusy || !snapshot->device.canWrite) return false;
         m_libraryCoverEdits = artworkEdits();
         startLibraryJob(description, !changes.addFiles.isEmpty());
         const bool organize = Preferences::load().organizeLibrary;
-        QMetaObject::invokeMethod(m_library, [s = m_library, changes, description, organize] {
+        QMetaObject::invokeMethod(m_library, [s = m_library, changes, description, organize, artworkFiles] {
             s->applyChanges(changes, description, organize);
         });
-        return;
+        return true;
     }
-    if (snapshot != m_deviceSnapshot || m_busy || !m_loadingMountPoint.isEmpty()) return;
+    if (snapshot != m_deviceSnapshot || m_busy || !m_loadingMountPoint.isEmpty()) return false;
     if (!snapshot->device.canWrite) {
         QMessageBox::information(this, tr("Read-Only"), snapshot->device.writeBlocker);
-        return;
+        return false;
     }
-    if (!confirmFirstWrite() || snapshot != m_deviceSnapshot) return;
+    if (!confirmFirstWrite() || snapshot != m_deviceSnapshot) return false;
 
     // Plays recorded on the iPod are merged into total play counts by the
     // next database write; offer to export them first.
@@ -2152,7 +2154,7 @@ void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, co
                "Export them for Last.fm or ListenBrainz first?")
                 .arg(plural(recentPlays, "play", "plays")),
             QMessageBox::Yes | QMessageBox::No | QMessageBox::Cancel, QMessageBox::Yes);
-        if (answer == QMessageBox::Cancel || snapshot != m_deviceSnapshot) return;
+        if (answer == QMessageBox::Cancel || snapshot != m_deviceSnapshot) return false;
         if (answer == QMessageBox::Yes) exportPlays(snapshot);
     }
 
@@ -2164,7 +2166,7 @@ void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, co
                                 "Those files will be skipped."));
     }
 
-    if (snapshot != m_deviceSnapshot || m_busy) return;
+    if (snapshot != m_deviceSnapshot || m_busy || !m_loadingMountPoint.isEmpty()) return false;
     // Release any file the player holds that might be deleted.
     if (m_player->mountPoint() == snapshot->device.mountPoint &&
         changes.deleteTracks.contains(m_player->currentTrackId())) m_player->stop();
@@ -2182,8 +2184,11 @@ void MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, co
             });
         });
     } else {
-        QMetaObject::invokeMethod(m_session, [s = m_session, changes, description] { s->applyChanges(changes, description); });
+        QMetaObject::invokeMethod(m_session, [s = m_session, changes, description, artworkFiles] {
+            s->applyChanges(changes, description);
+        });
     }
+    return true;
 }
 
 void MainWindow::beginBusy(const QString& message, bool cancellable) {
@@ -2391,40 +2396,87 @@ void MainWindow::removeExtraCopies() {
     QMetaObject::invokeMethod(m_library, [session = m_library, removals] { session->removeExtraCopies(removals); });
 }
 
-void MainWindow::findArtwork(bool selectedAlbums) {
-    if (!m_findArtworkAction->isEnabled()) return;
-    m_artworkForSelection = selectedAlbums;
-    m_artworkSelection = selectedAlbums && m_snapshot == m_librarySnapshot ? ids(selectedTracks()) : QList<quint64>{};
-    // Songs scanned by older versions don't know yet whether they have
-    // artwork; check them once, so "Albums without artwork" is right.
-    const bool unchecked = std::any_of(m_librarySnapshot->tracks.begin(), m_librarySnapshot->tracks.end(),
-                                       [](const Track& t) { return !t.missing && !t.artworkChecked; });
-    if (!unchecked) {
-        showArtworkDialog(selectedAlbums);
+bool MainWindow::canApplyAlbumLookup(const SnapshotPtr& source) const {
+    if (!source || !source->device.canWrite || m_libraryBusy) return false;
+    if (source->device.isLibrary) return source == m_librarySnapshot;
+    return source == m_deviceSnapshot && !m_busy && m_loadingMountPoint.isEmpty();
+}
+
+void MainWindow::applyAlbumLookup(const SnapshotPtr& source, const ChangeSet& changes, const QString& description,
+                                  const std::shared_ptr<QTemporaryDir>& artworkFiles) {
+    if (changes.isEmpty() || !canApplyAlbumLookup(source)) return;
+    const SnapshotPtr library = m_librarySnapshot;
+    if (source->device.isLibrary || !library) {
+        applyTo(source, changes, description, artworkFiles);
         return;
     }
-    m_artworkDialogPending = true;
+
+    QMetaObject::invokeMethod(m_library, [this, library, source, changes, description, artworkFiles] {
+        QString error;
+        const auto links = m_library->linkedLibraryTracks(source->device.backupKey, &error);
+        QMetaObject::invokeMethod(this, [this, library, source, changes, description, artworkFiles, links, error] {
+            if (library != m_librarySnapshot || !canApplyAlbumLookup(source)) return;
+            if (!error.isEmpty()) {
+                QMessageBox::warning(this, tr("Could Not Check iPod Links"), error);
+                return;
+            }
+
+            ChangeSet deviceChanges, libraryChanges;
+            for (const TrackEdit& edit : changes.edits) {
+                TrackEdit forDevice = edit;
+                TrackEdit forLibrary = edit;
+                forDevice.trackIds.clear();
+                forLibrary.trackIds.clear();
+                for (quint64 id : edit.trackIds) {
+                    const quint64 linked = links.value(id);
+                    if (linked && m_browseTrackIndexes[0].contains(linked)) forLibrary.trackIds.append(linked);
+                    else forDevice.trackIds.append(id);
+                }
+                if (!forDevice.trackIds.isEmpty()) deviceChanges.edits.append(forDevice);
+                if (!forLibrary.trackIds.isEmpty()) libraryChanges.edits.append(forLibrary);
+            }
+            if (!deviceChanges.isEmpty() && !applyTo(source, deviceChanges, description, artworkFiles)) return;
+            applyTo(library, libraryChanges, description, artworkFiles);
+        });
+    });
+}
+
+void MainWindow::findArtwork(bool selectedAlbums) {
+    const SnapshotPtr source = m_snapshot;
+    if (!canApplyAlbumLookup(source)) return;
+    const QList<quint64> trackIds = selectedAlbums ? ids(selectedTracks()) : QList<quint64>{};
+    const QSet<quint64> selected(trackIds.begin(), trackIds.end());
+    // Songs scanned by older versions don't know yet whether they have
+    // artwork; check them once. The iPod database already has this information.
+    const bool unchecked = source->device.isLibrary &&
+        std::any_of(source->tracks.begin(), source->tracks.end(),
+                    [](const Track& t) { return !t.missing && !t.artworkChecked; });
+    if (!unchecked) {
+        showArtworkDialog(source, selected);
+        return;
+    }
+    m_pendingArtworkSelection = selected;
     startLibraryJob(tr("Checking which songs have artwork…"));
     QMetaObject::invokeMethod(m_library, &LibrarySession::checkArtwork);
 }
 
-void MainWindow::showArtworkDialog(bool selectedAlbums) {
-    if (!m_librarySnapshot) return;
-    QSet<quint64> selected;
-    if (selectedAlbums) selected = QSet<quint64>(m_artworkSelection.begin(), m_artworkSelection.end());
-    const SnapshotPtr library = m_librarySnapshot;
-    ArtworkDialog dialog(library, selected, this);
-    if (dialog.exec() != QDialog::Accepted || library != m_librarySnapshot || m_libraryBusy) return;
+void MainWindow::showArtworkDialog(SnapshotPtr source, const QSet<quint64>& selected) {
+    if (!canApplyAlbumLookup(source)) return;
+    ArtworkDialog dialog(source, selected, this, m_coverCache);
+    if (dialog.exec() != QDialog::Accepted || !canApplyAlbumLookup(source)) return;
     const auto choices = dialog.choices();
     if (choices.isEmpty()) return;
 
-    // The images are saved as files for the tag writer, and kept until the
-    // next time (the library applies them on its own thread).
-    m_artworkFiles = std::make_unique<QTemporaryDir>();
+    // Keep the images available until both workers have applied their edits.
+    const auto artworkFiles = std::make_shared<QTemporaryDir>();
+    if (!artworkFiles->isValid()) {
+        QMessageBox::warning(this, tr("Album Artwork"), tr("Could not create a folder for the selected covers."));
+        return;
+    }
     ChangeSet changes;
     QStringList failed;
     for (int i = 0; i < choices.size(); ++i) {
-        const QString file = m_artworkFiles->filePath(QStringLiteral("cover-%1.jpg").arg(i));
+        const QString file = artworkFiles->filePath(QStringLiteral("cover-%1.jpg").arg(i));
         if (!saveArtworkJpeg(choices[i].image, file)) {
             failed << choices[i].album;
             continue;
@@ -2436,24 +2488,24 @@ void MainWindow::showArtworkDialog(bool selectedAlbums) {
     }
     if (!failed.isEmpty()) {
         QMessageBox::warning(this, tr("Album Artwork"),
-                             tr("The artwork for these albums could not be prepared: %1").arg(failed.join(QStringLiteral(", "))));
+                             tr("Could not prepare the artwork for %1.").arg(failed.join(QStringLiteral(", "))));
     }
-    applyTo(library, changes, tr("Add artwork to %1").arg(plural(changes.edits.size(), "album", "albums")));
+    applyAlbumLookup(source, changes, tr("Apply album artwork"), artworkFiles);
 }
 
 void MainWindow::showAlbumInfoDialog(bool selectedAlbums) {
-    if (!m_librarySnapshot || !m_albumInfoAction->isEnabled()) return;
+    const SnapshotPtr source = m_snapshot;
+    if (!canApplyAlbumLookup(source)) return;
     QSet<quint64> selected;
-    if (selectedAlbums && m_snapshot == m_librarySnapshot) {
+    if (selectedAlbums) {
         for (const Track& t : selectedTracks()) selected.insert(t.id);
     }
-    const SnapshotPtr library = m_librarySnapshot;
-    AlbumInfoDialog dialog(library, selected, this);
-    if (dialog.exec() != QDialog::Accepted || library != m_librarySnapshot || m_libraryBusy) return;
+    AlbumInfoDialog dialog(source, selected, this);
+    if (dialog.exec() != QDialog::Accepted) return;
     ChangeSet changes;
     changes.edits = dialog.edits();
     if (changes.edits.isEmpty()) return;
-    applyTo(library, changes, tr("Update the info of %1").arg(plural(dialog.albumsToChange(), "album", "albums")));
+    applyAlbumLookup(source, changes, tr("Update the info of %1").arg(plural(dialog.albumsToChange(), "album", "albums")));
 }
 
 void MainWindow::identifySelectedSongs() {
@@ -3312,12 +3364,12 @@ void MainWindow::showTrackMenuAt(const QPoint& globalPos) {
             if (source == m_snapshot) addSelectionToPlaylist(id);
         });
     }
+    if (m_snapshot->device.isLibrary) menu.addAction(m_addToIpodAction);
+    menu.addAction(tr("Find Artwork for These Albums…"), this, [this] { findArtwork(true); })
+        ->setEnabled(m_findArtworkAction->isEnabled());
+    menu.addAction(tr("Look Up Info for These Albums…"), this, [this] { showAlbumInfoDialog(true); })
+        ->setEnabled(m_albumInfoAction->isEnabled());
     if (m_snapshot->device.isLibrary) {
-        menu.addAction(m_addToIpodAction);
-        menu.addAction(tr("Find Artwork for These Albums…"), this, [this] { findArtwork(true); })
-            ->setEnabled(m_findArtworkAction->isEnabled());
-        menu.addAction(tr("Look Up Info for These Albums…"), this, [this] { showAlbumInfoDialog(true); })
-            ->setEnabled(m_albumInfoAction->isEnabled());
         menu.addAction(m_identifySongsAction);
         populateIpodPlaylists(menu.addMenu(tr("Add to iPod Playlist")));
     }

@@ -85,6 +85,7 @@ The library caches matches and no-match results. An unchanged path, size and mod
 
 - The sidebar gets two sections: **Library** (with its playlists) and **each connected iPod** (with its playlists), like iTunes.
 - The song table, search, playback and editing are shared between the two; the table model already works from immutable snapshots, so the library gets its own snapshot type.
+- Album info and artwork lookups use the selected source's snapshot. When applying edits from the iPod, mamPod uses the links in the device_tracks table. Linked songs are edited in the library and pick up the changes on the next sync. iPod-only songs are edited in the iPod database, with a backup before the write.
 - Dragging songs from the library onto an iPod copies them (manual management), which is the first useful step before full sync exists.
 
 ## Sync

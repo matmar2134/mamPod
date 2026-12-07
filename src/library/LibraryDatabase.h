@@ -129,7 +129,7 @@ public:
     // Imports linked songs and advances their baselines in one transaction.
     bool importDeviceStats(const IpodSnapshot& ipod, StatsImport& result);
 
-    QList<SyncLink> syncLinks(const QString& deviceKey) const;
+    QList<SyncLink> syncLinks(const QString& deviceKey, QString* error = nullptr) const;
     // Adds or replaces these links, and forgets the given iPod songs.
     bool setSyncLinks(const QString& deviceKey, const QList<SyncLink>& links,
                       const QList<quint64>& removeIpodTrackIds = {});

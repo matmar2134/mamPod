@@ -1,5 +1,6 @@
 #include "app/IdentifySongsDialog.h"
 
+#include "app/Preferences.h"
 #include "library/LibrarySession.h"
 
 #include <QDialogButtonBox>
@@ -57,8 +58,9 @@ IdentifySongsDialog::IdentifySongsDialog(LibrarySession* library, const QList<Tr
     connect(m_results, &QTreeWidget::itemChanged, this, [this] { if (!m_running) updateApply(); });
     connect(library, &LibrarySession::soundSuggestionFound, this, &IdentifySongsDialog::showResult);
     connect(library, &LibrarySession::soundIdentificationFinished, this, &IdentifySongsDialog::finish);
-    QMetaObject::invokeMethod(library, [library, tracks, userKey, cancel = m_cancel] {
-        library->identifySongs(tracks, userKey, cancel);
+    const int processingThreads = Preferences::load().addOptions.processingThreads;
+    QMetaObject::invokeMethod(library, [library, tracks, userKey, cancel = m_cancel, processingThreads] {
+        library->identifySongs(tracks, userKey, cancel, processingThreads);
     });
 }
 

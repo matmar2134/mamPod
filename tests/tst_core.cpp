@@ -11,6 +11,7 @@
 #include "device/SysInfoReader.h"
 #include "library/Exporter.h"
 #include "media/ConversionCache.h"
+#include "media/CpuInfo.h"
 #include "media/TagReader.h"
 #include "media/Transcoder.h"
 
@@ -240,6 +241,7 @@ private Q_SLOTS:
     void rebuildRefusesWithoutMusicFiles();
     void conversionsAreCached();
     void convertsSeveralSongsAtOnce();
+    void resolvesProcessingThreads();
     void songsAlreadyOnTheIpodGoIntoThePlaylist();
 
 private:
@@ -1370,7 +1372,7 @@ void CoreTest::convertsSeveralSongsAtOnce() {
         QVERIFY(s.snapshot);
         ChangeSet set;
         set.addFiles = files;
-        set.addOptions.conversionThreads = threads;
+        set.addOptions.processingThreads = threads;
         set.addOptions.conversionCacheBytes = 0;  // convert every time
         QElapsedTimer timer;
         timer.start();
@@ -1399,6 +1401,15 @@ void CoreTest::convertsSeveralSongsAtOnce() {
     if (QTest::currentTestFailed()) return;
     qInfo("12 songs: %lld ms one at a time, %lld ms four at a time", one, four);
     if (QThread::idealThreadCount() >= 4) QVERIFY2(four < one, "converting in parallel should be faster");
+}
+
+void CoreTest::resolvesProcessingThreads() {
+    const int automatic = CpuInfo::effectiveProcessingThreads(0);
+    QVERIFY(automatic >= 1);
+    QCOMPARE(automatic, CpuInfo::detect().cores);
+    QCOMPARE(CpuInfo::effectiveProcessingThreads(-1), automatic);
+    QCOMPARE(CpuInfo::effectiveProcessingThreads(1), 1);
+    QCOMPARE(CpuInfo::effectiveProcessingThreads(3), 3);
 }
 
 void CoreTest::conversionsAreCached() {

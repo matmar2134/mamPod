@@ -4,6 +4,7 @@
 #include "library/AcoustIdLookup.h"
 #include "library/LibraryDatabase.h"
 #include "library/LibraryImport.h"
+#include "media/CpuInfo.h"
 #include "media/TagReader.h"
 #include "media/TagWriter.h"
 #include "media/Transcoder.h"
@@ -13,9 +14,12 @@
 #include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
+#include <QMutex>
+#include <QQueue>
+#include <QSemaphore>
 #include <QSet>
 #include <QStandardPaths>
-#include <QThread>
+#include <QThreadPool>
 #include <QUrl>
 #include <QtConcurrent/QtConcurrentMap>
 
@@ -223,7 +227,10 @@ bool hasEmbeddedArtwork(const QString& path) {
 
 }  // namespace
 
-LibrarySession::LibrarySession(QObject* parent) : QObject(parent) {}
+LibrarySession::LibrarySession(QObject* parent) : LibrarySession(Transcoder::analyzeVolume, parent) {}
+
+LibrarySession::LibrarySession(VolumeAnalyzer analyzer, QObject* parent)
+    : QObject(parent), m_analyzeVolume(std::move(analyzer)) {}
 
 LibrarySession::~LibrarySession() {
     close();
@@ -237,7 +244,7 @@ QString LibrarySession::defaultPath() {
 }
 
 void LibrarySession::identifySongs(const QList<Track>& tracks, const QString& userKey,
-                                   const std::shared_ptr<std::atomic<bool>>& cancel) {
+                                   const std::shared_ptr<std::atomic<bool>>& cancel, int processingThreads) {
     const auto key = AcoustIdLookup::configuredClientKey();
     if (!m_db || key.isEmpty()) {
         Q_EMIT soundIdentificationFinished(false);
@@ -246,7 +253,7 @@ void LibrarySession::identifySongs(const QList<Track>& tracks, const QString& us
     const AcoustIdLookup lookup(key, userKey);
     const auto outcome = lookup.lookUp(*m_db, tracks, *cancel, [this](int index, const SoundSuggestion& suggestion) {
         Q_EMIT soundSuggestionFound(index, suggestion);
-    });
+    }, processingThreads);
     Q_EMIT soundIdentificationFinished(outcome == AcoustIdLookup::Outcome::UserKeyNeeded);
 }
 
@@ -519,7 +526,7 @@ void LibrarySession::removeFolder(const QString& folder) {
     Q_EMIT scanFinished(result, m_snapshot, m_db->folders());
 }
 
-void LibrarySession::analyzeVolume(const QList<quint64>& trackIds) {
+void LibrarySession::analyzeVolume(const QList<quint64>& trackIds, int processingThreads) {
     m_cancel = false;
     ChangeResult result;
     if (!m_snapshot || !m_db) {
@@ -535,47 +542,69 @@ void LibrarySession::analyzeVolume(const QList<quint64>& trackIds) {
             tracks.append(&track);
     }
     struct Measurement {
+        const Track* track;
         std::optional<double> gain;
         QString error;
     };
 
-    // Keep a few decoders running at once, saving completed songs after each batch.
-    const int parallel = std::clamp(QThread::idealThreadCount(), 1, 4);
+    QMutex mutex;
+    QQueue<Measurement> completed;
+    QSemaphore ready;
+    QThreadPool pool;
+    const int threads = CpuInfo::effectiveProcessingThreads(processingThreads);
+    pool.setMaxThreadCount(threads);
     const int total = static_cast<int>(tracks.size());
+    int submitted = 0;
+    auto submit = [&] {
+        if (m_cancel || submitted == total) return;
+        const Track* track = tracks.at(submitted++);
+        pool.start([&, track] {
+            Measurement measurement{track, {}, {}};
+            if (!m_cancel) {
+                AudioTags tags;
+                // New library entries already had their gain tags checked.
+                if (!track->volumeTagsChecked) TagReader::read(track->localPath, &tags);
+                measurement.gain = tags.volumeGainDb;
+                if (!measurement.gain && !m_cancel)
+                    measurement.gain = m_analyzeVolume(track->localPath, m_cancel, &measurement.error);
+            }
+            {
+                QMutexLocker lock(&mutex);
+                completed.enqueue(std::move(measurement));
+            }
+            ready.release();
+        });
+    };
+
     int saved = 0;
     result.ok = true;
-    const QString message = tr("Analyzing volume\u2026");
+    const QString message = tr("Analyzing volume…");
     Q_EMIT progress(message, 0, total);
-    for (int start = 0; start < total && !m_cancel; start += parallel) {
-        const auto batch = tracks.mid(start, parallel);
-        const auto measurements = QtConcurrent::blockingMapped<QList<Measurement>>(batch, [this](const Track* track) {
-            Measurement measurement;
-            if (m_cancel) return measurement;
-            AudioTags tags;
-            // New library entries already had their gain tags checked.
-            if (!track->volumeTagsChecked) TagReader::read(track->localPath, &tags);
-            measurement.gain = tags.volumeGainDb;
-            if (!measurement.gain)
-                measurement.gain = Transcoder::analyzeVolume(track->localPath, m_cancel, &measurement.error);
-            return measurement;
-        });
-        for (qsizetype i = 0; i < batch.size(); ++i) {
-            const Track& track = *batch[i];
-            const auto& measurement = measurements[i];
-            if (measurement.gain) {
-                if (!m_db->setVolumeGain(track.id, measurement.gain)) {
-                    result.ok = false;
-                    result.warnings << m_db->lastError();
-                    break;
-                }
-                ++saved;
-            } else if (!measurement.error.isEmpty()) {
-                result.warnings << tr("%1: %2").arg(track.title, measurement.error);
+    // Queue one extra song so a worker can start it while the library saves a result.
+    const auto lookAhead = qMin<qsizetype>(total, qsizetype(threads) + 1);
+    for (qsizetype i = 0; i < lookAhead && !m_cancel; ++i) submit();
+    for (int done = 0; done < submitted; ++done) {
+        ready.acquire();
+        const auto measurement = [&] {
+            QMutexLocker lock(&mutex);
+            return completed.dequeue();
+        }();
+        const Track& track = *measurement.track;
+        if (measurement.gain) {
+            if (!m_db->setVolumeGain(track.id, measurement.gain)) {
+                result.ok = false;
+                result.warnings << m_db->lastError();
+                break;
             }
+            ++saved;
+        } else if (!measurement.error.isEmpty()) {
+            result.warnings << tr("%1: %2").arg(track.title, measurement.error);
         }
-        if (!result.ok) break;
-        Q_EMIT progress(message, std::min(start + parallel, total), total);
+        Q_EMIT progress(message, done + 1, total);
+        submit();
     }
+    pool.clear();
+    pool.waitForDone();
 
     if (saved) publish();
     result.message = total == 0 ? tr("No songs need volume analysis.")

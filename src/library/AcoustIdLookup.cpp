@@ -2,6 +2,7 @@
 
 #include "library/LibraryDatabase.h"
 #include "library/MusicBrainz.h"
+#include "media/CpuInfo.h"
 
 #include <QCryptographicHash>
 #include <QEventLoop>
@@ -11,13 +12,16 @@
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QScopeGuard>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrlQuery>
 #include <QUuid>
-#include <QtConcurrent/QtConcurrentRun>
 
 #include <chrono>
+#include <deque>
+#include <future>
 #include <limits>
 #include <mutex>
 
@@ -239,7 +243,7 @@ TrackEdit SoundSuggestion::editFor(const Track& track) const {
 }
 
 AcoustIdLookup::AcoustIdLookup(const QString& clientKey, const QString& userKey, FingerprintReader fingerprint)
-    : m_clientKey(clientKey), m_userKey(userKey), m_fingerprint(fingerprint) {}
+    : m_clientKey(clientKey), m_userKey(userKey), m_fingerprint(std::move(fingerprint)) {}
 
 QString AcoustIdLookup::configuredClientKey() {
     return QStringLiteral(MAMPOD_ACOUSTID_KEY);
@@ -251,7 +255,8 @@ void AcoustIdLookup::setServiceUrls(const QString& acoustId, const QString& musi
 }
 
 AcoustIdLookup::Outcome AcoustIdLookup::lookUp(LibraryDatabase& db, const QList<Track>& tracks,
-                                               const std::atomic<bool>& cancel, const Found& found) const {
+                                               const std::atomic<bool>& cancel, const Found& found,
+                                               int processingThreads) const {
     QNetworkAccessManager manager;
     QNetworkAccessManager musicBrainzManager;
     auto& musicBrainzCache = musicbrainz::installCache(musicBrainzManager);
@@ -261,16 +266,28 @@ AcoustIdLookup::Outcome AcoustIdLookup::lookUp(LibraryDatabase& db, const QList<
         qint64 size = 0;
         qint64 modifiedMs = 0;
         LibraryDatabase::SoundLookup cached;
-        QFuture<AudioFingerprint> future;
+        std::future<AudioFingerprint> future;
         QString error;
     };
-    constexpr int parallel = 2;
-    for (int start = 0; start < tracks.size() && !cancel; start += parallel) {
-        QList<Song> batch;
-        for (int i = start; i < qMin<qsizetype>(start + parallel, tracks.size()) && !cancel; ++i) {
-            const auto& track = tracks.at(i);
+    std::atomic<bool> stop{false};
+    QThreadPool pool;
+    const int threads = CpuInfo::effectiveProcessingThreads(processingThreads);
+    pool.setMaxThreadCount(threads);
+    const auto stopWorkers = qScopeGuard([&] {
+        stop = true;
+        pool.clear();
+    });
+
+    // Keep the decoders a few songs ahead of the serial requests without
+    // accumulating fingerprints for the whole selection.
+    const qsizetype lookAhead = 2 * qsizetype(threads);
+    std::deque<Song> pending;
+    qsizetype submitted = 0;
+    auto fillQueue = [&] {
+        while (!cancel && submitted < tracks.size() && qsizetype(pending.size()) < lookAhead) {
+            const auto& track = tracks.at(submitted++);
             const QFileInfo file(track.localPath);
-            auto& song = batch.emplaceBack();
+            auto& song = pending.emplace_back();
             song.path = track.localPath;
             if (!file.isFile()) {
                 song.error = QObject::tr("The song file is missing.");
@@ -282,64 +299,72 @@ AcoustIdLookup::Outcome AcoustIdLookup::lookUp(LibraryDatabase& db, const QList<
             if (!song.cached.response.isEmpty()) continue;
             const qint64 lengthMs = track.sizeBytes == song.size && track.sourceModifiedMs == song.modifiedMs
                 ? track.lengthMs : 0;
-            song.future = QtConcurrent::run(m_fingerprint, song.path, lengthMs, std::cref(cancel));
+            std::packaged_task<AudioFingerprint()> task([this, path = song.path, lengthMs, &stop] {
+                return m_fingerprint(path, lengthMs, stop);
+            });
+            song.future = task.get_future();
+            pool.start(std::move(task));
         }
-        // Always join both jobs before returning, including on cancellation.
-        for (auto& song : batch)
-            if (song.future.isValid()) song.future.waitForFinished();
-
-        for (int i = 0; i < batch.size() && !cancel; ++i) {
-            auto& song = batch[i];
-            auto& cached = song.cached;
-            SoundSuggestion result;
-            result.error = song.error;
-            result.size = song.size;
-            result.modifiedMs = song.modifiedMs;
-            int duration = tracks.at(start + i).lengthMs / 1000;
-            if (song.future.isValid()) {
-                const auto fingerprint = song.future.result();
-                result.error = fingerprint.error;
-                duration = fingerprint.duration;
-                const QFileInfo file(song.path);
-                if (!file.isFile() || file.size() != song.size || file.lastModified().toMSecsSinceEpoch() != song.modifiedMs)
-                    result.error = QObject::tr("The song file changed during identification.");
-                if (result.error.isEmpty() && !fingerprint.encoded.isEmpty()) {
-                    const QByteArray hash = QCryptographicHash::hash(fingerprint.encoded, QCryptographicHash::Sha256);
-                    cached = db.soundLookup(hash);
-                    if (cached.response.isEmpty()) {
-                        const auto response = requestLookup(manager, url, m_clientKey, m_userKey, fingerprint, cancel);
-                        if (cancel) break;
-                        if (response.needsUserKey) return Outcome::UserKeyNeeded;
-                        result.error = response.error;
-                        if (!response.body.isEmpty()) {
-                            cached = {hash, response.body, {}};
-                            if (!db.saveSoundLookup(cached))
-                                result.error = QObject::tr("Could not save the identification result.");
-                        }
+    };
+    fillQueue();
+    for (int index = 0; !pending.empty() && !cancel; ++index) {
+        const bool fingerprinted = pending.front().future.valid();
+        if (fingerprinted) {
+            while (!cancel && pending.front().future.wait_for(25ms) != std::future_status::ready) {}
+            if (cancel) break;
+        }
+        auto song = std::move(pending.front());
+        pending.pop_front();
+        fillQueue();
+        auto& cached = song.cached;
+        SoundSuggestion result;
+        result.error = song.error;
+        result.size = song.size;
+        result.modifiedMs = song.modifiedMs;
+        int duration = tracks.at(index).lengthMs / 1000;
+        if (fingerprinted) {
+            const auto fingerprint = song.future.get();
+            result.error = fingerprint.error;
+            duration = fingerprint.duration;
+            const QFileInfo file(song.path);
+            if (!file.isFile() || file.size() != song.size || file.lastModified().toMSecsSinceEpoch() != song.modifiedMs)
+                result.error = QObject::tr("The song file changed during identification.");
+            if (result.error.isEmpty() && !fingerprint.encoded.isEmpty()) {
+                const QByteArray hash = QCryptographicHash::hash(fingerprint.encoded, QCryptographicHash::Sha256);
+                cached = db.soundLookup(hash);
+                if (cached.response.isEmpty()) {
+                    const auto response = requestLookup(manager, url, m_clientKey, m_userKey, fingerprint, cancel);
+                    if (cancel) break;
+                    if (response.needsUserKey) return Outcome::UserKeyNeeded;
+                    result.error = response.error;
+                    if (!response.body.isEmpty()) {
+                        cached = {hash, response.body, {}};
+                        if (!db.saveSoundLookup(cached))
+                            result.error = QObject::tr("Could not save the identification result.");
                     }
                 }
             }
-            if (!cached.response.isEmpty() && result.error.isEmpty()) {
-                if (cached.suggestion.isEmpty()) {
-                    const auto metadata = suggest(bestRecording(cached.response, duration), m_musicBrainz,
-                                                  musicBrainzManager, musicBrainzCache, cancel);
-                    if (cancel) break;
-                    cached.suggestion = QJsonDocument(metadata).toJson(QJsonDocument::Compact);
-                    if (!db.saveSoundLookup(cached))
-                        result.error = QObject::tr("Could not save the song suggestion.");
-                }
-                if (song.future.isValid() && result.error.isEmpty() &&
-                    !db.linkSoundLookup(song.path, song.size, song.modifiedMs, cached.fingerprint))
-                    result.error = QObject::tr("Could not cache the song file.");
-                const auto metadata = QJsonDocument::fromJson(cached.suggestion).object();
-                result.title = metadata.value("title").toString();
-                result.artist = metadata.value("artist").toString();
-                result.album = metadata.value("album").toString();
-                result.trackNumber = metadata.value("trackNumber").toInt();
-                result.year = metadata.value("year").toInt();
-            }
-            found(start + i, result);
         }
+        if (!cached.response.isEmpty() && result.error.isEmpty()) {
+            if (cached.suggestion.isEmpty()) {
+                const auto metadata = suggest(bestRecording(cached.response, duration), m_musicBrainz,
+                                              musicBrainzManager, musicBrainzCache, cancel);
+                if (cancel) break;
+                cached.suggestion = QJsonDocument(metadata).toJson(QJsonDocument::Compact);
+                if (!db.saveSoundLookup(cached))
+                    result.error = QObject::tr("Could not save the song suggestion.");
+            }
+            if (fingerprinted && result.error.isEmpty() &&
+                !db.linkSoundLookup(song.path, song.size, song.modifiedMs, cached.fingerprint))
+                result.error = QObject::tr("Could not cache the song file.");
+            const auto metadata = QJsonDocument::fromJson(cached.suggestion).object();
+            result.title = metadata.value("title").toString();
+            result.artist = metadata.value("artist").toString();
+            result.album = metadata.value("album").toString();
+            result.trackNumber = metadata.value("trackNumber").toInt();
+            result.year = metadata.value("year").toInt();
+        }
+        found(index, result);
     }
     return Outcome::Finished;
 }

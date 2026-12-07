@@ -131,7 +131,7 @@ QString LibraryDatabase::pathKey(const QString& path) {
 }
 
 QString LibraryDatabase::fileTypeFor(const QString& path, const AudioTags& tags) {
-    const QString suffix = QFileInfo(path).suffix().toLower();
+    const QString suffix = tags.detectedSuffix.isEmpty() ? QFileInfo(path).suffix().toLower() : tags.detectedSuffix;
     if (suffix == u"mp3") return QStringLiteral("MPEG audio file");
     if (suffix == u"m4a" || suffix == u"mp4" || suffix == u"m4b" || suffix == u"aac") {
         if (!tags.mp4AudioType.isEmpty()) return tags.mp4AudioType;

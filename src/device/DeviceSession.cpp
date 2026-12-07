@@ -205,6 +205,7 @@ struct PreparedFile {
     AudioTags tags;
     QString key;                 // duplicateKey()
     QString fileToCopy;
+    QString copyName;            // filename with the extension the iPod needs
     bool temporaryCopy = false;  // fileToCopy must be deleted afterwards
     AudioConversion conversion;
     int sourceSampleRate = 0;
@@ -228,8 +229,11 @@ PreparedFile prepareFile(const QString& source, const AddOptions& options, const
         return p;
     }
     p.fileToCopy = source;
+    p.copyName = source;
+    if (!p.tags.detectedSuffix.isEmpty() && p.tags.detectedSuffix != suffixOf(source))
+        p.copyName = QFileInfo(source).completeBaseName() + u'.' + p.tags.detectedSuffix;
     p.sourceSampleRate = p.tags.sampleRate;
-    p.conversion = Transcoder::conversionFor(source, p.tags.mp4AudioType, p.sourceSampleRate, options);
+    p.conversion = Transcoder::conversionFor(p.copyName, p.tags.mp4AudioType, p.sourceSampleRate, options);
     if (p.conversion.target != AudioTarget::Copy) {
         if (workDir.isEmpty()) {
             p.error = DeviceSession::tr("no temporary folder for conversion");
@@ -253,6 +257,17 @@ PreparedFile prepareFile(const QString& source, const AddOptions& options, const
         }
     }
     return p;
+}
+
+bool copyToIpod(Itdb_Track* track, const QString& source, const QString& name, GError** error) {
+    const QByteArray sourcePath = source.toUtf8();
+    if (source == name) return itdb_cp_track_to_ipod(track, sourcePath.constData(), error);
+    gchar* dest = itdb_cp_get_dest_filename(track, nullptr, name.toUtf8().constData(), error);
+    if (!dest) return false;
+    const bool ok = itdb_cp(sourcePath.constData(), dest, error) && itdb_cp_finalize(track, nullptr, dest, error);
+    if (!ok) QFile::remove(QString::fromUtf8(dest));
+    g_free(dest);
+    return ok;
 }
 
 }  // namespace
@@ -711,11 +726,12 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
             if (p.temporaryCopy) QFile::remove(p.fileToCopy);
             break;
         }
-        Itdb_Track* t = newTrack(p.tags, p.fileToCopy, size);
+        const QString& mediaName = p.conversion.target == AudioTarget::Copy ? p.copyName : p.fileToCopy;
+        Itdb_Track* t = newTrack(p.tags, mediaName, size);
 
         itdb_track_add(m_db, t, -1);
         GError* gerror = nullptr;
-        if (!itdb_cp_track_to_ipod(t, p.fileToCopy.toUtf8().constData(), &gerror)) {
+        if (!copyToIpod(t, p.fileToCopy, mediaName, &gerror)) {
             result->warnings << tr("%1: copy failed (%2)").arg(name, errorText(gerror, "unknown error"));
             itdb_track_remove(t);
             if (p.temporaryCopy) QFile::remove(p.fileToCopy);
@@ -733,7 +749,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
             // Keep the existing track and its playlist memberships until the new copy is ready.
             const QString oldFile = trackFilename(replacement);
             if (!oldFile.isEmpty()) run.retiredFiles.append(oldFile);
-            setMediaFields(replacement, p.tags, p.fileToCopy, t->size);
+            setMediaFields(replacement, p.tags, mediaName, t->size);
             std::swap(replacement->ipod_path, t->ipod_path);
             replacement->filetype_marker = t->filetype_marker;
             replacement->samplerate2 = t->samplerate2;

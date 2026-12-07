@@ -1,6 +1,6 @@
 #include "media/TagWriter.h"
 
-#include "media/TagReader.h"
+#include "media/AudioFileStream.h"
 
 #include <QBuffer>
 #include <QFile>
@@ -83,12 +83,8 @@ bool TagWriter::write(const QString& path, const QHash<TrackField, QVariant>& fi
     QString mime;
     if (!artworkFile.isEmpty() && !loadPicture(artworkFile, &picture, &mime, error)) return false;
 
-#ifdef _WIN32
-    const QString safePath = longPathSafe(path);
-    TagLib::FileRef file(reinterpret_cast<const wchar_t*>(safePath.utf16()), false);
-#else
-    TagLib::FileRef file(QFile::encodeName(path).constData(), false);
-#endif
+    AudioFileStream stream(path, false);
+    TagLib::FileRef file(&stream, false);
     if (file.isNull()) {
         if (error) *error = QStringLiteral("unsupported or unreadable file");
         return false;

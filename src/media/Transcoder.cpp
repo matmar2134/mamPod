@@ -26,8 +26,31 @@ const QStringList& convertSuffixes() {
     static const QStringList list{QStringLiteral("flac"), QStringLiteral("ogg"), QStringLiteral("oga"),
                                   QStringLiteral("opus"), QStringLiteral("wma"), QStringLiteral("ape"),
                                   QStringLiteral("wv"),   QStringLiteral("alac"), QStringLiteral("dsf"),
-                                  QStringLiteral("mka"),  QStringLiteral("tta")};
+                                  QStringLiteral("mka"),  QStringLiteral("tta"), QStringLiteral("webm")};
     return list;
+}
+
+// The library stores the type found on scan. Fall back to the filename for
+// older snapshots and formats that have no separate type label.
+QString sourceSuffix(const QString& path, const QString& audioType) {
+    const QString suffix = suffixOf(path);
+    if (audioType == u"MPEG audio file") return QStringLiteral("mp3");
+    if (audioType == u"Apple Lossless audio file" || audioType == u"MP4 audio file" ||
+        audioType == u"AAC audio file")
+        return QStringLiteral("m4a");
+    if (audioType == u"FLAC audio file") return QStringLiteral("flac");
+    if (audioType == u"Ogg Vorbis audio file") return QStringLiteral("ogg");
+    if (audioType == u"Opus audio file") return QStringLiteral("opus");
+    if (audioType == u"Windows Media audio file") return QStringLiteral("wma");
+    if (audioType == u"WAV audio file") return QStringLiteral("wav");
+    if (audioType == u"AIFF audio file") return QStringLiteral("aiff");
+    if (audioType == u"WEBM audio file") return QStringLiteral("webm");
+    if (audioType == u"MKA audio file") return QStringLiteral("mka");
+    if (audioType == u"APE audio file") return QStringLiteral("ape");
+    if (audioType == u"WV audio file") return QStringLiteral("wv");
+    if (audioType == u"DSF audio file") return QStringLiteral("dsf");
+    if (audioType == u"TTA audio file") return QStringLiteral("tta");
+    return suffix;
 }
 
 }  // namespace
@@ -45,16 +68,17 @@ bool Transcoder::isLossless(const QString& path, const QString& audioType) {
     static const QStringList lossless{QStringLiteral("flac"), QStringLiteral("ape"), QStringLiteral("wv"),
                                       QStringLiteral("alac"), QStringLiteral("wav"), QStringLiteral("aif"),
                                       QStringLiteral("aiff"), QStringLiteral("tta"), QStringLiteral("dsf")};
-    return audioType == u"Apple Lossless audio file" || lossless.contains(suffixOf(path));
+    return audioType == u"Apple Lossless audio file" || lossless.contains(sourceSuffix(path, audioType));
 }
 
 AudioConversion Transcoder::conversionFor(const QString& path, const QString& audioType,
                                          int sampleRate, const AddOptions& options) {
-    if (!isSupportedInput(path)) return {};
+    const QString suffix = sourceSuffix(path, audioType);
+    if (!nativeSuffixes().contains(suffix) && !convertSuffixes().contains(suffix)) return {};
     const bool lossless = isLossless(path, audioType);
     if (lossless && options.losslessAacBitrateKbps > 0)
         return {AudioTarget::Aac, options.losslessAacBitrateKbps, options.losslessAacBitrateKbps};
-    if (isNativeFormat(path) && sampleRate <= 48000) return {};
+    if (nativeSuffixes().contains(suffix) && sampleRate <= 48000) return {};
     if (lossless && options.losslessTarget == LosslessTarget::Alac) return {AudioTarget::Alac};
     return {AudioTarget::Aac, options.aacBitrateKbps};
 }

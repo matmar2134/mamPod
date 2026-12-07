@@ -9,7 +9,7 @@ mamPod is written in **C++20** with **Qt 6 (Widgets)** and built with CMake. The
 - **[libgpod](https://github.com/strawberrymusicplayer/strawberry-libgpod)** (Strawberry's maintained fork) reads and writes the iPod's database (iTunesDB), its artwork database (ArtworkDB), and the device checksums (hash58/hash72).
 - **[FFmpeg](https://ffmpeg.org/)** converts audio to Apple Lossless and AAC, and handles playback through Qt Multimedia. The Windows package builds a pinned FFmpeg release under GPL v3, with only the decoders and formats mamPod uses. `ffmpeg.exe` and Qt's playback plugin share the same DLLs.
 - **[Chromaprint](https://acoustid.org/chromaprint)** fingerprints PCM decoded by FFmpeg for Identify by Sound.
-- **[TagLib](https://taglib.org/)** reads song tags and embedded artwork.
+- **[TagLib](https://taglib.org/) 2.2 or later** reads song tags and embedded artwork, including WebM audio.
 - **Qt SQL**, with its SQLite driver, holds the library database.
 
 Windows playback uses Qt's FFmpeg backend because it supports ALAC and AIFF. On Windows 10, Qt's optional Media Foundation backend played MP3 and AAC but rejected the ALAC and AIFF test files.

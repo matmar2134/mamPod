@@ -1,4 +1,5 @@
 #include "media/TagReader.h"
+#include "media/AudioFileStream.h"
 
 #include <QDir>
 #include <QFile>
@@ -9,8 +10,16 @@
 #include <cmath>
 
 #include <taglib/apetag.h>
+#include <taglib/aifffile.h>
+#include <taglib/apefile.h>
+#include <taglib/asffile.h>
 #include <taglib/audioproperties.h>
+#include <taglib/dsffile.h>
 #include <taglib/fileref.h>
+#include <taglib/flacfile.h>
+#include <taglib/matroskafile.h>
+#include <taglib/oggflacfile.h>
+#include <taglib/opusfile.h>
 #include <taglib/mp4file.h>
 #include <taglib/mp4properties.h>
 #include <taglib/mp4tag.h>
@@ -18,9 +27,58 @@
 #include <taglib/tag.h>
 #include <taglib/tpropertymap.h>
 #include <taglib/tvariant.h>
+#include <taglib/trueaudiofile.h>
+#include <taglib/vorbisfile.h>
+#include <taglib/wavfile.h>
+#include <taglib/wavpackfile.h>
 
 namespace mampod {
+
+AudioFileStream::AudioFileStream(const QString& path, bool readOnly)
+#ifdef _WIN32
+    : TagLib::FileStream(reinterpret_cast<const wchar_t*>(longPathSafe(path).utf16()), readOnly) {
+#else
+    : TagLib::FileStream(QFile::encodeName(path).constData(), readOnly) {
+#endif
+    if (!isOpen()) return;
+    const auto header = readBlock(12);
+    seek(0);
+    // Some TagLib parsers accept a file with the wrong extension without
+    // finding any audio. Give FileRef a container hint before it tries them.
+    if (header.mid(4, 4) == "ftyp") m_hint = "audio.m4a";
+    else if (header.startsWith(TagLib::ByteVector("\x1a\x45\xdf\xa3", 4))) m_hint = "audio.webm";
+    else if (header.startsWith("OggS")) m_hint = "audio";  // let TagLib find the Ogg codec
+    else if (header.startsWith("fLaC")) m_hint = "audio.flac";
+    else if (header.startsWith("RIFF") && header.mid(8, 4) == "WAVE") m_hint = "audio.wav";
+    else if (header.startsWith("FORM")) m_hint = "audio.aiff";
+}
+
+TagLib::FileName AudioFileStream::name() const {
+    return m_hint ? TagLib::FileName(m_hint) : TagLib::FileStream::name();
+}
+
 namespace {
+
+QString detectedSuffix(const TagLib::File* file, const QString& suffix, int sampleRate) {
+    if (dynamic_cast<const TagLib::MPEG::File*>(file))
+        return suffix == u"aac" && !sampleRate ? suffix : QStringLiteral("mp3");
+    if (dynamic_cast<const TagLib::MP4::File*>(file)) return suffix == u"m4b" ? suffix : QStringLiteral("m4a");
+    if (dynamic_cast<const TagLib::FLAC::File*>(file) || dynamic_cast<const TagLib::Ogg::FLAC::File*>(file))
+        return QStringLiteral("flac");
+    if (dynamic_cast<const TagLib::Ogg::Opus::File*>(file)) return QStringLiteral("opus");
+    if (dynamic_cast<const TagLib::Ogg::Vorbis::File*>(file)) return QStringLiteral("ogg");
+    if (dynamic_cast<const TagLib::Matroska::File*>(file))
+        return suffix == u"mka" ? suffix : QStringLiteral("webm");
+    if (dynamic_cast<const TagLib::RIFF::WAV::File*>(file)) return QStringLiteral("wav");
+    if (dynamic_cast<const TagLib::RIFF::AIFF::File*>(file))
+        return suffix == u"aif" ? suffix : QStringLiteral("aiff");
+    if (dynamic_cast<const TagLib::ASF::File*>(file)) return QStringLiteral("wma");
+    if (dynamic_cast<const TagLib::APE::File*>(file)) return QStringLiteral("ape");
+    if (dynamic_cast<const TagLib::WavPack::File*>(file)) return QStringLiteral("wv");
+    if (dynamic_cast<const TagLib::DSF::File*>(file)) return QStringLiteral("dsf");
+    if (dynamic_cast<const TagLib::TrueAudio::File*>(file)) return QStringLiteral("tta");
+    return {};
+}
 
 QString toQString(const TagLib::String& s) {
     return QString::fromStdWString(s.toWString()).trimmed();
@@ -141,22 +199,14 @@ QString TagReader::mp4AudioType(const QString& path) {
 }
 
 QByteArray TagReader::readArtwork(const QString& path) {
-#ifdef _WIN32
-    const QString safePath = longPathSafe(path);
-    const TagLib::FileRef file(reinterpret_cast<const wchar_t*>(safePath.utf16()), false);
-#else
-    const TagLib::FileRef file(QFile::encodeName(path).constData(), false);
-#endif
+    AudioFileStream stream(path);
+    const TagLib::FileRef file(&stream, false);
     return file.isNull() ? QByteArray() : embeddedArtwork(file);
 }
 
 QString TagReader::readLyrics(const QString& path) {
-#ifdef _WIN32
-    const QString safePath = longPathSafe(path);
-    const TagLib::FileRef file(reinterpret_cast<const wchar_t*>(safePath.utf16()), false);
-#else
-    const TagLib::FileRef file(QFile::encodeName(path).constData(), false);
-#endif
+    AudioFileStream stream(path);
+    const TagLib::FileRef file(&stream, false);
     if (file.isNull()) return {};
     const auto lyrics = [](const TagLib::PropertyMap& properties) {
         for (const auto* key : {"LYRICS", "UNSYNCEDLYRICS"}) {
@@ -185,16 +235,20 @@ QString TagReader::readLyrics(const QString& path) {
 }
 
 bool TagReader::read(const QString& path, AudioTags* tags, QString* error) {
-#ifdef _WIN32
-    const QString safePath = longPathSafe(path);
-    TagLib::FileRef file(reinterpret_cast<const wchar_t*>(safePath.utf16()), true, TagLib::AudioProperties::Average);
-#else
-    TagLib::FileRef file(QFile::encodeName(path).constData(), true, TagLib::AudioProperties::Average);
-#endif
-    if (file.isNull()) {
-        if (error) *error = QStringLiteral("unsupported or unreadable file");
+    AudioFileStream stream(path);
+    const TagLib::FileRef file(&stream);
+    const QString suffix = QFileInfo(path).suffix().toLower();
+    const auto* audio = file.isNull() ? nullptr : file.audioProperties();
+    if (!audio || (!audio->sampleRate() && suffix != u"aac")) {
+        if (error) {
+            *error = !stream.isOpen() ? QStringLiteral("could not open the audio file")
+                     : suffix.isEmpty() ? QStringLiteral("not a supported audio file")
+                     : QStringLiteral("not a supported audio file (its contents may not match the .%1 extension)")
+                           .arg(suffix);
+        }
         return false;
     }
+    tags->detectedSuffix = detectedSuffix(file.file(), suffix, audio->sampleRate());
 
     if (const TagLib::Tag* tag = file.tag()) {
         tags->title = toQString(tag->title());
@@ -218,12 +272,10 @@ bool TagReader::read(const QString& path, AudioTags* tags, QString* error) {
 
     if (tags->title.isEmpty()) tags->title = QFileInfo(path).completeBaseName();
 
-    if (const TagLib::AudioProperties* audio = file.audioProperties()) {
-        tags->lengthMs = audio->lengthInMilliseconds();
-        tags->bitrateKbps = audio->bitrate();
-        tags->sampleRate = audio->sampleRate();
-        tags->mp4AudioType = readMp4AudioType(audio);
-    }
+    tags->lengthMs = audio->lengthInMilliseconds();
+    tags->bitrateKbps = audio->bitrate();
+    tags->sampleRate = audio->sampleRate();
+    tags->mp4AudioType = readMp4AudioType(audio);
 
     if (const auto artwork = embeddedArtwork(file); !artwork.isEmpty()) tags->artwork = artwork;
     return true;

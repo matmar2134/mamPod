@@ -63,7 +63,7 @@ target_include_directories(mampod_gpod INTERFACE
 target_link_libraries(mampod_gpod INTERFACE gpod PkgConfig::GLIB)
 
 pkg_check_modules(GDK_PIXBUF REQUIRED IMPORTED_TARGET gdk-pixbuf-2.0)
-pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib>=2.0)
+pkg_check_modules(TAGLIB REQUIRED IMPORTED_TARGET taglib>=2.2)
 pkg_check_modules(CHROMAPRINT REQUIRED IMPORTED_TARGET libchromaprint)
 set(MAMPOD_ACOUSTID_KEY "" CACHE STRING "AcoustID application key for Identify by Sound")
 

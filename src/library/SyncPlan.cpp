@@ -406,10 +406,11 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
         plan.add.append(lib.id);
         const qint64 size = estimatedSizeOnIpod(lib, transferOptions);
         plan.bytesToAdd += size;
-        if (losslessAacBitrate(lib) > 0) {
+        if (Transcoder::conversionFor(lib.localPath, lib.fileType, lib.sampleRate, transferOptions).target ==
+            AudioTarget::Aac)
             plan.addAsAac.append(lib.id);
+        if (losslessAacBitrate(lib) > 0)
             plan.conversionBytesSaved += estimatedSizeOnIpod(lib, options) - size;
-        }
     }
 
     // 4. iPod songs that aren't wanted.

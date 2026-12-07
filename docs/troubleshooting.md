@@ -16,6 +16,7 @@
 - **"Read-only: …" in the bottom-right corner.** mamPod shows why it won't change this iPod, for example a model it can't sign the database for yet. Browsing, playback and copying songs off still work.
 - **Over Remote Desktop the iPod shows "Unknown model" and no album art, and is read-only.** Windows doesn't let programs in a Remote Desktop session read the iPod's device details. Open mamPod once while signed in at the computer itself, with the iPod connected. mamPod then remembers that iPod and works with it normally over Remote Desktop too.
 - **Adding songs is slow.** Songs the iPod can play are copied as they are. The time is mostly USB writing, and older iPods, nanos especially, write slowly. Formats the iPod can't play are converted first. Converted copies are kept, so adding the same song again is faster.
+- **A song's extension doesn't match its contents.** A download named `.mp3` may contain AAC or WebM audio. mamPod reads the audio inside the file and uses the correct extension on the iPod. It converts formats the iPod can't play, such as WebM, at the normal AAC bitrate. If mamPod still can't read the song, check that it plays on your computer or download a fresh copy.
 
 ## Fixing problems
 

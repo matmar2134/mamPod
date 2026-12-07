@@ -27,6 +27,7 @@ struct AudioTags {
     int sampleRate = 0;
     int bitsPerSample = 0;
     QString mp4AudioType; // codec of an MP4-family file, when available
+    QString detectedSuffix; // audio format read from the file, independent of its name
     QByteArray artwork;   // embedded front cover (JPEG/PNG), if any
 };
 

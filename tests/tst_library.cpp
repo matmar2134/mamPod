@@ -14,6 +14,7 @@
 #include "library/PlaylistNames.h"
 #include "library/SyncPlan.h"
 #include "media/TagReader.h"
+#include "media/Transcoder.h"
 
 #include <itdb.h>
 #include <taglib/commentsframe.h>
@@ -195,6 +196,7 @@ private Q_SLOTS:
     void migratesVolumeGain();
     void syncsVolumeInPlace();
     void syncsToAnIpod();
+    void syncsMisnamedAudio();
     void syncReplacesLosslessCopiesInManualMode();
     void evaluatesSmartRules();
     void limitsSmartPlaylists();
@@ -417,7 +419,10 @@ void LibraryTest::organizerRunsAfterEnabledTagEdits() {
 
 void LibraryTest::initTestCase() {
     QVERIFY(m_tmp.isValid());
-    if (test::ffmpeg().isEmpty()) QSKIP("ffmpeg is needed to make test songs");
+    if (test::ffmpeg().isEmpty()) {
+        QVERIFY2(qEnvironmentVariableIsEmpty("MAMPOD_REQUIRE_FFMPEG"), "ffmpeg is required but was not found");
+        QSKIP("ffmpeg is needed to make test songs");
+    }
     QString error;
     const struct {
         const char* file;
@@ -1849,6 +1854,88 @@ struct SyncRig {
 };
 
 }  // namespace
+
+void LibraryTest::syncsMisnamedAudio() {
+    const QString root = m_tmp.filePath(QStringLiteral("misnamed-audio"));
+    const QString songs = root + QStringLiteral("/Music");
+    const QString ipodDir = root + QStringLiteral("/iPod");
+    QVERIFY(QDir().mkpath(ipodDir));
+
+    QString error;
+    const QString aac = QStringLiteral("Misnamed AAC");
+    const QString opus = QStringLiteral("Misnamed Opus");
+    const QString mp3 = QStringLiteral("Real MP3");
+    const QString aacPath = songs + QStringLiteral("/aac.mp3");
+    const QString opusPath = songs + QStringLiteral("/opus.mp3");
+    const QString mp3Path = songs + QStringLiteral("/real.mp3");
+    QVERIFY2(makeSong(songs + QStringLiteral("/aac.m4a"), QStringLiteral("aac"), aac, &error), qPrintable(error));
+    QVERIFY(QFile::rename(songs + QStringLiteral("/aac.m4a"), aacPath));
+    QVERIFY2(makeSong(songs + QStringLiteral("/opus.webm"), QStringLiteral("libopus"), opus, &error), qPrintable(error));
+    QVERIFY(QFile::rename(songs + QStringLiteral("/opus.webm"), opusPath));
+    QVERIFY2(makeSong(mp3Path, QStringLiteral("libmp3lame"), mp3, &error), qPrintable(error));
+    QVERIFY(writeFixture(songs + QStringLiteral("/broken.mp3"), "this is not audio"));
+
+    Library lib(root + QStringLiteral("/library.sqlite"));
+    const auto scan = lib.addFolder(songs);
+    QVERIFY2(scan.ok, qPrintable(scan.message));
+    QCOMPARE(scan.added, 3);
+    QCOMPARE(scan.warnings.size(), 1);
+    QVERIFY(scan.warnings.front().contains(QStringLiteral("contents may not match the .mp3 extension")));
+    QVERIFY(lib.find(aac) && lib.find(opus) && lib.find(mp3));
+    QCOMPARE(lib.find(aac)->fileType, QStringLiteral("AAC audio file"));
+    QCOMPARE(lib.find(opus)->fileType, QStringLiteral("WEBM audio file"));
+    QCOMPARE(lib.find(opus)->artist, QStringLiteral("Library Band"));
+    QCOMPARE(lib.find(opus)->sampleRate, 48000);
+
+    QVERIFY2(test::createVideoIpod(ipodDir, 0, &error), qPrintable(error));
+    SyncRig rig(lib, ipodDir);
+    QVERIFY(rig.ipod);
+    SyncSettings settings;
+    settings.mode = SyncMode::Everything;
+    settings.convertLosslessToAac = true;
+    settings.losslessAacBitrateKbps = 320;
+    lib.session.setSyncSettings(rig.ipod->device.backupKey, rig.ipod->device.name, settings);
+    rig.planSync();
+    QCOMPARE(rig.plan.add.size(), 3);
+    QCOMPARE(rig.plan.addAsAac, QList<quint64>{lib.find(opus)->id});
+
+    const auto conversion = [&](const QString& title) {
+        const Track& song = *lib.find(title);
+        return Transcoder::conversionFor(song.localPath, song.fileType, song.sampleRate, rig.job.options);
+    };
+    QCOMPARE(conversion(aac).target, AudioTarget::Copy);
+    QCOMPARE(conversion(mp3).target, AudioTarget::Copy);
+    QCOMPARE(conversion(opus).target, AudioTarget::Aac);
+    QCOMPARE(conversion(opus).bitrateKbps, rig.job.options.aacBitrateKbps);
+    QCOMPARE(conversion(opus).losslessAacBitrateKbps, 0);
+
+    const auto result = rig.sync();
+    QVERIFY2(result.ok, qPrintable(result.message));
+    QVERIFY2(result.warnings.isEmpty(), qPrintable(result.warnings.join(u'\n')));
+    QCOMPARE(rig.ipod->tracks.size(), 3);
+    QVERIFY(rig.onIpod(aac) && rig.onIpod(opus) && rig.onIpod(mp3));
+    for (const QString& title : {aac, mp3}) {
+        const QString copiedPath = rig.onIpod(title)->filePath(ipodDir);
+        QCOMPARE(QFileInfo(copiedPath).suffix(), title == aac ? QStringLiteral("m4a") : QStringLiteral("mp3"));
+        QFile original(lib.find(title)->localPath);
+        QFile copied(copiedPath);
+        QVERIFY(original.open(QIODevice::ReadOnly));
+        QVERIFY(copied.open(QIODevice::ReadOnly));
+        QCOMPARE(copied.readAll(), original.readAll());
+    }
+    const QString converted = rig.onIpod(opus)->filePath(ipodDir);
+    QCOMPARE(QFileInfo(converted).suffix(), QStringLiteral("m4a"));
+    QCOMPARE(TagReader::mp4AudioType(converted), QStringLiteral("AAC audio file"));
+
+    ChangeSet edit;
+    edit.edits = {{{lib.find(aac)->id}, {{TrackField::Album, QStringLiteral("Updated album")}}, {}, false}};
+    const auto edited = lib.apply(edit);
+    QVERIFY2(edited.ok && edited.warnings.isEmpty(), qPrintable(edited.warnings.join(u'\n')));
+    AudioTags tags;
+    QVERIFY2(TagReader::read(aacPath, &tags, &error), qPrintable(error));
+    QCOMPARE(tags.album, QStringLiteral("Updated album"));
+    QCOMPARE(tags.mp4AudioType, QStringLiteral("AAC audio file"));
+}
 
 void LibraryTest::syncReplacesLosslessCopiesInManualMode() {
     const QString root = m_tmp.filePath(QStringLiteral("lossless-sync"));

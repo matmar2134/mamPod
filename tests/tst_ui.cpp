@@ -122,6 +122,7 @@ private Q_SLOTS:
     void albumLookupCanRetryAndCancel_data();
     void albumLookupCanRetryAndCancel();
     void artworkFromMainWindowAppliesAndReopens();
+    void albumLookupsApplyToIpodAndLibrary();
     void artworkReportsTimeoutAndOffline();
     void albumLookupEmptyLibrary();
 
@@ -1915,6 +1916,7 @@ void UiTest::albumLookupCanRetryAndCancel() {
     }
     QVERIFY(search);
     dialog->show();
+    if (artwork) qobject_cast<ArtworkDialog*>(dialog.get())->startSearch();
     QTRY_COMPARE(requests, 1);
     QTRY_COMPARE(search->text(), searchText);
     capture(QStringLiteral("-error"));
@@ -2044,6 +2046,175 @@ void UiTest::artworkFromMainWindowAppliesAndReopens() {
     QVERIFY(selected);
 }
 
+void UiTest::albumLookupsApplyToIpodAndLibrary() {
+    if (test::ffmpeg().isEmpty()) QSKIP("ffmpeg is needed to generate the test audio");
+    const QByteArray previousData = qgetenv("MAMPOD_DATA_DIR");
+    qputenv("MAMPOD_DATA_DIR", m_tmp.filePath(QStringLiteral("ipod-lookups-data")).toUtf8());
+    const auto restoreData = qScopeGuard([previousData] { qputenv("MAMPOD_DATA_DIR", previousData); });
+    QSettings().setValue(QStringLiteral("artwork/searchOnline"), true);
+    const auto restoreOnline = qScopeGuard([] { QSettings().remove(QStringLiteral("artwork/searchOnline")); });
+
+    const QString dir = m_tmp.filePath(QStringLiteral("lookup-ipod"));
+    const QString linkedPath = m_tmp.filePath(QStringLiteral("lookup-linked.mp3"));
+    const QString devicePath = m_tmp.filePath(QStringLiteral("lookup-ipod-only.mp3"));
+    const QString album = QStringLiteral("Shared Album");
+    const QString artist = QStringLiteral("Lookup Band");
+    const QString linkedTitle = QStringLiteral("Linked Song");
+    const QString deviceTitle = QStringLiteral("iPod Only");
+    QString error;
+    const auto makeSong = [&](const QString& path, const QString& title) {
+        return test::makeAudio(path, {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
+                                    QStringLiteral("sine=frequency=440:duration=1"), QStringLiteral("-c:a"),
+                                    QStringLiteral("libmp3lame"), QStringLiteral("-metadata"), QStringLiteral("title=") + title,
+                                    QStringLiteral("-metadata"), QStringLiteral("artist=") + artist,
+                                    QStringLiteral("-metadata"), QStringLiteral("album=") + album}, &error);
+    };
+    QVERIFY2(makeSong(linkedPath, linkedTitle), qPrintable(error));
+    QVERIFY2(makeSong(devicePath, deviceTitle), qPrintable(error));
+    QVERIFY2(test::createVideoIpod(dir, 0, &error), qPrintable(error));
+
+    {
+        LibrarySession library;
+        QSignalSpy libraryEdits(&library, &LibrarySession::changesApplied);
+        library.open();
+        ChangeSet add;
+        add.addFiles = {linkedPath};
+        library.applyChanges(add, QStringLiteral("Seed library song"));
+        QCOMPARE(libraryEdits.size(), 1);
+        const auto snapshot = libraryEdits.first().at(1).value<SnapshotPtr>();
+        QVERIFY(snapshot && snapshot->tracks.size() == 1);
+
+        DeviceSession device;
+        QSignalSpy deviceEdits(&device, &DeviceSession::changesApplied);
+        connect(&device, &DeviceSession::syncSaved, &library, &LibrarySession::recordSyncLinks);
+        device.open(dir);
+        add.addFiles = {linkedPath, devicePath};
+        add.addLibraryIds = {snapshot->tracks.front().id, 0};
+        device.applyChanges(add, QStringLiteral("Seed iPod songs"));
+        QCOMPARE(deviceEdits.size(), 1);
+        const auto result = deviceEdits.first().first().value<ChangeResult>();
+        QVERIFY2(result.ok && result.warnings.isEmpty(), qPrintable(result.message));
+    }
+
+    QTcpServer coverServer;
+    QVERIFY(coverServer.listen(QHostAddress::LocalHost));
+    const QByteArray cover = test::pngData(Qt::blue, 600);
+    connect(&coverServer, &QTcpServer::newConnection, &coverServer, [&] {
+        while (auto* socket = coverServer.nextPendingConnection()) {
+            connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+            connect(socket, &QTcpSocket::readyRead, &coverServer, [socket, &cover, request = QByteArray()]() mutable {
+                request += socket->readAll();
+                if (!request.contains("\r\n\r\n")) return;
+                const QByteArray body = request.startsWith("GET /ws/") ? QByteArray(R"({"release-groups":[
+                    {"id":"a0000000-0000-0000-0000-000000000000","title":"Shared Album","score":100,
+                     "primary-type":"Album","artist-credit":[{"name":"Lookup Band"}]}
+                ]})") : cover;
+                socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+                              + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+                socket->disconnectFromHost();
+            });
+        }
+    });
+
+    MainWindow window;
+    window.show();
+    QTRY_VERIFY(window.m_librarySnapshot);
+    window.openPath(dir);
+    QTRY_VERIFY(window.m_deviceSnapshot && window.m_snapshot == window.m_deviceSnapshot);
+    QCOMPARE(window.m_deviceSnapshot->tracks.size(), 2);
+    QTRY_VERIFY(window.m_findArtworkAction->isEnabled() && window.m_albumInfoAction->isEnabled());
+    const auto ipodTrack = [&](const QString& title) {
+        for (const Track& track : window.m_deviceSnapshot->tracks) {
+            if (track.title == title) return track;
+        }
+        return Track{};
+    };
+    const quint64 linkedIpodId = ipodTrack(linkedTitle).id;
+    QVERIFY(linkedIpodId && ipodTrack(deviceTitle).id);
+
+    QSignalSpy deviceEdits(window.m_session, &DeviceSession::changesApplied);
+    QSignalSpy libraryEdits(window.m_library, &LibrarySession::changesApplied);
+    bool appliedInfo = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<AlbumInfoDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->done(QDialog::Rejected); });
+        dialog->setServiceUrl(QStringLiteral("http://127.0.0.1:9"));
+        QCOMPARE(dialog->visibleAlbums(), 1);
+        ReleaseInfo release;
+        release.title = album;
+        release.artist = artist;
+        release.year = 1999;
+        release.discCount = 1;
+        release.tracks = {{1, 1, linkedTitle, artist, 1000}, {1, 2, deviceTitle, artist, 1000}};
+        dialog->showReleases(album, {release});
+        QCOMPARE(dialog->edits().size(), 2);
+        auto* apply = dialog->findChild<QDialogButtonBox*>()->buttons().front();
+        QVERIFY(apply->isEnabled());
+        apply->click();
+        appliedInfo = true;
+    });
+    window.m_albumInfoAction->trigger();
+    QVERIFY(appliedInfo);
+    QTRY_COMPARE(window.m_librarySnapshot->tracks.front().year, 1999);
+    QTRY_COMPARE(ipodTrack(deviceTitle).year, 1999);
+    QCOMPARE(ipodTrack(linkedTitle).year, 0);
+    QTRY_VERIFY(window.m_findArtworkAction->isEnabled());
+
+    bool appliedArtwork = false;
+    QTimer::singleShot(0, &window, [&] {
+        auto* dialog = qobject_cast<ArtworkDialog*>(QApplication::activeModalWidget());
+        QVERIFY(dialog);
+        const auto close = qScopeGuard([dialog] { if (dialog->isVisible()) dialog->done(QDialog::Rejected); });
+        const QString url = QStringLiteral("http://127.0.0.1:%1").arg(coverServer.serverPort());
+        dialog->setServiceUrls(url, url);
+        QCOMPARE(dialog->visibleAlbums(), 1);
+        dialog->startSearch();
+        auto* apply = dialog->findChild<QDialogButtonBox*>()->buttons().front();
+        QTRY_VERIFY(apply->isEnabled());
+        QCOMPARE(dialog->choices().front().trackIds.size(), 2);
+        apply->click();
+        appliedArtwork = true;
+    });
+    window.m_findArtworkAction->trigger();
+    QVERIFY(appliedArtwork);
+    QTRY_VERIFY(window.m_librarySnapshot->tracks.front().hasArtwork);
+    QTRY_VERIFY(ipodTrack(deviceTitle).hasArtwork);
+    QVERIFY(!ipodTrack(linkedTitle).hasArtwork);
+    QCOMPARE(libraryEdits.size(), 2);
+    QCOMPARE(deviceEdits.size(), 2);
+    for (const auto& call : deviceEdits) {
+        const auto result = call.first().value<ChangeResult>();
+        QVERIFY2(result.ok && result.warnings.isEmpty(), qPrintable(result.warnings.join(u'\n')));
+        QVERIFY(QFileInfo::exists(result.backupPath));
+    }
+    AudioTags libraryTags;
+    QVERIFY(TagReader::read(linkedPath, &libraryTags));
+    QCOMPARE(libraryTags.year, 1999);
+    QVERIFY(!libraryTags.artwork.isEmpty());
+    AudioTags deviceTags;
+    QVERIFY(TagReader::read(ipodTrack(deviceTitle).filePath(dir), &deviceTags));
+    QCOMPARE(deviceTags.year, 0);
+    QVERIFY(deviceTags.artwork.isEmpty());
+
+    QSignalSpy planned(window.m_library, &LibrarySession::syncPlanned);
+    QMetaObject::invokeMethod(window.m_library, [library = window.m_library, ipod = window.m_deviceSnapshot] {
+        library->planSync(ipod, {});
+    });
+    QTRY_COMPARE(planned.size(), 1);
+    const auto plan = planned.first().at(1).value<SyncPlan>();
+    QCOMPARE(plan.updateInfo.size(), 1);
+    QCOMPARE(plan.updateInfo.front().trackIds, QList<quint64>{linkedIpodId});
+    QCOMPARE(QDir::fromNativeSeparators(plan.updateInfo.front().artworkFromSong), QDir::fromNativeSeparators(linkedPath));
+    QVERIFY(plan.updateFiles.isEmpty());
+
+    auto readOnly = std::make_shared<IpodSnapshot>(*window.m_deviceSnapshot);
+    readOnly->device.canWrite = false;
+    window.showSnapshot(readOnly);
+    QVERIFY(!window.m_findArtworkAction->isEnabled());
+    QVERIFY(!window.m_albumInfoAction->isEnabled());
+}
+
 void UiTest::artworkReportsTimeoutAndOffline() {
     QTcpServer server;
     QVERIFY(server.listen(QHostAddress::LocalHost));
@@ -2060,6 +2231,7 @@ void UiTest::artworkReportsTimeoutAndOffline() {
     dialog.setOnline(true);
     const auto restoreOnline = qScopeGuard([] { QSettings().remove(QStringLiteral("artwork/searchOnline")); });
     dialog.show();
+    dialog.startSearch();
     QTRY_VERIFY(server.hasPendingConnections());
     QTRY_VERIFY_WITH_TIMEOUT(!dialog.searching(), 25000);
     const auto hasStatus = [&dialog](const QString& text) {

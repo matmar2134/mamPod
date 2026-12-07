@@ -32,7 +32,7 @@ public:
 
     // `selected`: songs selected when the dialog was opened; with any, the
     // dialog starts with their albums.
-    AlbumInfoDialog(const SnapshotPtr& library, const QSet<quint64>& selected, QWidget* parent = nullptr);
+    AlbumInfoDialog(const SnapshotPtr& source, const QSet<quint64>& selected, QWidget* parent = nullptr);
     ~AlbumInfoDialog() override;
 
     QList<TrackEdit> edits() const;
@@ -63,7 +63,6 @@ private:
     void updateApply();
     void stopSearch();
 
-    SnapshotPtr m_library;
     QHash<quint64, Track> m_songs;
     QList<AlbumGroup> m_albums;
     QSet<quint64> m_selected;

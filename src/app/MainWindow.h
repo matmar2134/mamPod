@@ -146,8 +146,11 @@ private:
     void removeSelectionFromPlaylist();
     void removeExtraCopies();
     void findArtwork(bool selectedAlbums);
-    void showArtworkDialog(bool selectedAlbums);
+    void showArtworkDialog(SnapshotPtr source, const QSet<quint64>& selected);
     void showAlbumInfoDialog(bool selectedAlbums);
+    bool canApplyAlbumLookup(const SnapshotPtr& source) const;
+    void applyAlbumLookup(const SnapshotPtr& source, const ChangeSet& changes, const QString& description,
+                          const std::shared_ptr<QTemporaryDir>& artworkFiles = {});
     void identifySelectedSongs();
     void exportSongs(bool selectionOnly);
     void exportPlaylist();
@@ -175,7 +178,8 @@ private:
     // Writing
     bool confirmFirstWrite();
     void apply(const ChangeSet& changes, const QString& description);
-    void applyTo(const SnapshotPtr& target, const ChangeSet& changes, const QString& description);
+    bool applyTo(const SnapshotPtr& target, const ChangeSet& changes, const QString& description,
+                 const std::shared_ptr<QTemporaryDir>& artworkFiles = {});
     void beginBusy(const QString& message, bool cancellable);
     void endBusy();
 
@@ -212,7 +216,6 @@ private:
     QHash<quint64, int> m_browseTrackIndexes[2];
     QSet<quint64> m_onDeviceTrackIds;
     std::optional<QList<quint64>> m_browseActionIds;
-    QList<quint64> m_artworkSelection;
     QList<quint64> m_libraryCoverEdits;
     QList<quint64> m_deviceCoverEdits;
     QString m_summarySettingsKey;
@@ -291,9 +294,7 @@ private:
     bool m_busy = false;
     QElapsedTimer m_saveTimer;
     std::shared_ptr<std::atomic<bool>> m_exportCancel;
-    std::unique_ptr<QTemporaryDir> m_artworkFiles;  // covers being saved into songs
-    bool m_artworkDialogPending = false;
-    bool m_artworkForSelection = false;
+    std::optional<QSet<quint64>> m_pendingArtworkSelection;
 };
 
 }  // namespace mampod

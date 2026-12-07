@@ -28,6 +28,7 @@ struct AlbumQuery {
     int year = 0;              // 0 = unknown
     int trackCount = 0;        // songs of this album in the library
     QStringList folders;       // folders its songs are in (for cover.jpg etc.)
+    bool single = false;       // look up the song title as a Single or EP
 };
 
 struct ArtworkCandidate {

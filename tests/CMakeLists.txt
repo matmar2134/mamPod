@@ -15,7 +15,7 @@ target_link_libraries(tst_library PRIVATE mampod_testsupport)
 
 add_executable(tst_artworklookup tst_artworklookup.cpp)
 set_target_properties(tst_artworklookup PROPERTIES AUTOMOC ON)
-target_link_libraries(tst_artworklookup PRIVATE mampod_testsupport)
+target_link_libraries(tst_artworklookup PRIVATE mampod_testsupport mampod_ui)
 
 add_executable(tst_albuminfo tst_albuminfo.cpp)
 set_target_properties(tst_albuminfo PROPERTIES AUTOMOC ON)

@@ -26,7 +26,7 @@ mamPod keeps a music library on your computer and syncs it to your iPod classic,
 - **Sync** your whole library or just some playlists, artists, albums and genres. You see what will change before anything is copied, and plays and ratings come back from the iPod.
 - **Converts automatically.** FLAC, Ogg, Opus, WMA and more become Apple Lossless or AAC. Lossless songs can be shrunk to AAC for the iPod while your library keeps the originals.
 - **Browse by cover,** artist or genre, and play music with an Up Next queue.
-- **Fix your tags:** find missing album covers and song info on MusicBrainz, or identify untagged songs by their sound. Every change is shown before it's saved.
+- **Fix your tags:** look up album info and covers for albums and singles in your library or on your iPod. Identify untagged library songs by their sound. Every change is shown before it's saved.
 - **Manage the iPod directly:** add, edit and delete songs and playlists, or copy music back to your computer.
 - **Safe to use:** a backup before every change, one-click restore, and a rebuild for iPods that show "No Music".
 

@@ -777,6 +777,18 @@ AddOptions LibrarySession::deviceAddOptions(const QString& deviceKey, const AddO
     return (m_db ? m_db->syncSettings(deviceKey) : SyncSettings{}).addOptions(options);
 }
 
+QHash<quint64, quint64> LibrarySession::linkedLibraryTracks(const QString& deviceKey, QString* error) const {
+    if (!m_db) {
+        *error = tr("The library is not open.");
+        return {};
+    }
+    QHash<quint64, quint64> tracks;
+    for (const auto& link : m_db->syncLinks(deviceKey, error)) {
+        if (link.libraryTrackId) tracks.insert(link.ipodTrackId, link.libraryTrackId);
+    }
+    return tracks;
+}
+
 bool LibrarySession::importDeviceStats(const SnapshotPtr& ipod) {
     if (!m_db || !ipod) return false;
     LibraryDatabase::StatsImport imported;

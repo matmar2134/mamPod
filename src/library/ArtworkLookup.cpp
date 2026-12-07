@@ -96,6 +96,7 @@ struct ReleaseGroup {
     QString artist;
     QString year;
     int score;
+    bool exactSingle;
 };
 
 QList<ReleaseGroup> rankGroups(const QByteArray& json, const AlbumQuery& album, bool compilation) {
@@ -113,18 +114,18 @@ QList<ReleaseGroup> rankGroups(const QByteArray& json, const AlbumQuery& album, 
             continue;
         const QString title = group.value("title").toString();
         const QString year = group.value("first-release-date").toString().left(4);
+        const QString type = group.value("primary-type").toString();
+        if (album.single && type != u"Single" && type != u"EP") continue;
         int score = group.value("score").toVariant().toInt();
         const bool exact = !wanted.isEmpty() && titleKey(title) == wanted;
         if (exact)
             score += 15;
-        if (group.value("primary-type").toString() == "Album")
+        if (type == u"Album")
             score += 5;
         if (album.year > 0 && year.toInt() == album.year)
             score += 10;
         if (compilation && group.value("secondary-types").toArray().contains("Compilation"))
             score += 15;
-        if (score < 85)
-            continue;
         QString artist;
         bool sameArtist = compilation;
         const auto credits = group.value("artist-credit").toArray();
@@ -134,17 +135,21 @@ QList<ReleaseGroup> rankGroups(const QByteArray& json, const AlbumQuery& album, 
             sameArtist = sameArtist || titleKey(name) == wantedArtist;
             artist += name + item.value("joinphrase").toString();
         }
-        sameArtist = sameArtist || titleKey(artist) == wantedArtist;
+        const bool exactArtist = !wantedArtist.isEmpty() && titleKey(artist) == wantedArtist;
+        sameArtist = sameArtist || exactArtist;
+        const bool exactSingle = album.single && exact && exactArtist;
+        if (score < 85 && !exactSingle) continue;
         if (exact)
-            groups.append({id, title, artist, year, score});
+            groups.append({id, title, artist, year, score, exactSingle});
         else if (sameArtist)  // another title is only worth showing from the same artist
-            similar.append({id, title, artist, year, score});
+            similar.append({id, title, artist, year, score, false});
     }
     // A sampler or a single that shares words with the album has a different
     // cover; offer those only when nothing has the album's own title.
     if (groups.isEmpty())
         groups = similar;
     std::stable_sort(groups.begin(), groups.end(), [](const ReleaseGroup& a, const ReleaseGroup& b) {
+        if (a.exactSingle != b.exactSingle) return a.exactSingle;
         return a.score > b.score;
     });
     return groups;
@@ -208,11 +213,12 @@ void ArtworkLookup::lookUp(const QList<AlbumQuery>& albums, bool online) {
         if (online && !m_cancel && candidates.size() < candidateLimit) {
             // "A;B" holds several album artists; search for the first.
             const QString artist = album.artist.section(u';', 0, 0).trimmed();
-            const bool compilation = artist.isEmpty()
-                || artist.compare(QStringLiteral("Various Artists"), Qt::CaseInsensitive) == 0;
+            const bool compilation = !album.single && (artist.isEmpty() ||
+                artist.compare(QStringLiteral("Various Artists"), Qt::CaseInsensitive) == 0);
             QString phrase = QStringLiteral("releasegroup:") + lucenePhrase(album.album.trimmed());
-            if (!compilation)
+            if (!compilation && !artist.isEmpty())
                 phrase += QStringLiteral(" AND artist:") + lucenePhrase(artist);
+            if (album.single) phrase += QStringLiteral(" AND primarytype:(Single OR EP)");
             QUrl url = serviceUrl(d->musicBrainz, QStringLiteral("/ws/2/release-group/"));
             // Encode literal percent signs and plus signs too. QUrlQuery preserves
             // existing percent escapes and leaves '+' untouched.

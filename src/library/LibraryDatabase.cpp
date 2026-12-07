@@ -1183,7 +1183,7 @@ bool LibraryDatabase::setSyncSettings(const QString& deviceKey, const QString& n
     return true;
 }
 
-QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
+QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey, QString* error) const {
     QList<SyncLink> links;
     QSqlQuery q(QSqlDatabase::database(m_connection));
     q.setForwardOnly(true);
@@ -1195,6 +1195,7 @@ QList<SyncLink> LibraryDatabase::syncLinks(const QString& deviceKey) const {
     q.addBindValue(deviceKey);
     if (!q.exec()) {
         m_lastError = q.lastError().text();
+        if (error) *error = m_lastError;
         return links;
     }
     while (q.next()) {

@@ -1,6 +1,8 @@
+#include "app/ArtworkDialog.h"
 #include "library/ArtworkLookup.h"
 
 #include <QBuffer>
+#include <QComboBox>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QSignalSpy>
@@ -196,7 +198,83 @@ private Q_SLOTS:
         QVERIFY(found.first().at(1).value<QList<ArtworkCandidate>>().isEmpty());
         QCOMPARE(finished.size(), 1);
     }
+
+    void searchesSinglesOnly() {
+        HttpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        server.respond = [&](const auto& request, auto* socket) {
+            if (request.target.startsWith("/ws/") && request.target.contains("Blue")) {
+                HttpServer::send(socket, "200 OK", R"({"release-groups":[
+                    {"id":"b0000000-0000-0000-0000-000000000000","title":"Blue","score":100,
+                     "primary-type":"EP","artist-credit":[{"name":"Band","joinphrase":" & "},{"name":"Other Band"}]},
+                    {"id":"c0000000-0000-0000-0000-000000000000","title":"Blue","score":100,
+                     "primary-type":"Album","artist-credit":[{"name":"Band"}]},
+                    {"id":"a0000000-0000-0000-0000-000000000000","title":"Blue","score":60,
+                     "primary-type":"Single","artist-credit":[{"name":"Band"}]}
+                ]})");
+            } else if (request.target.startsWith("/ws/")) {
+                HttpServer::send(socket, "200 OK", R"({"release-groups":[]})");
+            } else if (request.target.contains(winningId)) {
+                HttpServer::send(socket, "200 OK", jpeg(600, Qt::blue));
+            } else {
+                HttpServer::send(socket, "200 OK", jpeg(600, Qt::red));
+            }
+        };
+
+        auto source = std::make_shared<IpodSnapshot>();
+        source->device.isLibrary = true;
+        const auto song = [](quint64 id, const QString& title, const QString& album) {
+            Track t;
+            t.id = id;
+            t.title = title;
+            t.album = album;
+            t.artist = QStringLiteral("Band");
+            return t;
+        };
+        source->tracks = {song(1, QStringLiteral("Blue"), {}), song(2, QStringLiteral("Gold"), QStringLiteral(" gold ")),
+                          song(3, QStringLiteral("Album Track"), QStringLiteral("Album Name"))};
+        ArtworkDialog dialog(source, {});
+        dialog.setServiceUrls(server.url(), server.url());
+        dialog.setOnline(true);
+        auto* type = dialog.findChild<QComboBox*>(QStringLiteral("artworkType"));
+        QVERIFY(type);
+        QCOMPARE(type->currentText(), QStringLiteral("All"));
+        QCOMPARE(dialog.visibleAlbums(), 3);
+        type->setCurrentText(QStringLiteral("Singles"));
+        QCOMPARE(dialog.visibleAlbums(), 2);
+        QTRY_VERIFY(!dialog.searching());
+        QVERIFY(server.requests.isEmpty());
+        dialog.startSearch();
+        QTRY_VERIFY(!dialog.searching());
+        QCOMPARE(dialog.candidateCount(QStringLiteral("Blue")), 2);
+        QCOMPARE(dialog.candidateCount(QStringLiteral("Gold")), 0);
+        QCOMPARE(dialog.candidateCount(QStringLiteral("Album Name")), 0);
+        QCOMPARE(dialog.choices().size(), 1);
+        QCOMPARE(dialog.choices().front().trackIds, QList<quint64>{1});
+        QVERIFY(dialog.choices().front().image.pixelColor(0, 0).blue() > 240);
+
+        QList<QString> searches;
+        QList<QByteArray> covers;
+        for (const auto& request : server.requests) {
+            if (request.target.startsWith("/ws/")) {
+                searches.append(QUrlQuery(QUrl::fromEncoded(request.target)).queryItemValue("query", QUrl::FullyDecoded));
+            } else {
+                covers.append(request.target);
+            }
+        }
+        QCOMPARE(searches, QStringList({
+            QStringLiteral("releasegroup:\"Blue\" AND artist:\"Band\" AND primarytype:(Single OR EP)"),
+            QStringLiteral("releasegroup:\"Gold\" AND artist:\"Band\" AND primarytype:(Single OR EP)")
+        }));
+        QCOMPARE(covers.size(), 2);
+        QVERIFY(covers[0].contains(winningId));
+        QVERIFY(covers[1].contains("b0000000"));
+        dialog.setOnline(false);
+        type->setCurrentText(QStringLiteral("Albums"));
+        QCOMPARE(dialog.visibleAlbums(), 1);
+        QTRY_VERIFY(!dialog.searching());
+    }
 };
 
-QTEST_GUILESS_MAIN(TestArtworkLookup)
+QTEST_MAIN(TestArtworkLookup)
 #include "tst_artworklookup.moc"

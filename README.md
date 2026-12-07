@@ -87,7 +87,34 @@ Ideas are welcome in [Issues](https://github.com/matmar2134/mamPod/issues) and [
 
 Apple no longer supports the iPod, and managing one keeps getting harder. iTunes is slow with big libraries, and on Windows, users report that Apple's newer Music and Devices apps leave iTunes unable to sync their iPods. mamPod is built around the iPod first.
 
-Similar projects: [iOpenPod](https://therealsavi.github.io/iOpenPod), [gtkpod](https://en.wikipedia.org/wiki/Gtkpod), [Strawberry](https://www.strawberrymusicplayer.org/) and more in [podkit's list](https://jvgomg.github.io/podkit/similar-projects).
+### Why it looks like iTunes
+
+The layout is familiar on purpose. If you managed an iPod in 2008, you already know where things are. mamPod contains no Apple code or artwork, and it does things iTunes never did:
+
+- It talks to the iPod directly, without iTunes, Apple Music or Apple Devices.
+- It backs up the iPod's database before every change, with one-click restore.
+- It finds missing covers and tags on MusicBrainz and shows every change before saving it.
+- It exports plays recorded on the iPod for Last.fm and ListenBrainz.
+- It's free and open source.
+
+## How mamPod is built
+
+mamPod is written with heavy help from AI coding tools. I design the features, review the changes, and test them on real iPods, mainly an iPod classic 6th gen (the iPod nano 3rd gen was tested earlier).
+
+Because AI-written code needs checking, mamPod doesn't ask you to take it on trust:
+
+- **Automated tests.** Every pull request is built and tested in [CI](https://github.com/matmar2134/mamPod/actions/workflows/ci.yml), including tests that read and write a simulated iPod.
+- **Backups first.** mamPod backs up the iPod's database before it changes anything, and **Device → Backups…** restores it.
+- **Open source.** All of the code is here to read, and the iPod database work builds on [libgpod](https://sourceforge.net/projects/gtkpod/), which the community has used for years.
+
+If something breaks, please [open an issue](https://github.com/matmar2134/mamPod/issues). Bug reports from real iPods are the most useful help there is.
+
+## Similar projects
+
+- [iOpenPod](https://therealsavi.github.io/iOpenPod): an open-source, cross-platform iPod manager
+- [libgpod](https://sourceforge.net/projects/gtkpod/) / [gtkpod](https://en.wikipedia.org/wiki/Gtkpod): the original open-source iPod database library and Linux app
+- [Strawberry](https://www.strawberrymusicplayer.org/): a music player with iPod sync, through a maintained libgpod fork
+- [podkit](https://jvgomg.github.io/podkit/similar-projects): keeps a list of related projects
 
 ## Contributing
 

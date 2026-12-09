@@ -1,5 +1,7 @@
 #include "app/SyncDialogs.h"
 
+#include "app/Theme.h"
+
 #include <QCheckBox>
 #include <QComboBox>
 #include <QHBoxLayout>
@@ -11,6 +13,7 @@
 #include <QMap>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QTabBar>
 #include <QTabWidget>
 #include <QTreeWidget>
 #include <QVBoxLayout>
@@ -83,22 +86,28 @@ SyncSettingsDialog::SyncSettingsDialog(const QString& deviceName, const IpodSnap
       m_albums(new QListWidget(this)),
       m_genres(new QListWidget(this)) {
     setWindowTitle(tr("Sync settings — %1").arg(deviceName));
-    resize(520, 480);
-    auto* layout = new QVBoxLayout(this);
+    resize(630, 610);
+    auto* layout = Theme::dialogLayout(*this, tr("Sync Settings"), deviceName);
+    auto* mode = Theme::card(*this, tr("Music to sync"));
+    layout->addWidget(mode->parentWidget());
     auto* manual = new QRadioButton(tr("Manual (only songs you add yourself; they're kept up to date)"), this);
-    layout->addWidget(manual);
-    layout->addWidget(m_everything);
-    layout->addWidget(m_selected);
+    mode->addWidget(manual);
+    mode->addWidget(m_everything);
+    mode->addWidget(m_selected);
     manual->setChecked(settings.mode == SyncMode::Manual);
     m_everything->setChecked(settings.mode == SyncMode::Everything);
     m_selected->setChecked(settings.mode == SyncMode::Selected);
 
     auto* filter = new QLineEdit(this);
+    filter->setProperty("mampodField", true);
     filter->setPlaceholderText(tr("Filter choices"));
     filter->setAccessibleName(tr("Filter choices"));
     filter->setClearButtonEnabled(true);
     layout->addWidget(filter);
     auto* tabs = new QTabWidget(this);
+    tabs->setDocumentMode(true);
+    Theme::tabs(*tabs->tabBar());
+    for (auto* list : {m_playlists, m_artists, m_albums, m_genres}) Theme::list(*list);
     tabs->addTab(m_playlists, tr("Playlists"));
     tabs->addTab(m_artists, tr("Artists"));
     tabs->addTab(m_albums, tr("Albums"));
@@ -138,11 +147,14 @@ SyncSettingsDialog::SyncSettingsDialog(const QString& deviceName, const IpodSnap
     addChoices(m_albums, albums, settings.albums);
     addChoices(m_genres, genres, settings.genres, true);
 
+    auto* options = Theme::card(*this, tr("Transfer options"));
+    layout->addWidget(options->parentWidget());
     m_removeUnknown->setChecked(settings.removeUnknown);
-    layout->addWidget(m_removeUnknown);
+    options->addWidget(m_removeUnknown);
     auto* warning = new QLabel(tr("These songs will be deleted from the iPod when you sync."), this);
     warning->setWordWrap(true);
-    layout->addWidget(warning);
+    Theme::text(*warning, Theme::Text::Secondary);
+    options->addWidget(warning);
     const auto update = [=, this] {
         filter->setEnabled(m_selected->isChecked());
         tabs->setEnabled(m_selected->isChecked());
@@ -156,11 +168,11 @@ SyncSettingsDialog::SyncSettingsDialog(const QString& deviceName, const IpodSnap
 
     m_syncOnConnect->setObjectName(QStringLiteral("syncOnConnect"));
     m_syncOnConnect->setChecked(settings.syncOnConnect);
-    layout->addWidget(m_syncOnConnect);
+    options->addWidget(m_syncOnConnect);
 
     m_convertLosslessToAac->setObjectName(QStringLiteral("convertLosslessToAac"));
     m_convertLosslessToAac->setChecked(settings.convertLosslessToAac);
-    layout->addWidget(m_convertLosslessToAac);
+    options->addWidget(m_convertLosslessToAac);
     auto* bitrateRow = new QHBoxLayout;
     auto* bitrateLabel = new QLabel(tr("AAC bitrate"), this);
     bitrateLabel->setBuddy(m_losslessAacBitrate);
@@ -173,8 +185,10 @@ SyncSettingsDialog::SyncSettingsDialog(const QString& deviceName, const IpodSnap
     bitrateRow->addWidget(bitrateLabel);
     bitrateRow->addWidget(m_losslessAacBitrate);
     bitrateRow->addStretch();
-    layout->addLayout(bitrateRow);
+    options->addLayout(bitrateRow);
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel, this);
+    Theme::button(*buttons->button(QDialogButtonBox::Save), Theme::Button::Primary);
+    Theme::button(*buttons->button(QDialogButtonBox::Cancel), Theme::Button::Secondary);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     layout->addWidget(buttons);
@@ -199,13 +213,13 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
                                      const SyncPlan& plan, QWidget* parent)
     : QDialog(parent) {
     setWindowTitle(tr("Sync iPod"));
-    resize(560, 440);
-    auto* layout = new QVBoxLayout(this);
+    resize(620, 500);
+    auto* layout = Theme::dialogLayout(*this, tr("Review Sync"), ipod.device.name);
     auto* tree = new QTreeWidget(this);
     tree->setHeaderHidden(true);
     tree->setAccessibleName(tr("Changes in this sync"));
     tree->setUniformRowHeights(true);
-    layout->addWidget(tree, 1);
+    Theme::list(*tree);
 
     const auto librarySongs = songLabels(library);
     const auto ipodSongs = songLabels(ipod);
@@ -215,6 +229,9 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
         if (count < 0) count = ids.size();
         if (count == 0) return static_cast<QTreeWidgetItem*>(nullptr);  // nothing to say
         auto* item = new QTreeWidgetItem(tree, {tr("%1 (%2)").arg(label, locale.toString(count))});
+        auto font = tree->font();
+        font.setBold(true);
+        item->setFont(0, font);
         for (quint64 id : ids)
             new QTreeWidgetItem(item, {songs.value(id, tr("Untitled song"))});
         return item;
@@ -285,14 +302,17 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
     const QString space = net > 0   ? tr("About %1 needed · %2 free").arg(locale.formattedDataSize(net), free)
                           : net < 0 ? tr("About %1 freed · %2 free").arg(locale.formattedDataSize(-net), free)
                                     : tr("%1 free").arg(free);
-    layout->addWidget(new QLabel(space, this));
+    auto* storage = Theme::card(*this, tr("Storage"));
+    auto* spaceLabel = new QLabel(space, this);
+    spaceLabel->setWordWrap(true);
+    storage->addWidget(spaceLabel);
     const QString formatSpace = locale.formattedDataSize(qAbs(plan.conversionBytesSaved));
     const bool repeatsSpace = (plan.conversionBytesSaved < 0 && formatSpace == locale.formattedDataSize(net)) ||
                               (plan.conversionBytesSaved > 0 && formatSpace == locale.formattedDataSize(-net));
     if (plan.conversionBytesSaved != 0 && !repeatsSpace) {
         const QString estimate = plan.conversionBytesSaved > 0
             ? tr("Format changes save about %1") : tr("Format changes need about %1 more");
-        layout->addWidget(new QLabel(estimate.arg(formatSpace), this));
+        storage->addWidget(Theme::label(estimate.arg(formatSpace), Theme::Text::Secondary, this));
     }
     if (!plan.fits()) {
         auto* warning = new QLabel(net <= plan.freeBytes
@@ -300,20 +320,66 @@ SyncPreviewDialog::SyncPreviewDialog(const IpodSnapshot& library, const IpodSnap
                  "Free up space on the iPod or change Sync Settings.").arg(locale.formattedDataSize(plan.bytesNeeded()))
             : tr("There isn't enough space to complete this sync. Free up space on the iPod or change Sync Settings."), this);
         warning->setWordWrap(true);
-        layout->addWidget(warning);
+        storage->addWidget(warning);
     }
+    layout->addWidget(storage->parentWidget());
+    layout->addWidget(tree, 1);
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Cancel, this);
     auto* sync = buttons->addButton(tr("Sync"), QDialogButtonBox::AcceptRole);
+    Theme::button(*sync, Theme::Button::Primary);
     sync->setEnabled(plan.fits());
     buttons->button(QDialogButtonBox::Cancel)->setDefault(true);
     // Start on the buttons: focus on the list draws an outline around its
     // first row, which looks like it's selected.
     buttons->button(QDialogButtonBox::Cancel)->setFocus();
     auto* settings = buttons->addButton(tr("Sync Settings…"), QDialogButtonBox::ActionRole);
+    Theme::button(*settings, Theme::Button::Secondary);
+    Theme::button(*buttons->button(QDialogButtonBox::Cancel), Theme::Button::Secondary);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     connect(settings, &QPushButton::clicked, this, [this] { done(OpenSettings); });
+    layout->addWidget(buttons);
+}
+
+SyncSummaryDialog::SyncSummaryDialog(const QString& deviceName, const SyncPlan& plan, QWidget* parent)
+    : QDialog(parent) {
+    setWindowTitle(tr("Sync %1").arg(deviceName));
+    resize(480, 218);
+    auto* layout = Theme::dialogLayout(*this, tr("Sync %1").arg(deviceName));
+    auto* counts = new QHBoxLayout;
+    const auto addCount = [&](const QString& name, qsizetype total, const QString& objectName = {}) {
+        auto* card = Theme::card(*this);
+        auto* value = Theme::label(QLocale().toString(total), Theme::Text::Title, this);
+        value->setObjectName(objectName);
+        card->addWidget(value);
+        card->addWidget(Theme::label(name, Theme::Text::Secondary, this));
+        counts->addWidget(card->parentWidget(), 1);
+    };
+    addCount(tr("Songs to add"), plan.add.size(), QStringLiteral("syncAddCount"));
+    addCount(tr("Songs to remove"), plan.remove.size(), QStringLiteral("syncRemoveCount"));
+    if (const auto updates = plan.updateFiles.size() + plan.updateInfo.size(); updates > 0)
+        addCount(tr("Updates"), updates);
+    layout->addLayout(counts);
+
+    QStringList other;
+    if (!plan.updateStats.isEmpty()) other.append(tr("%L1 play count and rating updates").arg(plan.updateStats.size()));
+    if (!plan.adopt.isEmpty()) other.append(tr("%L1 songs to link").arg(plan.adopt.size()));
+    if (!plan.playlists.isEmpty()) other.append(tr("%L1 playlist changes").arg(plan.playlists.size()));
+    if (!other.isEmpty()) layout->addWidget(Theme::label(other.join(u'\n'), Theme::Text::Secondary, this));
+    layout->addStretch();
+    auto* buttons = new QDialogButtonBox(this);
+    auto* sync = buttons->addButton(tr("Sync"), QDialogButtonBox::AcceptRole);
+    auto* details = buttons->addButton(tr("Review…"), QDialogButtonBox::ActionRole);
+    auto* later = buttons->addButton(tr("Not now"), QDialogButtonBox::RejectRole);
+    Theme::button(*sync, Theme::Button::Primary);
+    for (auto* button : {details, later}) Theme::button(*button, Theme::Button::Secondary);
+    sync->setEnabled(plan.fits());
+    later->setDefault(true);
+    later->setFocus();
+    connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
+    connect(details, &QPushButton::clicked, this, [this] { done(Review); });
     layout->addWidget(buttons);
 }
 

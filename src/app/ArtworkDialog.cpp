@@ -1,6 +1,7 @@
 #include "app/ArtworkDialog.h"
 
 #include "app/CoverCache.h"
+#include "app/Theme.h"
 #include "library/Plural.h"
 #include "media/TagReader.h"
 
@@ -41,12 +42,13 @@ constexpr int kCurrentSize = 96;
 constexpr int kTileImage = 112;
 const QString kOnlineSetting = QStringLiteral("artwork/searchOnline");
 
-QPixmap placeholder(int size, const QString& text) {
+QPixmap placeholder(int size, const QString& text, const QPalette& palette) {
     QPixmap pixmap(size, size);
-    pixmap.fill(QColor(0x80, 0x80, 0x80, 40));
+    pixmap.fill(palette.color(QPalette::AlternateBase));
     QPainter p(&pixmap);
-    p.setPen(QColor(0x80, 0x80, 0x80));
+    p.setPen(palette.color(QPalette::Midlight));
     p.drawRect(0, 0, size - 1, size - 1);
+    p.setPen(palette.color(QPalette::PlaceholderText));
     p.drawText(QRect(4, 4, size - 8, size - 8), Qt::AlignCenter | Qt::TextWordWrap, text);
     return pixmap;
 }
@@ -61,37 +63,31 @@ QPixmap thumbnail(const QImage& image, int size) {
 class AlbumArtworkRow : public QWidget {
 public:
     AlbumArtworkRow(const AlbumGroup& album, QWidget* parent) : QWidget(parent), group(album) {
+        Theme::surface(*this, Theme::Surface::Card);
         auto* layout = new QHBoxLayout(this);
-        layout->setContentsMargins(6, 6, 6, 6);
-        layout->setSpacing(10);
+        Theme::spacing(*layout);
 
         m_current = new QLabel(this);
         m_current->setFixedSize(kCurrentSize, kCurrentSize);
         m_current->setAlignment(Qt::AlignCenter);
-        m_current->setPixmap(placeholder(kCurrentSize, group.withArtwork ? tr("Loading…") : tr("No artwork")));
+        m_current->setPixmap(placeholder(kCurrentSize, group.withArtwork ? tr("Loading…") : tr("No artwork"), palette()));
         m_current->setToolTip(tr("Current artwork"));
         layout->addWidget(m_current, 0, Qt::AlignTop);
 
         auto* text = new QVBoxLayout;
         text->setSpacing(2);
-        auto* title = new QLabel(QStringLiteral("<b>%1</b>").arg(group.album.toHtmlEscaped()), this);
-        title->setWordWrap(true);
-        text->addWidget(title);
+        text->addWidget(Theme::label(group.album, Theme::Text::Section, this));
         QStringList details{group.artist};
         if (group.year > 0) details << QString::number(group.year);
         details << plural(group.trackIds.size(), "song", "songs");
-        auto* info = new QLabel(details.join(QStringLiteral(" · ")), this);
-        info->setTextFormat(Qt::PlainText);
-        info->setWordWrap(true);
-        text->addWidget(info);
+        text->addWidget(Theme::label(details.join(QStringLiteral(" · ")), Theme::Text::Secondary, this));
         m_status = new QLabel(this);
         m_status->setWordWrap(true);
-        QPalette muted = m_status->palette();
-        muted.setColor(QPalette::WindowText, muted.color(QPalette::PlaceholderText));
-        m_status->setPalette(muted);
+        Theme::text(*m_status, Theme::Text::Secondary);
         text->addWidget(m_status);
         text->addStretch();
         auto* choose = new QPushButton(tr("Choose File…"), this);
+        Theme::button(*choose, Theme::Button::Secondary);
         choose->setToolTip(tr("Use an image file from your computer"));
         connect(choose, &QPushButton::clicked, this, [this] { chooseFile(); });
         text->addWidget(choose, 0, Qt::AlignLeft);
@@ -122,7 +118,8 @@ public:
     void setStatus(const QString& text) { m_status->setText(text); }
 
     void setCurrent(const QImage& image) {
-        m_current->setPixmap(image.isNull() ? placeholder(kCurrentSize, tr("No artwork")) : thumbnail(image, kCurrentSize));
+        m_current->setPixmap(image.isNull() ? placeholder(kCurrentSize, tr("No artwork"), palette())
+                                            : thumbnail(image, kCurrentSize));
     }
 
     // Results of a search; a cover is picked for albums without artwork.
@@ -191,6 +188,7 @@ private:
         button->setIcon(QIcon(thumbnail(candidate.image, kTileImage)));
         button->setFixedWidth(kTileImage + 24);
         button->setAutoRaise(true);
+        Theme::button(*button, Theme::Button::Quiet);
         const QSize size = candidate.originalSize;
         QString caption = QStringLiteral("%1 × %2").arg(size.width()).arg(size.height());
         if (candidate.lowResolution()) caption += QStringLiteral(" ⚠");
@@ -262,10 +260,15 @@ ArtworkDialog::ArtworkDialog(const SnapshotPtr& source, const QSet<quint64>& sel
     resize(900, 640);
     m_albums = groupAlbums(*source, nullptr, AlbumGrouping::AlbumsAndSingles);
 
-    auto* layout = new QVBoxLayout(this);
+    auto* layout = Theme::dialogLayout(*this, tr("Album Artwork"),
+        tr("Choose a cover to apply, or click it again to clear the selection. Covers are saved at up to %1 × %1 pixels.")
+            .arg(kArtworkMaxSide));
+    auto* filters = Theme::card(*this);
+    layout->addWidget(filters->parentWidget());
     auto* controls = new QHBoxLayout;
-    controls->addWidget(new QLabel(tr("Show:"), this));
+    controls->setSpacing(Theme::smallGap);
     m_scope = new QComboBox(this);
+    m_scope->setAccessibleName(tr("Music to find artwork for"));
     int missing = 0;
     for (const AlbumGroup& a : std::as_const(m_albums)) missing += !a.hasArtwork();
     m_scope->addItem(tr("Missing artwork (%L1)").arg(missing), static_cast<int>(Scope::Missing));
@@ -284,10 +287,11 @@ ArtworkDialog::ArtworkDialog(const SnapshotPtr& source, const QSet<quint64>& sel
     m_type->addItem(tr("Singles"), static_cast<int>(Type::Singles));
     controls->addWidget(m_type);
     m_filter = new QLineEdit(this);
+    m_filter->setProperty("mampodField", true);
     m_filter->setPlaceholderText(tr("Filter by title or artist"));
     m_filter->setClearButtonEnabled(true);
     controls->addWidget(m_filter, 1);
-    layout->addLayout(controls);
+    filters->addLayout(controls);
 
     auto* searchRow = new QHBoxLayout;
     m_online = new QCheckBox(tr("Also search online (MusicBrainz and Cover Art Archive)"), this);
@@ -297,24 +301,19 @@ ArtworkDialog::ArtworkDialog(const SnapshotPtr& source, const QSet<quint64>& sel
     searchRow->addStretch();
     m_search = new QPushButton(tr("Find Artwork"), this);
     searchRow->addWidget(m_search);
-    layout->addLayout(searchRow);
-
-    auto* hint = new QLabel(tr("Click a cover to select it, or click it again to clear the selection. "
-                               "Covers are saved at up to %1 × %1 pixels.")
-                                .arg(kArtworkMaxSide),
-                            this);
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
+    filters->addLayout(searchRow);
 
     auto* scroll = new QScrollArea(this);
+    scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
     auto* list = new QWidget(scroll);
     m_rowsLayout = new QVBoxLayout(list);
-    m_rowsLayout->setContentsMargins(0, 0, 0, 0);
-    m_rowsLayout->setSpacing(0);
+    Theme::spacing(*m_rowsLayout, 0);
     m_empty = new QLabel(list);
     m_empty->setAlignment(Qt::AlignCenter);
     m_empty->setWordWrap(true);
+    Theme::text(*m_empty, Theme::Text::Secondary);
+    m_empty->setMargin(Theme::padding);
     m_rowsLayout->addWidget(m_empty);
     for (const AlbumGroup& album : std::as_const(m_albums)) {
         auto* row = new AlbumArtworkRow(album, list);
@@ -329,6 +328,7 @@ ArtworkDialog::ArtworkDialog(const SnapshotPtr& source, const QSet<quint64>& sel
 
     auto* bottom = new QHBoxLayout;
     m_status = new QLabel(this);
+    Theme::text(*m_status, Theme::Text::Secondary);
     bottom->addWidget(m_status, 1);
     m_progress = new QProgressBar(this);
     m_progress->setMaximumWidth(200);
@@ -338,7 +338,7 @@ ArtworkDialog::ArtworkDialog(const SnapshotPtr& source, const QSet<quint64>& sel
     auto* buttons = new QDialogButtonBox(this);
     m_apply = buttons->addButton(tr("Apply"), QDialogButtonBox::AcceptRole);
     m_apply->setAutoDefault(false);
-    buttons->addButton(QDialogButtonBox::Close);
+    Theme::button(*buttons->addButton(QDialogButtonBox::Close), Theme::Button::Secondary);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     bottom->addWidget(buttons);
@@ -585,6 +585,8 @@ void ArtworkDialog::updateApply() {
         includesSingles |= row->group.single;
     }
     m_apply->setEnabled(chosen > 0);
+    Theme::button(*m_apply, chosen > 0 ? Theme::Button::Primary : Theme::Button::Secondary);
+    Theme::button(*m_search, chosen > 0 ? Theme::Button::Secondary : Theme::Button::Primary);
     if (!chosen) m_apply->setText(tr("Apply"));
     else if (includesSingles) m_apply->setText(tr("Apply (%L1)").arg(chosen));
     else m_apply->setText(tr("Apply to %1").arg(plural(chosen, "Album", "Albums")));

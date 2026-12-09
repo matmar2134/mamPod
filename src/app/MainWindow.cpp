@@ -1,4 +1,4 @@
-#include "app/ThemeRefresh.h"
+#include "app/Theme.h"
 #include "app/AlbumCategoryPage.h"
 #include "app/MainWindow.h"
 
@@ -41,7 +41,6 @@
 #include <QDirIterator>
 #include <QFileDialog>
 #include <QFutureWatcher>
-#include <QGroupBox>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QInputDialog>
@@ -259,7 +258,6 @@ MainWindow::MainWindow(QWidget* parent)
                       "If it doesn't, see Help → Getting Started & Troubleshooting.\n\n"
                       "You can also open a copied iPod_Control folder with File → Open iPod Folder…"));
     updateActions();
-    updateTablePalette();
     // Start watching once the event loop runs, so a folder passed on the
     // command line (openPath) takes precedence over auto-opening a device.
     // MAMPOD_NO_DEVICE_WATCH keeps automated tests away from real iPods.
@@ -268,24 +266,15 @@ MainWindow::MainWindow(QWidget* parent)
     }
 }
 
-void MainWindow::updateTablePalette() {
-    // Fusion's default alternate row colour is very strong in dark mode.
-    const QColor base = palette().color(QPalette::Base);
-    QPalette tablePalette = m_table->palette();
-    tablePalette.setColor(QPalette::AlternateBase, base.lightness() < 128 ? base.lighter(125) : base.darker(104));
-    m_table->setPalette(tablePalette);
-}
-
 void MainWindow::changeEvent(QEvent* event) {
     QMainWindow::changeEvent(event);
     if (m_table && (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange ||
                     event->type() == QEvent::ThemeChange)) {
-        updateTablePalette();
-        updateToolbarStyle();
+        updateToolbarIcons();
     }
 }
 
-void MainWindow::updateToolbarStyle() {
+void MainWindow::updateToolbarIcons() {
     if (!m_toolbar) return;
     const QPalette pal = palette();
     m_reloadAction->setIcon(lineIcon(LineIcon::Reload, pal));
@@ -296,20 +285,6 @@ void MainWindow::updateToolbarStyle() {
     muted.setColor(QPalette::WindowText, pal.color(QPalette::PlaceholderText));
     if (m_searchIcon) m_searchIcon->setIcon(lineIcon(LineIcon::Search, muted));
 
-    const auto rgba = [](QColor color, qreal alpha) {
-        return QStringLiteral("rgba(%1, %2, %3, %4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(alpha);
-    };
-    const QColor text = pal.color(QPalette::WindowText);
-    // Flat, rounded buttons that only show a surface on hover, and a pill-shaped search field.
-    m_toolbar->setStyleSheet(QStringLiteral(
-        "QToolBar#mainToolbar { border: none; border-bottom: 1px solid %1; padding: 5px 8px; spacing: 4px; }"
-        "QToolBar#mainToolbar > QToolButton { border: none; border-radius: 6px; padding: 5px 9px; }"
-        "QToolBar#mainToolbar > QToolButton:hover { background: %2; }"
-        "QToolBar#mainToolbar > QToolButton:pressed { background: %3; }"
-        "QLineEdit#searchField { border: 1px solid %1; border-radius: 14px; padding: 4px 8px; background: %4; }"
-        "QLineEdit#searchField:focus { border-color: %5; }")
-        .arg(rgba(text, 0.14), rgba(text, 0.09), rgba(text, 0.16), pal.color(QPalette::Base).name(),
-             pal.color(QPalette::Highlight).name()));
 }
 
 MainWindow::~MainWindow() {
@@ -497,6 +472,7 @@ void MainWindow::buildMenus() {
 }
 
 void MainWindow::buildUi() {
+    Theme::style(*this);
     setWindowTitle(QStringLiteral("mamPod"));
     resize(1320, 800);
 
@@ -533,7 +509,7 @@ void MainWindow::buildUi() {
     m_search->setObjectName(QStringLiteral("searchField"));
     m_searchIcon = m_search->addAction(QIcon(), QLineEdit::LeadingPosition);
     toolbar->addWidget(m_search);
-    updateToolbarStyle();
+    updateToolbarIcons();
 
     auto* focusSearch = new QAction(this);
     focusSearch->setShortcut(QKeySequence::Find);
@@ -551,6 +527,7 @@ void MainWindow::buildUi() {
 
     // --- Sidebar: device info, artwork, playlists ---------------------------
     auto* sidebar = new QWidget(this);
+    Theme::surface(*sidebar, Theme::Surface::Sidebar);
     auto* sidebarLayout = new QVBoxLayout(sidebar);
     sidebarLayout->setContentsMargins(0, 0, 0, 0);
     m_artwork = new QLabel(sidebar);
@@ -561,6 +538,7 @@ void MainWindow::buildUi() {
     m_artwork->setForegroundRole(QPalette::PlaceholderText);
     m_artwork->hide();
     m_playlists = new PlaylistSidebar(sidebar);
+    m_playlists->setProperty("mampodSidebar", true);
     m_playlists->setFrameShape(QFrame::NoFrame);
     m_playlists->setContextMenuPolicy(Qt::CustomContextMenu);
     m_playlists->setEjectAction(m_ejectAction);
@@ -699,14 +677,7 @@ void MainWindow::buildUi() {
     contentLayout->setContentsMargins(0, 0, 0, 0);
     m_browseTabs = new QTabBar(content);
     m_browseTabs->setObjectName(QStringLiteral("browseSwitcher"));
-    m_browseTabs->setExpanding(false);
-    m_browseTabs->setStyleSheet(QStringLiteral(
-        "QTabBar::tab { background: palette(button); color: palette(text); padding: 5px 12px; }"
-        "QTabBar::tab:first { border-top-left-radius: 7px; border-bottom-left-radius: 7px; }"
-        "QTabBar::tab:last { border-top-right-radius: 7px; border-bottom-right-radius: 7px; }"
-        "QTabBar::tab:hover { background: palette(midlight); }"
-        "QTabBar::tab:selected { background: palette(highlight); color: palette(highlighted-text); }"));
-    followThemeChanges(m_browseTabs);
+    Theme::tabs(*m_browseTabs);
     m_browseTabs->hide();
     contentLayout->addWidget(m_browseTabs, 0, Qt::AlignHCenter);
     m_playlistHeader = new QWidget(content);
@@ -715,10 +686,9 @@ void MainWindow::buildUi() {
     playlistLayout->setContentsMargins(12, 5, 12, 5);
     m_playlistTitle = new QLabel(m_playlistHeader);
     m_playlistTitle->setTextFormat(Qt::PlainText);
-    auto titleFont = m_playlistTitle->font();
-    titleFont.setBold(true);
-    m_playlistTitle->setFont(titleFont);
+    Theme::text(*m_playlistTitle, Theme::Text::Section);
     m_playlistCount = new QLabel(m_playlistHeader);
+    Theme::text(*m_playlistCount, Theme::Text::Secondary);
     m_playlistCount->setObjectName(QStringLiteral("playlistSongCount"));
     playlistLayout->addWidget(m_playlistTitle);
     playlistLayout->addWidget(m_playlistCount);
@@ -727,11 +697,7 @@ void MainWindow::buildUi() {
     m_playlistPlay->setObjectName(QStringLiteral("playlistPlay"));
     m_playlistShuffle = new QPushButton(tr("Shuffle"), m_playlistHeader);
     for (auto* button : {m_playlistPlay, m_playlistShuffle}) {
-        button->setStyleSheet(QStringLiteral(
-            "QPushButton { background: palette(button); border: 1px solid palette(mid);"
-            " border-radius: 12px; padding: 4px 12px; }"
-            "QPushButton:hover { background: palette(midlight); }"));
-        followThemeChanges(button);
+        Theme::button(*button, Theme::Button::Pill);
         playlistLayout->addWidget(button);
         connect(button, &QPushButton::clicked, this, [this, button] {
             playSidebarPlaylist(m_playlists->currentRow(), button == m_playlistShuffle);
@@ -3110,26 +3076,9 @@ void MainWindow::previewSync(const SyncSettings& settings, const SyncPlan& plan,
     bool review = true;
     if (onConnect && plan.removeUnknown.isEmpty() && plan.conversionUpdates.isEmpty() && plan.addAsAac.isEmpty() &&
         !plan.conversionBytesSaved) {
-        QString summary = tr("%1 to add, %2 to remove")
-                              .arg(plan.add.size()).arg(plan.remove.size());
-        if (!plan.updateFiles.isEmpty() || !plan.updateInfo.isEmpty())
-            summary += tr(", %1 to update").arg(plan.updateFiles.size() + plan.updateInfo.size());
-        if (!plan.updateStats.isEmpty())
-            summary += tr(", %1 play count and rating updates").arg(plan.updateStats.size());
-        if (!plan.adopt.isEmpty()) summary += tr(", %1 to link").arg(plan.adopt.size());
-        if (!plan.playlists.isEmpty()) summary += tr(", %1 playlist changes").arg(plan.playlists.size());
-
-        QMessageBox prompt(QMessageBox::Question, tr("Sync %1").arg(ipod->device.name), summary,
-                           QMessageBox::NoButton, this);
-        auto* sync = prompt.addButton(tr("Sync"), QMessageBox::AcceptRole);
-        sync->setEnabled(plan.fits());
-        auto* details = prompt.addButton(tr("Review…"), QMessageBox::ActionRole);
-        auto* later = prompt.addButton(tr("Not now"), QMessageBox::RejectRole);
-        prompt.setDefaultButton(later);
-        prompt.setEscapeButton(later);
-        prompt.exec();
-        review = prompt.clickedButton() == details;
-        if (prompt.clickedButton() == sync) answer = QDialog::Accepted;
+        SyncSummaryDialog prompt(ipod->device.name, plan, this);
+        answer = prompt.exec();
+        review = answer == SyncSummaryDialog::Review;
     }
     if (review) {
         if (ipod != m_deviceSnapshot || library != m_librarySnapshot) return;
@@ -3215,9 +3164,10 @@ void MainWindow::showPreferences() {
     auto* dialog = new PreferencesDialog(this);
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     m_preferencesDialog = dialog;
-    auto* group = new QGroupBox(tr("Library Folders"), dialog);
-    auto* layout = new QVBoxLayout(group);
+    auto* layout = Theme::card(*dialog, tr("Library Folders"));
+    auto* group = layout->parentWidget();
     auto* folders = new QListWidget(group);
+    Theme::list(*folders);
     folders->setObjectName(QStringLiteral("libraryFolders"));
     folders->setFixedHeight(80);
     folders->setTextElideMode(Qt::ElideMiddle);
@@ -3230,6 +3180,7 @@ void MainWindow::showPreferences() {
     auto* rescan = new QPushButton(tr("Rescan"), group);
     for (auto* button : {add, remove, rescan}) {
         button->setAutoDefault(false);
+        Theme::button(*button, button == add ? Theme::Button::Primary : Theme::Button::Secondary);
         buttons->addWidget(button);
     }
     buttons->addStretch();

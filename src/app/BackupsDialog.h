@@ -6,6 +6,7 @@
 
 class QTableWidget;
 class QPushButton;
+class QWidget;
 
 namespace mampod {
 
@@ -25,6 +26,7 @@ private:
     QString m_deviceKey;
     bool m_canRestore;
     QTableWidget* m_table;
+    QWidget* m_empty;
     QPushButton* m_restore;
     QPushButton* m_open;
     QList<BackupInfo> m_backups;

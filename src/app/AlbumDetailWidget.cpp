@@ -1,6 +1,6 @@
 #include "app/AlbumDetailWidget.h"
 
-#include "app/ThemeRefresh.h"
+#include "app/Theme.h"
 
 #include "library/TrackTableModel.h"
 
@@ -24,13 +24,14 @@
 namespace mampod {
 namespace {
 
-constexpr int padding = 12;
+constexpr int padding = Theme::gap;
 constexpr int twoColumnWidth = 640;
 enum TrackRole { NumberRole = Qt::UserRole, DurationRole, ArtistRole };
 
 class TrackDelegate : public QStyledItemDelegate {
 public:
-    explicit TrackDelegate(bool compact, QObject* parent) : QStyledItemDelegate(parent), m_compact(compact) {}
+    TrackDelegate(bool compact, const QWidget& panel, QObject* parent)
+        : QStyledItemDelegate(parent), m_compact(compact), m_panel(panel) {}
 
     bool helpEvent(QHelpEvent* event, QAbstractItemView* view, const QStyleOptionViewItem& option,
                    const QModelIndex& index) override {
@@ -55,13 +56,14 @@ public:
         painter->setRenderHint(QPainter::Antialiasing);
         const bool selected = option.state.testFlag(QStyle::State_Selected);
         const auto role = selected ? QPalette::HighlightedText : QPalette::Text;
+        const auto& colors = m_panel.palette();
         const QRect row = option.rect.adjusted(2, 1, -4, -1);
         if (selected) {
             painter->setPen(Qt::NoPen);
-            painter->setBrush(option.palette.highlight());
+            painter->setBrush(colors.highlight());
             painter->drawRoundedRect(row, 5, 5);
         } else if (option.state.testFlag(QStyle::State_MouseOver)) {
-            QColor hover = option.palette.color(role);
+            QColor hover = colors.color(role);
             hover.setAlpha(24);
             painter->setPen(Qt::NoPen);
             painter->setBrush(hover);
@@ -69,14 +71,13 @@ public:
         }
         if (!selected && index.row() + 1 < index.model()->rowCount()) {
             // A hairline between songs, as in iTunes.
-            QColor line = option.palette.color(QPalette::Text);
+            QColor line = colors.color(QPalette::Text);
             line.setAlpha(28);
             painter->setPen(line);
             painter->drawLine(QPointF(row.left() + 4, option.rect.bottom() + 0.5),
                               QPointF(row.right(), option.rect.bottom() + 0.5));
         }
-        QColor muted = option.palette.color(role);
-        if (!selected) muted.setAlpha(170);
+        const QColor muted = colors.color(selected ? role : QPalette::PlaceholderText);
         const auto duration = index.data(DurationRole).toString();
         const auto artist = index.data(ArtistRole).toString();
         const int durationWidth = option.fontMetrics.horizontalAdvance(duration) + 8;
@@ -91,7 +92,7 @@ public:
                               Qt::AlignLeft | Qt::AlignVCenter,
                               option.fontMetrics.elidedText(artist, Qt::ElideRight, title.width()));
         }
-        painter->setPen(option.palette.color(role));
+        painter->setPen(colors.color(role));
         painter->drawText(m_compact || artist.isEmpty() ? title : title.adjusted(0, 0, 0, -title.height() / 2),
                           Qt::AlignLeft | Qt::AlignVCenter,
                           option.fontMetrics.elidedText(m_compact ? trackText(index) : index.data().toString(),
@@ -112,6 +113,7 @@ private:
     }
 
     const bool m_compact;
+    const QWidget& m_panel;
 };
 
 QPushButton* makeButton(const QString& text, const QString& name, QWidget* parent) {
@@ -177,7 +179,7 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
       m_add(makeButton(tr("Add to iPod"), QStringLiteral("addAlbumToDevice"), this)),
       m_tracks(new TrackList(this)) {
     setObjectName(QStringLiteral("albumDetail"));
-    followThemeChanges(this, [this] { updateCover(); });  // rebuilds the sheet from the new palette
+    if (!parent) Theme::style(*this);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(padding, padding, padding, padding);
     layout->setSpacing(padding);
@@ -192,18 +194,15 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
     m_header->addLayout(info, 1);
     m_title->setWordWrap(true);
     m_title->setTextFormat(Qt::PlainText);
-    QFont titleFont = font();
-    titleFont.setBold(true);
-    titleFont.setPixelSize(22);
-    m_title->setFont(titleFont);
+    Theme::text(*m_title, Theme::Text::Title);
     info->addWidget(m_title);
     m_artist->setObjectName(QStringLiteral("albumArtist"));
+    m_artist->setForegroundRole(QPalette::Link);
     m_artist->setTextFormat(Qt::PlainText);
     m_artist->setWordWrap(true);
-    QFont artistFont = font();
-    artistFont.setPixelSize(17);
-    m_artist->setFont(artistFont);
+    Theme::text(*m_artist, Theme::Text::Section);
     info->addWidget(m_artist);
+    m_meta->setForegroundRole(QPalette::PlaceholderText);
     info->addWidget(m_meta);
     auto* extras = new QHBoxLayout;
     m_badge->setObjectName(QStringLiteral("onDeviceBadge"));
@@ -219,6 +218,9 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
     auto* shuffle = makeButton(tr("Shuffle"), QStringLiteral("shuffleAlbum"), this);
     auto* more = makeButton(QStringLiteral("⋯"), QStringLiteral("albumMore"), this);
     more->setAccessibleName(tr("Album actions"));
+    Theme::button(*play, Theme::Button::PrimaryPill);
+    for (auto* button : {shuffle, m_add, more}) Theme::button(*button, Theme::Button::Pill);
+    Theme::button(*m_findArtwork, Theme::Button::Quiet);
     m_buttons->addWidget(play, 0, 0);
     m_buttons->addWidget(shuffle, 0, 1);
     m_buttons->addWidget(m_add, 0, 2);
@@ -241,9 +243,8 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
     m_tracks->setFrameShape(QFrame::NoFrame);
     m_tracks->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_tracks->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_tracks->setItemDelegate(new TrackDelegate(m_compactTracks, m_tracks));
+    m_tracks->setItemDelegate(new TrackDelegate(m_compactTracks, *this, m_tracks));
     m_tracks->viewport()->setAutoFillBackground(false);
-    m_tracks->setStyleSheet(QStringLiteral("QListWidget { background: transparent; }"));
     layout->addWidget(m_tracks);
     layout->addStretch();
 
@@ -276,7 +277,6 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
             if (m_request.library == library && m_request.trackId == id) updateCover();
         });
     }
-    updateColors();
 }
 
 void AlbumDetailWidget::setCoverSize(int size) {
@@ -378,14 +378,7 @@ void AlbumDetailWidget::setOnDeviceTrackIds(QSet<quint64> ids) {
 }
 
 QColor AlbumDetailWidget::panelColor() const {
-    // A quiet raised surface in the user's light or dark theme: the page
-    // (base) colour with a little of the text colour mixed in.
-    const QColor window = palette().color(QPalette::Base);
-    const QColor text = palette().color(QPalette::Text);
-    const qreal mix = window.lightness() < 128 ? 0.08 : 0.055;
-    return QColor::fromRgbF(window.redF() + (text.redF() - window.redF()) * mix,
-                            window.greenF() + (text.greenF() - window.greenF()) * mix,
-                            window.blueF() + (text.blueF() - window.blueF()) * mix);
+    return Theme::albumPanel(palette());
 }
 
 void AlbumDetailWidget::updateCover() {
@@ -413,34 +406,6 @@ void AlbumDetailWidget::updateCover() {
     }
     painter.end();
     m_cover->setPixmap(image);
-    updateColors();
-}
-
-void AlbumDetailWidget::updateColors() {
-    const QColor text = palette().color(QPalette::WindowText);
-    for (auto* label : {m_title, static_cast<QLabel*>(m_meta), m_badge}) {
-        QPalette colors = palette();
-        colors.setColor(QPalette::WindowText, text);
-        label->setPalette(colors);
-    }
-    QPalette trackColors = palette();
-    trackColors.setColor(QPalette::Text, text);
-    m_tracks->setPalette(trackColors);
-    QColor pill = text;
-    pill.setAlpha(36);
-    const auto cssColor = [](const QColor& color) {
-        return QStringLiteral("rgba(%1,%2,%3,%4)").arg(color.red()).arg(color.green()).arg(color.blue()).arg(color.alpha());
-    };
-    setStyleSheet(QStringLiteral(
-        "QPushButton, QLabel#onDeviceBadge { border: 1px solid transparent; border-radius: 12px; "
-        "padding: 3px 8px; color: %1; background-color: %2; } "
-        "QPushButton:hover, QPushButton:focus { border-color: %1; } "
-        "QPushButton#playAlbum { color: %3; background-color: %4; font-weight: bold; } "
-        "QPushButton#findAlbumArtwork { background: transparent; text-decoration: underline; } "
-        "QLabel#albumArtist { color: %4; }")
-        .arg(cssColor(text), cssColor(pill), cssColor(palette().color(QPalette::HighlightedText)),
-             cssColor(palette().color(QPalette::Highlight))));
-    update();
 }
 
 int AlbumDetailWidget::trackRowHeight() const {

@@ -1,6 +1,7 @@
 #include "app/IdentifySongsDialog.h"
 
 #include "app/Preferences.h"
+#include "app/Theme.h"
 #include "library/LibrarySession.h"
 
 #include <QDialogButtonBox>
@@ -32,7 +33,7 @@ IdentifySongsDialog::IdentifySongsDialog(LibrarySession* library, const QList<Tr
     m_results->setHeaderLabels({tr("File"), tr("Title"), tr("Artist"), tr("Album"), tr("Track"), tr("Year"), tr("Status")});
     m_results->setRootIsDecorated(false);
     m_results->setUniformRowHeights(true);
-    m_results->setAlternatingRowColors(true);
+    Theme::list(*m_results);
     m_results->header()->setSectionResizeMode(QHeaderView::Interactive);
     m_results->setColumnWidth(0, 220);
     m_results->setColumnWidth(4, 55);
@@ -45,13 +46,22 @@ IdentifySongsDialog::IdentifySongsDialog(LibrarySession* library, const QList<Tr
     }
 
     m_progress->setRange(0, int(tracks.size()));
-    auto* layout = new QVBoxLayout(this);
-    layout->addWidget(m_status);
-    layout->addWidget(m_progress);
-    layout->addWidget(m_results, 1);
+    auto* layout = Theme::dialogLayout(*this, tr("Identify by Sound"));
+    auto* statusCard = Theme::card(*this);
+    statusCard->addWidget(m_status);
+    statusCard->addWidget(m_progress);
+    layout->addWidget(statusCard->parentWidget());
+    if (tracks.isEmpty()) {
+        layout->addWidget(Theme::label(tr("Select songs in your library to identify them."), Theme::Text::Secondary, this), 1);
+        m_results->hide();
+    } else {
+        layout->addWidget(m_results, 1);
+    }
     layout->addWidget(m_buttons);
 
     auto* apply = m_buttons->button(QDialogButtonBox::Apply);
+    Theme::button(*apply, Theme::Button::Primary);
+    Theme::button(*m_buttons->button(QDialogButtonBox::Cancel), Theme::Button::Secondary);
     apply->setEnabled(false);
     connect(apply, &QPushButton::clicked, this, &QDialog::accept);
     connect(m_buttons, &QDialogButtonBox::rejected, this, &IdentifySongsDialog::reject);

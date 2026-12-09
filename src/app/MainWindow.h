@@ -67,7 +67,7 @@ protected:
     void dropEvent(QDropEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
-    void updateToolbarStyle();
+    void updateToolbarIcons();
 
 Q_SIGNALS:
     void libraryStateChanged();
@@ -76,7 +76,6 @@ private:
     QToolBar* m_toolbar = nullptr;
     QAction* m_searchIcon = nullptr;
     friend class ::UiTest;
-    void updateTablePalette();
     // Setup
     void buildActions();
     void buildMenus();

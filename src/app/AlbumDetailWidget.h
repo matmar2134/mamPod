@@ -43,7 +43,6 @@ protected:
 private:
     class TrackList;
     void updateCover();
-    void updateColors();
     void updateTrackLayout(int width);
 
     const bool m_compactTracks;

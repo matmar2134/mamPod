@@ -67,7 +67,6 @@
 #include <QScopeGuard>
 #include <QStackedWidget>
 #include <QTabBar>
-#include <QGroupBox>
 #include <QMenu>
 #include <QMenuBar>
 #include <QScreen>
@@ -1146,7 +1145,7 @@ void UiTest::syncsWithFakeIpod() {
     enum Step { SetMode, OnConnect, TestCancel, Confirm, CheckAgain, Idle };
     Step step = SetMode;
     SyncMode originalMode = SyncMode::Selected;
-    QString added, unchanged, summary;
+    QString added, unchanged, summaryAdds, summaryRemoves;
     QTimer dialogs;
     dialogs.setInterval(10);
     connect(&dialogs, &QTimer::timeout, &window, [&] {
@@ -1172,17 +1171,17 @@ void UiTest::syncsWithFakeIpod() {
             } else {
                 buttons->button(QDialogButtonBox::Cancel)->click();
             }
-        } else if (auto* message = qobject_cast<QMessageBox*>(modal)) {
-            if (step == OnConnect) {
-                summary = message->text();
-                for (auto* button : message->buttons()) {
-                    if (button->text() == QStringLiteral("Review…")) {
-                        step = TestCancel;
-                        button->click();
-                        return;
-                    }
+        } else if (auto* summary = qobject_cast<SyncSummaryDialog*>(modal); summary && step == OnConnect) {
+            summaryAdds = summary->findChild<QLabel*>(QStringLiteral("syncAddCount"))->text();
+            summaryRemoves = summary->findChild<QLabel*>(QStringLiteral("syncRemoveCount"))->text();
+            for (auto* button : summary->findChild<QDialogButtonBox*>()->buttons()) {
+                if (button->text() == QStringLiteral("Review…")) {
+                    step = TestCancel;
+                    button->click();
+                    return;
                 }
             }
+        } else if (auto* message = qobject_cast<QMessageBox*>(modal)) {
             if (step == CheckAgain) unchanged = message->text();
             step = Idle;
             message->done(QMessageBox::Ok);
@@ -1195,7 +1194,8 @@ void UiTest::syncsWithFakeIpod() {
     step = OnConnect;
     window.openPath(dir);
     QTRY_COMPARE(step, Idle);
-    QCOMPARE(summary, QStringLiteral("1 to add, 0 to remove"));
+    QCOMPARE(summaryAdds, QStringLiteral("1"));
+    QCOMPARE(summaryRemoves, QStringLiteral("0"));
     QCOMPARE(added, QStringLiteral("To add (1)"));
     QCOMPARE(table->model()->rowCount(), 2);
     step = Confirm;
@@ -1559,6 +1559,7 @@ void UiTest::themeContrast() {
                 check(QPalette::Link, QPalette::AlternateBase, 4.5);
                 check(QPalette::PlaceholderText, QPalette::Base, 3.0);
                 check(QPalette::PlaceholderText, QPalette::Window, 3.0);
+                check(QPalette::PlaceholderText, QPalette::AlternateBase, 3.0);
             }
             for (const auto role : {QPalette::Base, QPalette::Window, QPalette::AlternateBase}) {
                 const auto surface = palette.color(role);
@@ -1642,16 +1643,13 @@ void UiTest::preferencesPreviewAndKeys() {
     QVERIFY(dialog);
     QTRY_VERIFY(dialog->isVisible());
     QVERIFY(dialog->height() <= dialog->screen()->availableGeometry().height());
-    auto* appearance = dialog->findChild<QGroupBox*>(QStringLiteral("appearanceSettings"));
+    auto* appearance = dialog->findChild<QWidget*>(QStringLiteral("appearanceSettings"));
     QVERIFY(appearance);
-    QCOMPARE(appearance->title(), "Appearance");
     const auto combos = appearance->findChildren<QComboBox*>();
     QCOMPARE(combos.size(), 2);
-    QGroupBox* performance = nullptr;
-    for (auto* group : dialog->findChildren<QGroupBox*>())
-        if (group->title() == QStringLiteral("Performance")) performance = group;
+    auto* performance = dialog->findChild<QWidget*>(QStringLiteral("performanceSettings"));
     QVERIFY(performance);
-    auto* form = qobject_cast<QFormLayout*>(performance->layout());
+    auto* form = performance->findChild<QFormLayout*>();
     QVERIFY(form);
     auto* threads = performance->findChild<QSpinBox*>();
     QVERIFY(threads);
@@ -1696,7 +1694,7 @@ void UiTest::preferencesPreviewAndKeys() {
     preferences->trigger();
     dialog = window.findChild<PreferencesDialog*>();
     QVERIFY(dialog);
-    appearance = dialog->findChild<QGroupBox*>(QStringLiteral("appearanceSettings"));
+    appearance = dialog->findChild<QWidget*>(QStringLiteral("appearanceSettings"));
     QVERIFY(appearance);
     appearance->findChild<QComboBox*>()->setCurrentIndex(int(ThemeMode::Dark));
     auto* buttons = dialog->findChild<QDialogButtonBox*>();

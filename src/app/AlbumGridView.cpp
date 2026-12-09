@@ -1,4 +1,5 @@
 #include "app/AlbumGridView.h"
+#include "app/Theme.h"
 
 #include "app/AlbumDetailWidget.h"
 #include "library/TrackTableModel.h"
@@ -327,6 +328,7 @@ AlbumGridView::AlbumGridView(CoverCache* cache, QWidget* parent)
           ? QLocale(QLocale::English) : QLocale()), m_grid(new Grid(this)),
       m_page(new QWidget), m_stack(new QStackedLayout(this)),
       m_detail(new AlbumDetailWidget(cache, m_grid->viewport())) {
+    if (!parent) Theme::style(*this);
     m_collator.setNumericMode(true);
     m_collator.setCaseSensitivity(Qt::CaseInsensitive);
     m_stack->addWidget(m_grid);
@@ -339,6 +341,7 @@ AlbumGridView::AlbumGridView(CoverCache* cache, QWidget* parent)
     auto* pageLayout = new QVBoxLayout(m_page);
     auto* back = new QPushButton(tr("‹ Albums"), m_page);
     back->setObjectName(QStringLiteral("backToAlbums"));
+    Theme::button(*back, Theme::Button::Pill);
     pageLayout->addWidget(back, 0, Qt::AlignLeft);
     pageLayout->addStretch();
     connect(back, &QPushButton::clicked, this, &AlbumGridView::closeAlbum);

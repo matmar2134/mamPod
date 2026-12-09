@@ -1,6 +1,7 @@
 #include "app/AlbumCategoryPage.h"
 
 #include "app/AlbumDetailWidget.h"
+#include "app/Theme.h"
 
 #include <QHBoxLayout>
 #include <QLabel>
@@ -20,8 +21,10 @@ AlbumCategoryPage::AlbumCategoryPage(CoverCache* cache, BrowseView view, QWidget
     : QWidget(parent), m_cache(cache), m_view(view), m_list(new QListWidget(this)),
       m_scroll(new QScrollArea(this)), m_heading(new QLabel(this)), m_counts(new QLabel(this)) {
     setObjectName(view == BrowseView::Artists ? QStringLiteral("artistsPage") : QStringLiteral("genresPage"));
+    if (!parent) Theme::style(*this);
     m_list->setAccessibleName(browseViewName(view));
     m_list->setMaximumWidth(240);
+    Theme::list(*m_list);
 
     auto* content = new QWidget;
     m_layout = new QVBoxLayout(content);
@@ -31,13 +34,11 @@ AlbumCategoryPage::AlbumCategoryPage(CoverCache* cache, BrowseView view, QWidget
     m_scroll->setWidgetResizable(true);
 
     auto* layout = new QHBoxLayout(this);
+    Theme::spacing(*layout, Theme::gap);
     layout->addWidget(m_list);
     auto* right = new QVBoxLayout;
-    QFont headingFont = font();
-    headingFont.setBold(true);
-    headingFont.setPixelSize(22);
-    m_heading->setFont(headingFont);
-    m_counts->setForegroundRole(QPalette::PlaceholderText);
+    Theme::text(*m_heading, Theme::Text::Title);
+    Theme::text(*m_counts, Theme::Text::Secondary);
     for (auto* label : {m_heading, m_counts}) {
         label->setTextFormat(Qt::PlainText);
         label->setWordWrap(true);

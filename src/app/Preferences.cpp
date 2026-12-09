@@ -9,7 +9,7 @@
 #include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFormLayout>
-#include <QGroupBox>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLocale>
@@ -18,6 +18,7 @@
 #include <QPixmap>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QTabBar>
 #include <QTabWidget>
 
 #include <algorithm>
@@ -156,21 +157,24 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     m_threads->setSuffix(tr(" at a time"));
     m_threads->setValue(p.addOptions.processingThreads);
 
-    auto* look = new QGroupBox(tr("Appearance"), this);
+    auto* lookCard = Theme::card(*this, tr("Appearance"));
+    auto* look = lookCard->parentWidget();
     look->setObjectName(QStringLiteral("appearanceSettings"));
-    auto* lookForm = new QFormLayout(look);
+    auto* lookForm = new QFormLayout;
+    lookCard->addLayout(lookForm);
     lookForm->addRow(tr("Theme"), m_theme);
     lookForm->addRow(tr("Accent color"), m_accent);
 
-    auto* transfer = new QGroupBox(tr("iPod Transfers"), this);
-    auto* transferLayout = new QVBoxLayout(transfer);
+    auto* transferLayout = Theme::card(*this, tr("iPod Transfers"));
     transferLayout->addWidget(m_skipDuplicates);
     transferLayout->addWidget(m_soundCheck);
     m_soundCheck->setToolTip(tr("Send track volume information when adding or syncing songs. "
                                "Turn on Sound Check on your iPod to use it."));
 
-    auto* adding = new QGroupBox(tr("Conversion"), this);
-    auto* addForm = new QFormLayout(adding);
+    auto* addingCard = Theme::card(*this, tr("Conversion"));
+    auto* adding = addingCard->parentWidget();
+    auto* addForm = new QFormLayout;
+    addingCard->addLayout(addForm);
     adding->setToolTip(tr("FLAC, Ogg, Opus, WMA and other formats the iPod cannot play are converted "
                           "automatically. Compatible MP3, AAC and Apple Lossless files are copied as they are "
                           "unless the iPod's Sync Settings require conversion."));
@@ -185,12 +189,14 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     auto* cacheRow = new QHBoxLayout;
     cacheRow->addWidget(m_cache, 1);
     auto* clearCache = new QPushButton(tr("Clear"), adding);
+    Theme::button(*clearCache, Theme::Button::Secondary);
     clearCache->setAutoDefault(false);
     clearCache->setToolTip(tr("Delete cached conversions now. Your original songs are kept."));
     cacheRow->addWidget(clearCache);
     addForm->addRow(tr("Keep converted files"), cacheRow);
     auto* cacheNote = new QLabel(adding);
     cacheNote->setWordWrap(true);
+    Theme::text(*cacheNote, Theme::Text::Secondary);
     auto showCacheSize = [cacheNote, clearCache] {
         const qint64 used = ConversionCache::sizeBytes();
         cacheNote->setText(tr("Cache in use: %1")
@@ -204,61 +210,63 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     });
     addForm->addRow(cacheNote);
 
-    auto* performance = new QGroupBox(tr("Performance"), this);
-    auto* performanceForm = new QFormLayout(performance);
+    auto* performanceCard = Theme::card(*this, tr("Performance"));
+    performanceCard->parentWidget()->setObjectName(QStringLiteral("performanceSettings"));
+    auto* performanceForm = new QFormLayout;
+    performanceCard->addLayout(performanceForm);
     performanceForm->addRow(tr("Songs processed at once"), m_threads);
     m_threads->setToolTip(tr("Applies to converting songs for the iPod, Analyze Volume, and fingerprinting "
                              "for Identify by Sound. Automatic uses one song per physical processor core "
                              "where available. Lower this setting to leave more resources for other apps."));
 
-    auto* updates = new QGroupBox(tr("Updates"), this);
-    auto* updatesLayout = new QVBoxLayout(updates);
+    auto* updatesLayout = Theme::card(*this, tr("Updates"));
     m_checkForUpdates->setChecked(p.checkForUpdatesAutomatically);
     m_checkForUpdates->setToolTip(tr("Check GitHub at startup, at most once every 24 hours. "
                                     "You can check manually from the Help menu at any time."));
     updatesLayout->addWidget(m_checkForUpdates);
 
-    // Keep the form fields in the groups on the same column.
-    int labelWidth = 0;
     for (auto* form : {lookForm, addForm, performanceForm}) {
-        for (int row = 0; row < form->rowCount(); ++row) {
-            if (auto* item = form->itemAt(row, QFormLayout::LabelRole)) {
-                labelWidth = std::max(labelWidth, item->sizeHint().width());
-            }
-        }
-    }
-    for (auto* form : {lookForm, addForm, performanceForm}) {
+        Theme::spacing(*form, 0, Theme::smallGap);
         form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-        for (int row = 0; row < form->rowCount(); ++row) {
-            if (auto* item = form->itemAt(row, QFormLayout::LabelRole)) {
-                item->widget()->setMinimumWidth(labelWidth);
-            }
-        }
+        form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     }
 
     auto* buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, this);
     buttons->button(QDialogButtonBox::Ok)->setDefault(true);
+    Theme::button(*buttons->button(QDialogButtonBox::Ok), Theme::Button::Primary);
+    Theme::button(*buttons->button(QDialogButtonBox::Cancel), Theme::Button::Secondary);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
 
-    auto* layout = new QVBoxLayout(this);
+    resize(740, 530);
+    auto* layout = Theme::dialogLayout(*this, tr("Preferences"));
     m_tabs = new QTabWidget(this);
+    m_tabs->setDocumentMode(true);
+    Theme::tabs(*m_tabs->tabBar());
     auto* general = new QWidget(m_tabs);
-    auto* generalLayout = new QVBoxLayout(general);
-    generalLayout->addWidget(look);
-    generalLayout->addWidget(transfer);
-    generalLayout->addWidget(adding);
-    generalLayout->addWidget(performance);
-    generalLayout->addWidget(updates);
-    generalLayout->addStretch();
+    auto* generalLayout = new QGridLayout(general);
+    Theme::spacing(*generalLayout, 0);
+    generalLayout->addWidget(look, 0, 0);
+    generalLayout->addWidget(transferLayout->parentWidget(), 0, 1);
+    generalLayout->addWidget(adding, 1, 0);
+    auto* system = new QVBoxLayout;
+    system->setSpacing(Theme::gap);
+    system->addWidget(performanceCard->parentWidget());
+    system->addWidget(updatesLayout->parentWidget());
+    system->addStretch();
+    generalLayout->addLayout(system, 1, 1);
+    generalLayout->setColumnStretch(0, 1);
+    generalLayout->setColumnStretch(1, 1);
+    generalLayout->setRowStretch(2, 1);
     m_tabs->addTab(general, tr("General"));
 
     const BrowseSettings settings;
     const auto options = settings.options();
     auto* browsing = new QWidget(m_tabs);
-    auto* browseLayout = new QVBoxLayout(browsing);
-    auto* views = new QGroupBox(tr("Visible Views"), browsing);
-    auto* viewsLayout = new QVBoxLayout(views);
+    auto* browseLayout = new QHBoxLayout(browsing);
+    Theme::spacing(*browseLayout, 0);
+    auto* viewsLayout = Theme::card(*browsing, tr("Visible Views"));
+    auto* views = viewsLayout->parentWidget();
     for (const auto view : libraryBrowseViews) {
         auto* check = new QCheckBox(browseViewName(view), views);
         check->setChecked(options.visible(view));
@@ -266,10 +274,13 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
         viewsLayout->addWidget(check);
         m_visibleViews.append({view, check});
     }
-    browseLayout->addWidget(views);
+    browseLayout->addWidget(views, 1, Qt::AlignTop);
 
-    auto* behavior = new QGroupBox(tr("Browsing"), browsing);
-    auto* form = new QFormLayout(behavior);
+    auto* behaviorCard = Theme::card(*browsing, tr("Browsing"));
+    auto* behavior = behaviorCard->parentWidget();
+    auto* form = new QFormLayout;
+    behaviorCard->addLayout(form);
+    Theme::spacing(*form, 0, Theme::smallGap);
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     const auto combo = [behavior, form](const QString& title, const QStringList& choices, int index) {
         auto* field = new QComboBox(behavior);
@@ -292,8 +303,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
     m_deviceSummary = new QCheckBox(tr("Show Summary when selecting an iPod"), behavior);
     m_deviceSummary->setChecked(options.deviceSummary);
     form->addRow(m_deviceSummary);
-    browseLayout->addWidget(behavior);
-    browseLayout->addStretch();
+    browseLayout->addWidget(behavior, 2, Qt::AlignTop);
     m_tabs->addTab(browsing, tr("Browsing"));
     layout->addWidget(m_tabs);
     layout->addWidget(buttons);
@@ -308,6 +318,7 @@ PreferencesDialog::PreferencesDialog(QWidget* parent)
 void PreferencesDialog::addLibraryFolders(QWidget* folders) {
     auto* library = new QWidget(m_tabs);
     auto* layout = new QVBoxLayout(library);
+    Theme::spacing(*layout, 0);
     layout->addWidget(folders);
     m_organizeLibrary = new QCheckBox(tr("Keep library folder organized"), library);
     m_organizeLibrary->setChecked(Preferences::load().organizeLibrary);

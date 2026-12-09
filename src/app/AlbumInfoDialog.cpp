@@ -1,5 +1,6 @@
 #include "app/AlbumInfoDialog.h"
 
+#include "app/Theme.h"
 #include "library/Plural.h"
 
 #include <QCheckBox>
@@ -75,9 +76,9 @@ class AlbumInfoRow : public QWidget {
 public:
     AlbumInfoRow(const AlbumGroup& album, const QList<Track>& songs, QWidget* parent)
         : QWidget(parent), group(album), songs(songs) {
+        Theme::surface(*this, Theme::Surface::Card);
         auto* layout = new QVBoxLayout(this);
-        layout->setContentsMargins(6, 8, 6, 8);
-        layout->setSpacing(4);
+        Theme::spacing(*layout, Theme::padding, Theme::smallGap);
 
         auto* header = new QHBoxLayout;
         m_use = new QCheckBox(this);
@@ -86,24 +87,19 @@ public:
         header->addWidget(m_use, 0, Qt::AlignTop);
         auto* titles = new QVBoxLayout;
         titles->setSpacing(2);
-        auto* title = new QLabel(QStringLiteral("<b>%1</b>").arg(group.album.toHtmlEscaped()), this);
-        title->setWordWrap(true);
-        titles->addWidget(title);
+        titles->addWidget(Theme::label(group.album, Theme::Text::Section, this));
         QStringList details{group.artist};
         if (group.year > 0) details << QString::number(group.year);
         details << plural(group.trackIds.size(), "song", "songs");
         const QString missing = missingSummary(songs);
         if (!missing.isEmpty()) details << missing;
-        auto* info = new QLabel(details.join(QStringLiteral(" · ")), this);
-        info->setTextFormat(Qt::PlainText);
-        info->setWordWrap(true);
-        titles->addWidget(info);
+        titles->addWidget(Theme::label(details.join(QStringLiteral(" · ")), Theme::Text::Secondary, this));
         header->addLayout(titles, 1);
         layout->addLayout(header);
 
         auto* releaseRow = new QHBoxLayout;
         releaseRow->setContentsMargins(24, 0, 0, 0);
-        m_releaseLabel = new QLabel(QObject::tr("MusicBrainz release:"), this);
+        m_releaseLabel = new QLabel(QObject::tr("MusicBrainz release"), this);
         releaseRow->addWidget(m_releaseLabel);
         m_release = new QComboBox(this);
         m_release->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
@@ -121,13 +117,12 @@ public:
         statusRow->setContentsMargins(24, 0, 0, 0);
         m_status = new QLabel(this);
         m_status->setWordWrap(true);
-        QPalette muted = m_status->palette();
-        muted.setColor(QPalette::WindowText, muted.color(QPalette::PlaceholderText));
-        m_status->setPalette(muted);
+        Theme::text(*m_status, Theme::Text::Secondary);
         statusRow->addWidget(m_status, 1);
         m_toggle = new QToolButton(this);
         m_toggle->setCheckable(true);
         m_toggle->setAutoRaise(true);
+        Theme::button(*m_toggle, Theme::Button::Quiet);
         m_toggle->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
         m_toggle->setArrowType(Qt::RightArrow);
         m_toggle->setText(QObject::tr("Show changes"));
@@ -140,16 +135,12 @@ public:
         m_changes->setHeaderLabels({QObject::tr("Song and tag"), QObject::tr("Now"), QObject::tr("MusicBrainz")});
         m_changes->setRootIsDecorated(true);
         m_changes->setUniformRowHeights(true);
+        Theme::list(*m_changes);
         m_changes->setMinimumHeight(160);
         m_changes->setMaximumHeight(260);
         m_changes->header()->setSectionResizeMode(QHeaderView::Stretch);
         m_changes->hide();
         layout->addWidget(m_changes);
-
-        auto* line = new QFrame(this);
-        line->setFrameShape(QFrame::HLine);
-        line->setFrameShadow(QFrame::Sunken);
-        layout->addWidget(line);
 
         QObject::connect(m_toggle, &QToolButton::toggled, this, [this](bool on) {
             m_changes->setVisible(on);
@@ -352,10 +343,14 @@ AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& source, const QSet<quint64>&
     for (const Track& t : source->tracks) m_songs.insert(t.id, t);
     m_albums = groupAlbums(*source, nullptr, AlbumGrouping::AlbumsOnly);
 
-    auto* layout = new QVBoxLayout(this);
+    auto* layout = Theme::dialogLayout(*this, tr("Album Info"),
+        tr("Review MusicBrainz matches before applying changes. Lookups send album and artist names to MusicBrainz."));
+    auto* filters = Theme::card(*this);
+    layout->addWidget(filters->parentWidget());
     auto* controls = new QHBoxLayout;
-    controls->addWidget(new QLabel(tr("Show:"), this));
+    controls->setSpacing(Theme::smallGap);
     m_scope = new QComboBox(this);
+    m_scope->setAccessibleName(tr("Albums to look up"));
     int missing = 0;
     for (const AlbumGroup& a : std::as_const(m_albums)) {
         missing += std::any_of(a.trackIds.begin(), a.trackIds.end(),
@@ -370,10 +365,11 @@ AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& source, const QSet<quint64>&
     if (!selected.isEmpty()) m_scope->setCurrentIndex(1);
     controls->addWidget(m_scope);
     m_filter = new QLineEdit(this);
+    m_filter->setProperty("mampodField", true);
     m_filter->setPlaceholderText(tr("Filter albums"));
     m_filter->setClearButtonEnabled(true);
     controls->addWidget(m_filter, 1);
-    layout->addLayout(controls);
+    filters->addLayout(controls);
 
     auto* optionsRow = new QHBoxLayout;
     m_replace = new QCheckBox(tr("Also correct tags that differ from MusicBrainz"), this);
@@ -384,24 +380,19 @@ AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& source, const QSet<quint64>&
     optionsRow->addStretch();
     m_search = new QPushButton(tr("Look Up"), this);
     optionsRow->addWidget(m_search);
-    layout->addLayout(optionsRow);
-
-    auto* hint = new QLabel(tr("Each album is matched to a release on MusicBrainz. Tick the albums to change, "
-                               "and pick another release if the match is wrong. Album and artist names are sent "
-                               "to musicbrainz.org."),
-                            this);
-    hint->setWordWrap(true);
-    layout->addWidget(hint);
+    filters->addLayout(optionsRow);
 
     auto* scroll = new QScrollArea(this);
+    scroll->setFrameShape(QFrame::NoFrame);
     scroll->setWidgetResizable(true);
     auto* list = new QWidget(scroll);
     auto* rowsLayout = new QVBoxLayout(list);
-    rowsLayout->setContentsMargins(0, 0, 0, 0);
-    rowsLayout->setSpacing(0);
+    Theme::spacing(*rowsLayout, 0);
     m_empty = new QLabel(list);
     m_empty->setAlignment(Qt::AlignCenter);
     m_empty->setWordWrap(true);
+    Theme::text(*m_empty, Theme::Text::Secondary);
+    m_empty->setMargin(Theme::padding);
     rowsLayout->addWidget(m_empty);
     for (const AlbumGroup& album : std::as_const(m_albums)) {
         QList<Track> songs;
@@ -419,6 +410,7 @@ AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& source, const QSet<quint64>&
 
     auto* bottom = new QHBoxLayout;
     m_status = new QLabel(this);
+    Theme::text(*m_status, Theme::Text::Secondary);
     bottom->addWidget(m_status, 1);
     m_progress = new QProgressBar(this);
     m_progress->setMaximumWidth(200);
@@ -428,7 +420,7 @@ AlbumInfoDialog::AlbumInfoDialog(const SnapshotPtr& source, const QSet<quint64>&
     auto* buttons = new QDialogButtonBox(this);
     m_apply = buttons->addButton(tr("Apply"), QDialogButtonBox::AcceptRole);
     m_apply->setAutoDefault(false);
-    buttons->addButton(QDialogButtonBox::Close);
+    Theme::button(*buttons->addButton(QDialogButtonBox::Close), Theme::Button::Secondary);
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     bottom->addWidget(buttons);
@@ -637,6 +629,8 @@ int AlbumInfoDialog::albumsToChange() const {
 void AlbumInfoDialog::updateApply() {
     const int albums = albumsToChange();
     m_apply->setEnabled(albums > 0);
+    Theme::button(*m_apply, albums > 0 ? Theme::Button::Primary : Theme::Button::Secondary);
+    Theme::button(*m_search, albums > 0 ? Theme::Button::Secondary : Theme::Button::Primary);
     m_apply->setText(albums > 0 ? tr("Apply to %1").arg(plural(albums, "Album", "Albums")) : tr("Apply"));
 }
 

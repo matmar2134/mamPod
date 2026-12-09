@@ -39,4 +39,11 @@ public:
                       QWidget* parent = nullptr);
 };
 
+class SyncSummaryDialog : public QDialog {
+    Q_OBJECT
+public:
+    enum { Review = QDialog::Accepted + 1 };
+    SyncSummaryDialog(const QString& deviceName, const SyncPlan& plan, QWidget* parent = nullptr);
+};
+
 }  // namespace mampod

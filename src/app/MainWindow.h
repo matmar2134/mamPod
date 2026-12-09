@@ -67,7 +67,7 @@ protected:
     void dropEvent(QDropEvent* event) override;
     void closeEvent(QCloseEvent* event) override;
     void changeEvent(QEvent* event) override;
-    void updateToolbarStyle();
+    void updateToolbarIcons();
 
 Q_SIGNALS:
     void libraryStateChanged();

@@ -21,9 +21,9 @@ public:
         return *follower;
     }
 
-    void add(QWidget* widget, std::function<void()> rebuild) {
+    void add(QWidget* widget) {
         prune();
-        m_widgets.append({widget, std::move(rebuild)});
+        m_widgets.append(widget);
     }
 
     bool eventFilter(QObject* watched, QEvent* event) override {
@@ -32,13 +32,13 @@ public:
             QTimer::singleShot(0, this, [this] {
                 m_pending = false;
                 prune();
-                for (const Entry& entry : std::as_const(m_widgets)) {
-                    QWidget* widget = entry.widget;
+                const auto widgets = m_widgets;
+                for (const auto& widget : widgets) {
+                    if (!widget) continue;
                     const QString sheet = widget->styleSheet();
                     widget->setStyleSheet(QString());
                     widget->setPalette(QPalette());  // inherit the new palette again
-                    if (entry.rebuild) entry.rebuild();
-                    else widget->setStyleSheet(sheet);
+                    widget->setStyleSheet(sheet);
                 }
             });
         }
@@ -48,22 +48,18 @@ public:
 private:
     ThemeFollower() : QObject(qApp) { qApp->installEventFilter(this); }
 
-    struct Entry {
-        QPointer<QWidget> widget;
-        std::function<void()> rebuild;
-    };
     void prune() {
-        m_widgets.removeIf([](const Entry& entry) { return entry.widget.isNull(); });
+        m_widgets.removeIf([](const QPointer<QWidget>& widget) { return widget.isNull(); });
     }
 
-    QList<Entry> m_widgets;
+    QList<QPointer<QWidget>> m_widgets;
     bool m_pending = false;
 };
 
 }  // namespace
 
-void followThemeChanges(QWidget* widget, std::function<void()> rebuild) {
-    if (widget && qApp) ThemeFollower::instance().add(widget, std::move(rebuild));
+void followThemeChanges(QWidget* widget) {
+    if (widget && qApp) ThemeFollower::instance().add(widget);
 }
 
 }  // namespace mampod

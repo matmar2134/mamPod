@@ -2,7 +2,7 @@
 
 #include "app/LineIcons.h"
 #include "media/TagReader.h"
-#include "app/ThemeRefresh.h"
+#include "app/Theme.h"
 
 #include <QAudioOutput>
 #include <QEvent>
@@ -33,7 +33,6 @@ namespace mampod {
 namespace {
 
 constexpr int kCoverSize = 48;
-constexpr int kPlaySize = 34;
 
 QPixmap placeholderCover(const QPalette& palette, int size, qreal dpr) {
     QPixmap pixmap(QSize(size, size) * dpr);
@@ -156,6 +155,8 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
       m_remaining(new QLabel(this)),
       m_volume(new QSlider(Qt::Horizontal, this)) {
     m_player->setAudioOutput(m_audio);
+    if (!parent) Theme::style(*this);
+    Theme::surface(*this, Theme::Surface::Transport);
 
     m_prev->setToolTip(tr("Previous"));
     m_next->setToolTip(tr("Next"));
@@ -164,22 +165,17 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     for (QToolButton* b : {m_prev, m_next, m_shuffleButton, m_repeatButton, m_queueButton}) {
         b->setIconSize(QSize(18, 18));
         b->setFixedSize(32, 32);
+        Theme::button(*b, Theme::Button::Quiet);
     }
     // Play is the primary control: a filled accent circle.
-    m_play->setFixedSize(kPlaySize, kPlaySize);
+    m_play->setFixedSize(Theme::transportSize, Theme::transportSize);
     m_play->setIconSize(QSize(16, 16));
     m_play->setObjectName(QStringLiteral("playButton"));
-    m_play->setStyleSheet(QStringLiteral(
-        "QToolButton#playButton { background: palette(highlight); border: none; border-radius: %1px; }"
-        "QToolButton#playButton:hover { background: palette(highlight); border: 2px solid palette(midlight); }"
-        "QToolButton#playButton:disabled { background: palette(mid); }").arg(kPlaySize / 2));
-    followThemeChanges(m_play);
+    Theme::button(*m_play, Theme::Button::Transport);
 
     // The now-playing card lives at the bottom of the sidebar (see infoCard()).
     m_card->setObjectName(QStringLiteral("nowPlayingCard"));
-    m_card->setStyleSheet(QStringLiteral(
-        "QFrame#nowPlayingCard { border-top: 1px solid palette(mid); }"));
-    followThemeChanges(m_card);
+    Theme::surface(*m_card, Theme::Surface::NowPlaying);
     m_card->installEventFilter(this);
     m_cover->setFixedSize(kCoverSize, kCoverSize);
     // Click the small cover to blow it up to the sidebar's width; click the large
@@ -199,7 +195,9 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     QFont subtitleFont = m_subtitle->font();
     subtitleFont.setPointSizeF(subtitleFont.pointSizeF() * 0.92);
     m_subtitle->setFont(subtitleFont);
-    m_subtitle->setForegroundRole(QPalette::PlaceholderText);
+    Theme::text(*m_subtitle, Theme::Text::Secondary);
+    Theme::text(*m_elapsed, Theme::Text::Secondary);
+    Theme::text(*m_remaining, Theme::Text::Secondary);
     for (QLabel* label : {m_title, m_subtitle}) label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_elapsed->setMinimumWidth(m_elapsed->fontMetrics().horizontalAdvance(QStringLiteral("00:00:00")));
     m_remaining->setMinimumWidth(m_elapsed->minimumWidth());
@@ -216,8 +214,8 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     m_audio->setVolume(m_volume->value() / 100.0f);
 
     auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(10, 6, 12, 6);
-    layout->setSpacing(4);
+    layout->setContentsMargins(Theme::gap, Theme::smallGap, Theme::padding, Theme::smallGap);
+    layout->setSpacing(Theme::smallGap);
     m_shuffleButton->setCheckable(true);
     m_shuffleButton->setToolTip(tr("Shuffle"));
     m_repeatButton->setCheckable(true);
@@ -239,8 +237,7 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     layout->addWidget(m_volume);
 
     auto* cardColumn = new QVBoxLayout(m_card);
-    cardColumn->setContentsMargins(10, 8, 10, 8);
-    cardColumn->setSpacing(8);
+    Theme::spacing(*cardColumn, Theme::gap, Theme::smallGap);
     cardColumn->addWidget(m_largeCover);
     auto* cardLayout = new QHBoxLayout;
     cardLayout->setSpacing(10);
@@ -556,13 +553,8 @@ void NowPlayingBar::showQueue() {
         m_queueTabs = new QTabWidget(m_queuePopup);
         m_queueTabs->setObjectName(QStringLiteral("playbackQueueTabs"));
         m_queueTabs->setDocumentMode(true);
-        m_queueTabs->tabBar()->setExpanding(true);
+        Theme::tabs(*m_queueTabs->tabBar());
         m_queueTabs->tabBar()->setDrawBase(false);
-        m_queueTabs->tabBar()->setStyleSheet(QStringLiteral(
-            "QTabBar::tab { background: transparent; color: palette(text);"
-            " padding: 6px 12px; border-radius: 4px; }"
-            "QTabBar::tab:selected { background: palette(highlight); color: palette(highlighted-text); }"));
-        followThemeChanges(m_queueTabs->tabBar());
         layout->addWidget(m_queueTabs);
 
         auto* upcoming = new QWidget(m_queueTabs);

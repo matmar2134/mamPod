@@ -1,5 +1,15 @@
 #include "app/Theme.h"
 
+#include "app/ThemeRefresh.h"
+
+#include <QAbstractButton>
+#include <QAbstractItemView>
+#include <QDialog>
+#include <QLabel>
+#include <QStyle>
+#include <QTabBar>
+#include <QVBoxLayout>
+
 #include <algorithm>
 #include <cmath>
 
@@ -40,7 +50,8 @@ QPalette palette(bool dark, const QColor& requestedAccent) {
     const QColor button(dark ? 0x303030 : 0xeaeaea);
     const QColor text(dark ? 0xf1f1f1 : 0x191919);
     const QColor secondary(dark ? 0xb7b7b7 : 0x575757);
-    const QColor accent = requestedAccent.isValid() ? requestedAccent.toRgb() : QColor(0x2f7cf6);
+    QColor accent = requestedAccent.isValid() ? requestedAccent.toRgb() : QColor(0x2f7cf6);
+    accent.setAlpha(255);
     const QColor onAccent = contrast(accent, Qt::white) > contrast(accent, Qt::black) ? Qt::white : Qt::black;
     const QColor link = readableAccent(accent, button, text);
 
@@ -79,6 +90,176 @@ QPalette palette(bool dark, const QColor& requestedAccent) {
 
 QColor albumPanel(const QPalette& palette) {
     return palette.color(QPalette::AlternateBase);
+}
+
+void style(QWidget& root) {
+    static const QString sheet = QStringLiteral(R"(
+        QWidget[mampodSurface="card"] {
+            background: palette(base); border: 1px solid palette(midlight); border-radius: %1px;
+        }
+        QWidget[mampodSurface="sidebar"], QListWidget[mampodSidebar="true"] { background: palette(window); }
+        QListWidget[mampodSidebar="true"]::item { border-radius: %1px; padding: 0 4px; }
+        QListWidget[mampodSidebar="true"]::item:hover { background: palette(midlight); }
+        QListWidget[mampodSidebar="true"]::item:selected { background: palette(highlight); color: palette(highlighted-text); }
+        QWidget[mampodSurface="transport"], QFrame[mampodSurface="nowPlaying"] {
+            background: palette(window); border-top: 1px solid palette(midlight);
+        }
+        QToolBar#mainToolbar {
+            background: palette(window); border: none; border-bottom: 1px solid palette(midlight);
+            padding: 5px %2px; spacing: 4px;
+        }
+        QToolBar#mainToolbar > QToolButton {
+            border: 1px solid transparent; border-radius: %1px; padding: 5px 8px;
+        }
+        QToolBar#mainToolbar > QToolButton:hover, QToolBar#mainToolbar > QToolButton:pressed {
+            background: palette(midlight);
+        }
+        QToolBar#mainToolbar > QToolButton:focus { border-color: palette(link); }
+        QLineEdit[mampodField="true"], QLineEdit#searchField {
+            background: palette(base); border: 1px solid palette(mid); border-radius: %1px; padding: 5px 9px;
+        }
+        QLineEdit#searchField { border-radius: 14px; }
+        QLineEdit[mampodField="true"]:focus, QLineEdit#searchField:focus { border-color: palette(link); }
+        QPushButton[mampodButton], QToolButton[mampodButton="primary"], QToolButton[mampodButton="secondary"] {
+            background: palette(button); color: palette(button-text); border: 1px solid palette(mid);
+            border-radius: %1px; padding: 5px %2px;
+        }
+        QPushButton[mampodButton="pill"], QPushButton[mampodButton="primaryPill"], QLabel#onDeviceBadge {
+            border-radius: 12px; padding: 4px %2px;
+        }
+        QLabel#onDeviceBadge { background: palette(button); color: palette(button-text); }
+        QPushButton[mampodButton="quiet"] { background: transparent; border-color: transparent; color: palette(link); }
+        QPushButton[mampodButton]:hover, QToolButton[mampodButton="secondary"]:hover { background: palette(midlight); }
+        QPushButton[mampodButton]:focus, QToolButton[mampodButton]:focus { border-color: palette(link); }
+        QPushButton[mampodButton="primary"], QToolButton[mampodButton="primary"],
+        QPushButton[mampodButton="primaryPill"], QToolButton[mampodButton="transport"] {
+            background: palette(highlight); color: palette(highlighted-text); border: 1px solid transparent;
+            font-weight: bold;
+        }
+        QToolButton[mampodButton="transport"] { border-radius: %3px; }
+        QPushButton[mampodButton="primary"]:hover, QPushButton[mampodButton="primaryPill"]:hover,
+        QToolButton[mampodButton="primary"]:hover, QToolButton[mampodButton="transport"]:hover {
+            background: palette(highlight); border-color: palette(highlighted-text);
+        }
+        QPushButton[mampodButton]:disabled, QToolButton[mampodButton="primary"]:disabled,
+        QToolButton[mampodButton="secondary"]:disabled, QToolButton[mampodButton="transport"]:disabled {
+            background: palette(window); color: palette(placeholder-text); border-color: palette(midlight);
+        }
+        QToolButton[mampodButton="quiet"] {
+            background: transparent; border: 1px solid transparent; border-radius: %1px;
+        }
+        QToolButton[mampodButton="quiet"]:hover, QToolButton[mampodButton="quiet"]:checked {
+            background: palette(midlight);
+        }
+        QToolButton[mampodButton="quiet"]:focus { border-color: palette(link); }
+        QTabBar[mampodTabs="true"]::tab {
+            background: palette(button); color: palette(button-text); border-radius: %1px;
+            padding: 6px %2px; margin: 1px 3px 1px 0;
+        }
+        QTabBar[mampodTabs="true"]::tab:hover { background: palette(midlight); }
+        QTabBar[mampodTabs="true"]::tab:selected { background: palette(highlight); color: palette(highlighted-text); }
+        QTabBar[mampodTabs="true"]::tab:disabled { background: palette(window); color: palette(placeholder-text); }
+        QListWidget#albumTracks { background: transparent; }
+        QAbstractItemView[mampodList="true"] {
+            background: palette(base); alternate-background-color: palette(alternate-base);
+            border: 1px solid palette(midlight); border-radius: %1px;
+        }
+        QAbstractItemView[mampodList="true"]:focus { border-color: palette(link); }
+        QAbstractItemView[mampodList="true"] QHeaderView::section {
+            background: palette(window); color: palette(window-text); padding: 6px;
+            border: none; border-bottom: 1px solid palette(midlight); font-weight: bold;
+        }
+        QTreeWidget[mampodList="true"]::item, QListWidget[mampodList="true"]::item { padding: 4px 3px; }
+    )").arg(radius).arg(gap).arg(transportSize / 2);
+    root.setStyleSheet(sheet);
+    followThemeChanges(&root);
+}
+
+void surface(QWidget& widget, Surface role) {
+    switch (role) {
+    case Surface::Card: widget.setProperty("mampodSurface", "card"); break;
+    case Surface::Sidebar: widget.setProperty("mampodSurface", "sidebar"); break;
+    case Surface::Transport: widget.setProperty("mampodSurface", "transport"); break;
+    case Surface::NowPlaying: widget.setProperty("mampodSurface", "nowPlaying"); break;
+    }
+    widget.setAttribute(Qt::WA_StyledBackground);
+}
+
+void button(QAbstractButton& widget, Button role) {
+    QString value;
+    switch (role) {
+    case Button::Primary: value = QStringLiteral("primary"); break;
+    case Button::PrimaryPill: value = QStringLiteral("primaryPill"); break;
+    case Button::Secondary: value = QStringLiteral("secondary"); break;
+    case Button::Pill: value = QStringLiteral("pill"); break;
+    case Button::Quiet: value = QStringLiteral("quiet"); break;
+    case Button::Transport: value = QStringLiteral("transport"); break;
+    }
+    if (widget.property("mampodButton").toString() == value) return;
+    widget.setProperty("mampodButton", value);
+    if (widget.testAttribute(Qt::WA_WState_Polished)) {
+        widget.style()->unpolish(&widget);
+        widget.style()->polish(&widget);
+        widget.updateGeometry();
+        widget.update();
+    }
+}
+
+void text(QLabel& label, Text role) {
+    if (role == Text::Secondary) {
+        label.setForegroundRole(QPalette::PlaceholderText);
+        return;
+    }
+    auto font = label.font();
+    const int increase = role == Text::Title ? 8 : 2;
+    if (font.pointSizeF() > 0) font.setPointSizeF(font.pointSizeF() + increase);
+    else font.setPixelSize(font.pixelSize() + increase);
+    font.setBold(true);
+    label.setFont(font);
+}
+
+QLabel* label(const QString& title, Text role, QWidget* parent) {
+    auto* label = new QLabel(title, parent);
+    label->setTextFormat(Qt::PlainText);
+    label->setWordWrap(true);
+    text(*label, role);
+    return label;
+}
+
+void list(QAbstractItemView& view) {
+    view.setProperty("mampodList", true);
+    view.setAlternatingRowColors(true);
+}
+
+void tabs(QTabBar& bar) {
+    bar.setProperty("mampodTabs", true);
+    bar.setExpanding(false);
+}
+
+void spacing(QLayout& layout, int margin, int between) {
+    layout.setContentsMargins(margin, margin, margin, margin);
+    layout.setSpacing(between);
+}
+
+QVBoxLayout* card(QWidget& parent, const QString& title) {
+    auto* widget = new QWidget(&parent);
+    surface(*widget, Surface::Card);
+    auto* layout = new QVBoxLayout(widget);
+    spacing(*layout, padding, smallGap);
+    if (!title.isEmpty()) layout->addWidget(label(title, Text::Section, widget));
+    return layout;
+}
+
+QVBoxLayout* dialogLayout(QDialog& dialog, const QString& title, const QString& detail) {
+    style(dialog);
+    auto* layout = new QVBoxLayout(&dialog);
+    spacing(*layout, pageMargin);
+    auto* heading = new QVBoxLayout;
+    spacing(*heading, 0, smallGap);
+    heading->addWidget(label(title, Text::Title, &dialog));
+    if (!detail.isEmpty()) heading->addWidget(label(detail, Text::Secondary, &dialog));
+    layout->addLayout(heading);
+    return layout;
 }
 
 }  // namespace mampod::Theme

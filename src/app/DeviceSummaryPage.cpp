@@ -1,5 +1,7 @@
 #include "app/DeviceSummaryPage.h"
 
+#include "app/Theme.h"
+
 #include <QAction>
 #include <QCheckBox>
 #include <QComboBox>
@@ -18,21 +20,6 @@
 
 namespace mampod {
 namespace {
-
-class CardSurface : public QWidget {
-protected:
-    void paintEvent(QPaintEvent*) override {
-        const auto base = palette().color(QPalette::Window);
-        const auto text = palette().color(QPalette::WindowText);
-        const auto blend = [](int base, int text) { return qRound(0.95 * base + 0.05 * text); };
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(palette().color(QPalette::Mid));
-        painter.setBrush(QColor(blend(base.red(), text.red()), blend(base.green(), text.green()),
-                                blend(base.blue(), text.blue())));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 8, 8);
-    }
-};
 
 class FlowLayout : public QLayout {
 public:
@@ -85,8 +72,8 @@ private:
 };
 
 QColor storageColor(const QPalette& palette, int segment) {
-    if (segment == 0) return QColor(QStringLiteral("#4385cc"));
-    if (segment == 1) return QColor(QStringLiteral("#c2813c"));
+    if (segment == 0) return palette.color(QPalette::Highlight);
+    if (segment == 1) return palette.color(QPalette::Mid);
     // Free space: a faint wash of the text colour, visible on any card background.
     QColor free = palette.color(QPalette::Text);
     free.setAlphaF(0.16);
@@ -108,24 +95,11 @@ private:
     const int m_segment;
 };
 
-QVBoxLayout* card(QVBoxLayout* layout, const QString& title) {
-    auto* frame = new CardSurface;
-    frame->setObjectName(QStringLiteral("summaryCard"));
-    auto* contents = new QVBoxLayout(frame);
-    contents->setContentsMargins(16, 12, 16, 12);
-    auto* heading = new QLabel(title, frame);
-    QFont font = heading->font();
-    font.setBold(true);
-    heading->setFont(font);
-    contents->addWidget(heading);
-    layout->addWidget(frame);
-    return contents;
-}
-
-QToolButton* actionButton(QAction* action, QWidget* parent) {
+QToolButton* actionButton(QAction* action, QWidget* parent, Theme::Button role = Theme::Button::Secondary) {
     auto* button = new QToolButton(parent);
     button->setToolButtonStyle(Qt::ToolButtonTextOnly);
     button->setDefaultAction(action);
+    Theme::button(*button, role);
     return button;
 }
 
@@ -175,6 +149,7 @@ DeviceSummaryPage::DeviceSummaryPage(QAction* sync, QAction* settings, QAction* 
                                      QWidget* parent)
     : QWidget(parent) {
     setObjectName(QStringLiteral("deviceSummaryPage"));
+    if (!parent) Theme::style(*this);
     auto* pageLayout = new QVBoxLayout(this);
     pageLayout->setContentsMargins(0, 0, 0, 0);
     auto* scroll = new QScrollArea(this);
@@ -183,38 +158,43 @@ DeviceSummaryPage::DeviceSummaryPage(QAction* sync, QAction* settings, QAction* 
     pageLayout->addWidget(scroll, 1);
     auto* contents = new QWidget;
     auto* layout = new QVBoxLayout(contents);
-    layout->setContentsMargins(24, 20, 24, 20);
-    layout->setSpacing(12);
+    Theme::spacing(*layout, Theme::pageMargin);
     scroll->setWidget(contents);
 
-    m_name = new QLabel;
-    auto font = m_name->font();
-    font.setPointSizeF(font.pointSizeF() * 1.65);
-    font.setBold(true);
-    m_name->setFont(font);
-    m_name->setWordWrap(true);
-    m_name->setTextFormat(Qt::PlainText);
-    layout->addWidget(m_name);
-    m_model = new QLabel;
-    m_model->setWordWrap(true);
-    m_model->setTextFormat(Qt::PlainText);
-    layout->addWidget(m_model);
+    auto* heading = new QVBoxLayout;
+    Theme::spacing(*heading, 0, Theme::smallGap);
+    m_name = Theme::label({}, Theme::Text::Title, contents);
+    m_model = Theme::label({}, Theme::Text::Secondary, contents);
+    heading->addWidget(m_name);
+    heading->addWidget(m_model);
+    auto* deviceActions = new FlowLayout(Theme::smallGap);
+    deviceActions->addWidget(actionButton(sync, contents, Theme::Button::Primary));
+    deviceActions->addWidget(actionButton(settings, contents));
+    deviceActions->addWidget(actionButton(eject, contents));
+    heading->addLayout(deviceActions);
+    layout->addLayout(heading);
+
+    const auto addCard = [contents, layout](const QString& title) {
+        auto* card = Theme::card(*contents, title);
+        layout->addWidget(card->parentWidget());
+        return card;
+    };
+    auto* storage = addCard(tr("Storage"));
+    auto* options = addCard(tr("Sync and transfer options"));
+    auto* details = addCard(tr("Device details"));
 
     auto* facts = new QFormLayout;
     facts->setRowWrapPolicy(QFormLayout::WrapLongRows);
-    card(layout, tr("Device details"))->addLayout(facts);
+    details->addLayout(facts);
     for (const auto& field : {tr("Capacity"), tr("Serial Number"), tr("Format"), tr("Software Version"), tr("Songs")}) {
         auto* value = new QLabel;
         value->setWordWrap(true);
         value->setTextFormat(Qt::PlainText);
         value->setTextInteractionFlags(Qt::TextSelectableByMouse);
         m_facts.append(value);
-        auto* label = new QLabel(field);
-        label->setForegroundRole(QPalette::PlaceholderText);
-        facts->addRow(label, value);
+        facts->addRow(Theme::label(field, Theme::Text::Secondary), value);
     }
 
-    auto* options = card(layout, tr("Sync and transfer options"));
     m_syncMode = new QLabel;
     m_syncMode->setWordWrap(true);
     options->addWidget(m_syncMode);
@@ -230,23 +210,18 @@ DeviceSummaryPage::DeviceSummaryPage(QAction* sync, QAction* settings, QAction* 
     options->addLayout(bitrateForm);
     m_soundCheck = new QCheckBox(tr("Send Sound Check values"));
     options->addWidget(m_soundCheck);
-    auto* soundCheckNote = new QLabel(tr("Applies to all iPods"));
-    soundCheckNote->setForegroundRole(QPalette::PlaceholderText);
-    soundCheckNote->setWordWrap(true);
-    options->addWidget(soundCheckNote);
-    options->addWidget(actionButton(settings, contents), 0, Qt::AlignLeft);
+    options->addWidget(Theme::label(tr("Sound Check applies to all iPods."), Theme::Text::Secondary));
 
-    const auto addActions = [contents, layout](const QString& title, const QList<QAction*>& actions) {
-        auto* group = card(layout, title);
-        auto* buttons = new FlowLayout(6);
+    const auto addActions = [&addCard, contents](const QString& title, const QList<QAction*>& actions) {
+        auto* group = addCard(title);
+        auto* buttons = new FlowLayout(Theme::smallGap);
         group->addLayout(buttons);
         for (QAction* action : actions) buttons->addWidget(actionButton(action, contents));
     };
     addActions(tr("Backups"), backups);
-    addActions(tr("Maintenance"), maintenance);
-    auto* bottom = card(layout, tr("Storage"));
+    addActions(tr("Device tools"), maintenance);
     m_capacity = new StorageBar;
-    bottom->addWidget(m_capacity);
+    storage->addWidget(m_capacity);
     m_legend = new QWidget;
     auto* legend = new FlowLayout(12);
     m_legend->setLayout(legend);
@@ -261,14 +236,9 @@ DeviceSummaryPage::DeviceSummaryPage(QAction* sync, QAction* settings, QAction* 
         m_storageLabels.append(label);
         legend->addWidget(item);
     }
-    bottom->addWidget(m_legend);
-    m_capacityText = new QLabel(tr("Storage usage unavailable"));
-    m_capacityText->setWordWrap(true);
-    bottom->addWidget(m_capacityText);
-    auto* buttons = new FlowLayout(6);
-    bottom->addLayout(buttons);
-    buttons->addWidget(actionButton(sync, contents));
-    buttons->addWidget(actionButton(eject, contents));
+    storage->addWidget(m_legend);
+    m_capacityText = Theme::label(tr("Storage usage unavailable"), Theme::Text::Secondary);
+    storage->addWidget(m_capacityText);
     layout->addStretch();
 
     connect(m_conversion, &QCheckBox::toggled, this, [this](bool checked) {

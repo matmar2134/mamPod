@@ -1,7 +1,6 @@
 #include "app/AlbumDetailWidget.h"
 
 #include "app/Theme.h"
-#include "app/ThemeRefresh.h"
 
 #include "library/TrackTableModel.h"
 
@@ -25,7 +24,7 @@
 namespace mampod {
 namespace {
 
-constexpr int padding = 12;
+constexpr int padding = Theme::gap;
 constexpr int twoColumnWidth = 640;
 enum TrackRole { NumberRole = Qt::UserRole, DurationRole, ArtistRole };
 
@@ -180,13 +179,7 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
       m_add(makeButton(tr("Add to iPod"), QStringLiteral("addAlbumToDevice"), this)),
       m_tracks(new TrackList(this)) {
     setObjectName(QStringLiteral("albumDetail"));
-    setStyleSheet(QStringLiteral(
-        "QPushButton, QLabel#onDeviceBadge { border: 1px solid transparent; border-radius: 12px; "
-        "padding: 3px 8px; background: palette(button); } "
-        "QPushButton:hover, QPushButton:focus { border-color: palette(mid); } "
-        "QPushButton#playAlbum { color: palette(highlighted-text); background: palette(highlight); font-weight: bold; } "
-        "QPushButton#findAlbumArtwork { background: transparent; text-decoration: underline; }"));
-    followThemeChanges(this);
+    if (!parent) Theme::style(*this);
     auto* layout = new QVBoxLayout(this);
     layout->setContentsMargins(padding, padding, padding, padding);
     layout->setSpacing(padding);
@@ -201,18 +194,13 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
     m_header->addLayout(info, 1);
     m_title->setWordWrap(true);
     m_title->setTextFormat(Qt::PlainText);
-    QFont titleFont = font();
-    titleFont.setBold(true);
-    titleFont.setPixelSize(22);
-    m_title->setFont(titleFont);
+    Theme::text(*m_title, Theme::Text::Title);
     info->addWidget(m_title);
     m_artist->setObjectName(QStringLiteral("albumArtist"));
     m_artist->setForegroundRole(QPalette::Link);
     m_artist->setTextFormat(Qt::PlainText);
     m_artist->setWordWrap(true);
-    QFont artistFont = font();
-    artistFont.setPixelSize(17);
-    m_artist->setFont(artistFont);
+    Theme::text(*m_artist, Theme::Text::Section);
     info->addWidget(m_artist);
     m_meta->setForegroundRole(QPalette::PlaceholderText);
     info->addWidget(m_meta);
@@ -230,6 +218,9 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
     auto* shuffle = makeButton(tr("Shuffle"), QStringLiteral("shuffleAlbum"), this);
     auto* more = makeButton(QStringLiteral("⋯"), QStringLiteral("albumMore"), this);
     more->setAccessibleName(tr("Album actions"));
+    Theme::button(*play, Theme::Button::PrimaryPill);
+    for (auto* button : {shuffle, m_add, more}) Theme::button(*button, Theme::Button::Pill);
+    Theme::button(*m_findArtwork, Theme::Button::Quiet);
     m_buttons->addWidget(play, 0, 0);
     m_buttons->addWidget(shuffle, 0, 1);
     m_buttons->addWidget(m_add, 0, 2);
@@ -254,7 +245,6 @@ AlbumDetailWidget::AlbumDetailWidget(CoverCache* cache, QWidget* parent, bool co
     m_tracks->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     m_tracks->setItemDelegate(new TrackDelegate(m_compactTracks, *this, m_tracks));
     m_tracks->viewport()->setAutoFillBackground(false);
-    m_tracks->setStyleSheet(QStringLiteral("QListWidget { background: transparent; }"));
     layout->addWidget(m_tracks);
     layout->addStretch();
 

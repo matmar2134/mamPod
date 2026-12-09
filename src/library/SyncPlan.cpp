@@ -19,18 +19,6 @@ QString folded(const QString& s) {
     return s.trimmed().toCaseFolded();
 }
 
-// The same rules as adding songs and rebuilding: same artist and title, or
-// same artist, album and track number, with nearly the same length.
-QString titleKey(const Track& t) {
-    if (t.title.trimmed().isEmpty()) return {};
-    return folded(t.artist) + u'\x1f' + folded(t.title);
-}
-
-QString trackKey(const Track& t) {
-    if (t.album.trimmed().isEmpty() || t.trackNumber <= 0) return {};
-    return folded(t.artist) + u'\x1f' + folded(t.album) + u'\x1f' + QString::number(t.trackNumber);
-}
-
 bool selectedBy(const Track& t, const QSet<QString>& artists, const QSet<QString>& albums, const QSet<QString>& genres) {
     if (!artists.isEmpty() && (artists.contains(folded(t.artist)) || artists.contains(folded(t.albumArtist))))
         return true;
@@ -302,37 +290,32 @@ SyncPlan buildSyncPlan(const IpodSnapshot& library, const IpodSnapshot& ipod, co
     }
 
     // 2. Unlinked iPod songs, indexed for adoption.
-    QHash<QString, QList<int>> unlinkedByTitle, unlinkedByTrack;
+    QHash<QString, QList<int>> unlinkedByIdentity;
     for (int i = 0; i < ipod.tracks.size(); ++i) {
         const Track& t = ipod.tracks[i];
         if (t.missing || linkByIpod.contains(t.id)) continue;
-        if (const QString key = titleKey(t); !key.isEmpty()) unlinkedByTitle[key].append(i);
-        if (const QString key = trackKey(t); !key.isEmpty()) unlinkedByTrack[key].append(i);
+        if (const DuplicateTrackIdentity identity(t); !identity.key.isEmpty())
+            unlinkedByIdentity[identity.key].append(i);
     }
     QSet<quint64> adopted;  // iPod track ids
     auto findAdoptable = [&](const Track& lib) -> int {
-        const QString album = folded(lib.album);
-        auto pick = [&](const QList<int>& candidates, qint64 tolerance) {
-            int best = -1;
-            int bestScore = -1;
-            for (int i : candidates) {
-                const Track& t = ipod.tracks[i];
-                if (adopted.contains(t.id) || std::abs(t.lengthMs - lib.lengthMs) > tolerance) continue;
-                const int score = 4 * (!album.isEmpty() && album == folded(t.album))
-                                + 2 * (lib.discNumber > 0 && lib.discNumber == t.discNumber)
-                                + (lib.trackNumber > 0 && lib.trackNumber == t.trackNumber);
-                if (score > bestScore) {
-                    best = i;
-                    bestScore = score;
-                } else if (score == bestScore) {
-                    best = -1;
-                }
+        const DuplicateTrackIdentity identity(lib);
+        int best = -1;
+        int bestScore = -1;
+        for (int i : unlinkedByIdentity.value(identity.key)) {
+            const Track& t = ipod.tracks[i];
+            if (adopted.contains(t.id) || !identity.matches(DuplicateTrackIdentity(t))) continue;
+            // Prefer copies with matching known numbers and leave tied matches alone.
+            const int score = (lib.discNumber > 0 && lib.discNumber == t.discNumber) +
+                              (lib.trackNumber > 0 && lib.trackNumber == t.trackNumber);
+            if (score > bestScore) {
+                best = i;
+                bestScore = score;
+            } else if (score == bestScore) {
+                best = -1;
             }
-            return std::pair{best, bestScore >= 0};
-        };
-        const auto [byTitle, hasTitleMatch] = pick(unlinkedByTitle.value(titleKey(lib)), 3000);
-        if (hasTitleMatch) return byTitle;
-        return pick(unlinkedByTrack.value(trackKey(lib)), 2000).first;
+        }
+        return best;
     };
 
     auto planStats = [&](const Track& lib, const Track& onIpod, const SyncLink& link, bool refreshArtwork) {

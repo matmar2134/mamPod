@@ -26,7 +26,30 @@ QString uniqueArtists(const QString& value) {
     return parts.join(QStringLiteral("; "));
 }
 
+QString albumFolder(const Track& track) {
+    return track.localPath.isEmpty() ? QString() : QFileInfo(track.localPath).absolutePath();
+}
+
+QString albumKey(const Track& track, const QString& album, const QString& folder, QString& artist) {
+    if (album.isEmpty() || track.missing) return {};
+    artist = uniqueArtists(track.albumArtist);
+    QString key;
+    const QString variousArtists = QStringLiteral("Various Artists");
+    if ((artist.isEmpty() && track.compilation) || artist.compare(variousArtists, Qt::CaseInsensitive) == 0) {
+        artist = variousArtists;
+        key = folder.toCaseFolded();  // two compilations can share a name
+    } else if (artist.isEmpty()) {
+        artist = uniqueArtists(track.artist);
+    }
+    return key + u'\x1f' + artist.toCaseFolded() + u'\x1f' + album.toCaseFolded();
+}
+
 }  // namespace
+
+QString taggedAlbumKey(const Track& track) {
+    QString artist;
+    return albumKey(track, track.album.simplified(), albumFolder(track), artist);
+}
 
 QList<AlbumGroup> groupAlbums(const IpodSnapshot& source, const QSet<quint64>* only, AlbumGrouping grouping) {
     QList<AlbumGroup> albums;
@@ -36,7 +59,7 @@ QList<AlbumGroup> groupAlbums(const IpodSnapshot& source, const QSet<quint64>* o
         if (t.missing) continue;
         const QString album = t.album.simplified();
         const QString title = t.title.simplified();
-        const QString folder = t.localPath.isEmpty() ? QString() : QFileInfo(t.localPath).absolutePath();
+        const QString folder = albumFolder(t);
         const bool single = album.isEmpty() || album.compare(title, Qt::CaseInsensitive) == 0;
         if (single && grouping != AlbumGrouping::TaggedAlbums) {
             if (grouping == AlbumGrouping::AlbumsAndSingles && !title.isEmpty()) {
@@ -54,17 +77,9 @@ QList<AlbumGroup> groupAlbums(const IpodSnapshot& source, const QSet<quint64>* o
             }
             continue;
         }
-        if (album.isEmpty()) continue;
-        QString artist = uniqueArtists(t.albumArtist);
-        QString key;
-        const QString variousArtists = QStringLiteral("Various Artists");
-        if ((artist.isEmpty() && t.compilation) || artist.compare(variousArtists, Qt::CaseInsensitive) == 0) {
-            artist = variousArtists;
-            key = folder.toCaseFolded();  // two compilations can share a name
-        } else if (artist.isEmpty()) {
-            artist = uniqueArtists(t.artist);
-        }
-        key += QChar(0x1f) + artist.toCaseFolded() + QChar(0x1f) + album.toCaseFolded();
+        QString artist;
+        const QString key = albumKey(t, album, folder, artist);
+        if (key.isEmpty()) continue;
 
         auto it = byKey.find(key);
         if (it == byKey.end()) {

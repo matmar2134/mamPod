@@ -782,6 +782,7 @@ void MainWindow::buildUi() {
     m_stack->addWidget(splitter);
 
     m_player = new NowPlayingBar(this);
+    connect(m_player, &NowPlayingBar::currentTrackMenuRequested, this, &MainWindow::showPlayingTrackMenu);
     m_player->setCoverCache(m_coverCache);
     // The playing song's cover and title sit at the bottom of the sidebar.
     if (auto* sidebarLayout = qobject_cast<QVBoxLayout*>(m_playlists->parentWidget()->layout()))
@@ -905,8 +906,10 @@ void MainWindow::connectSession() {
         showSnapshot(snapshot, m_selectDeviceOnOpen);
         m_selectDeviceOnOpen = false;
         const auto reveal = std::exchange(m_revealAfterDeviceLoad, 0);
-        if (reveal && reveal == m_player->currentTrackId() &&
-            m_player->mountPoint() == snapshot->device.mountPoint) goToCurrentSong();
+        if (reveal && reveal == m_player->currentTrackId() && m_player->mountPoint() == snapshot->device.mountPoint) {
+            if (m_revealBrowseView == BrowseView::Songs) goToCurrentSong();
+            else revealTrackInBrowseView(false, snapshot->device.mountPoint, reveal, m_revealBrowseView);
+        }
         if (m_librarySnapshot) {
             QMetaObject::invokeMethod(m_library, [library = m_library, snapshot] {
                 library->importDeviceStats(snapshot);
@@ -1307,20 +1310,19 @@ void MainWindow::showSnapshot(const SnapshotPtr& snapshot, bool selectSource) {
     source = snapshot;
     m_onDeviceTrackIds.clear();
     if (m_librarySnapshot && m_deviceSnapshot) {
-        const auto key = [](const Track& track) {
-            return track.artist.simplified().toCaseFolded() + QChar(31)
-                 + track.album.simplified().toCaseFolded() + QChar(31)
-                 + track.title.simplified().toCaseFolded();
-        };
-        QMultiHash<QString, qint64> copied;
-        for (const auto& track : m_deviceSnapshot->tracks)
-            if (!track.missing) copied.insert(key(track), track.lengthMs);
+        QHash<QString, QList<DuplicateTrackIdentity>> copied;
+        for (const auto& track : m_deviceSnapshot->tracks) {
+            if (track.missing) continue;
+            const DuplicateTrackIdentity identity(track);
+            if (!identity.key.isEmpty()) copied[identity.key].append(identity);
+        }
         for (const auto& track : m_librarySnapshot->tracks) {
             if (track.missing) continue;
-            const auto durations = copied.values(key(track));
-            if (std::any_of(durations.begin(), durations.end(), [&track](qint64 duration) {
-                    return qAbs(duration - track.lengthMs) <= 3000;
-                })) m_onDeviceTrackIds.insert(track.id);
+            const DuplicateTrackIdentity identity(track);
+            const auto candidates = copied.constFind(identity.key);
+            if (candidates != copied.cend() && std::any_of(candidates->cbegin(), candidates->cend(),
+                    [&identity](const DuplicateTrackIdentity& candidate) { return identity.matches(candidate); }))
+                m_onDeviceTrackIds.insert(track.id);
         }
     }
     rebuildSidebar();
@@ -1544,8 +1546,8 @@ void MainWindow::showBrowseView(BrowseView view, bool playlist) {
     m_browseTabs->setVisible(switcher);
     if (switcher) {
         QList<BrowseView> entries;
-        const auto addTab = [&entries, &options](BrowseView entry) {
-            if (options.visible(entry)) entries.append(entry);
+        const auto addTab = [&entries, &options, view](BrowseView entry) {
+            if (options.visible(entry) || entry == view) entries.append(entry);
         };
         if (library) {
             for (const auto entry : libraryBrowseViews) addTab(entry);
@@ -1801,6 +1803,7 @@ void MainWindow::goToCurrentSong() {
         const int device = m_deviceCombo->findData(mountPoint);
         if (device >= 0 && !m_busy && m_loadingMountPoint.isEmpty()) {
             m_revealAfterDeviceLoad = id;
+            m_revealBrowseView = BrowseView::Songs;
             m_deviceCombo->setCurrentIndex(device);
             loadDevice(mountPoint);
         }
@@ -1827,19 +1830,64 @@ void MainWindow::goToCurrentSong() {
         return false;
     };
     if (m_snapshot == source && songsViewActive() && selectTrack()) return;
+    if (selectSourceBrowseView(library, BrowseView::Songs)) selectTrack();
+}
 
+bool MainWindow::selectSourceBrowseView(bool library, BrowseView view) {
     const bool switcher = m_browseSettings.options().navigation == BrowseNavigation::Switcher;
+    int selected = -1;
     for (int row = 0; row < m_playlists->count(); ++row) {
         const auto* item = m_playlists->item(row);
         if (!item->data(PlaylistSidebar::MasterRole).toBool() ||
             item->data(PlaylistSidebar::LibraryRole).toBool() != library) continue;
-        const auto view = item->data(PlaylistSidebar::BrowseViewRole);
-        if (!switcher && (!view.isValid() || view.toInt() != int(BrowseView::Songs))) continue;
-        if (m_playlists->currentRow() == row) selectPlaylist(row);
-        else m_playlists->setCurrentRow(row);
-        if (!songsViewActive()) showBrowseView(BrowseView::Songs, false);
-        selectTrack();
+        const auto entry = item->data(PlaylistSidebar::BrowseViewRole);
+        if (!entry.isValid()) continue;
+        const bool root = item->data(PlaylistSidebar::DeviceRowRole).toBool();
+        if (switcher || (!root && entry.toInt() == int(view))) {
+            selected = row;
+            break;
+        }
+        if (root || entry.toInt() == int(BrowseView::Songs)) selected = row;
+    }
+    if (selected < 0) return false;
+    const auto entry = m_playlists->item(selected)->data(PlaylistSidebar::BrowseViewRole);
+    if (m_playlists->currentRow() != selected) m_playlists->setCurrentRow(selected);
+    if ((library ? m_libraryView : m_deviceView) != view || entry.toInt() != int(view)) {
+        if (!library) m_deviceRootSelected = false;
+        showBrowseView(view, false);
+    }
+    m_playlists->scrollToItem(m_playlists->item(selected));
+    return true;
+}
+
+void MainWindow::revealTrackInBrowseView(bool library, const QString& mountPoint, quint64 id, BrowseView view) {
+    const auto source = library ? m_librarySnapshot : m_deviceSnapshot;
+    if (!library && (!source || source->device.mountPoint != mountPoint)) {
+        const int device = m_deviceCombo->findData(mountPoint);
+        if (device >= 0 && !m_busy && m_loadingMountPoint.isEmpty() && id == m_player->currentTrackId() &&
+            mountPoint == m_player->mountPoint()) {
+            m_revealAfterDeviceLoad = id;
+            m_revealBrowseView = view;
+            m_deviceCombo->setCurrentIndex(device);
+            loadDevice(mountPoint);
+        }
         return;
+    }
+    if (!source) return;
+    const int index = m_browseTrackIndexes[library ? 0 : 1].value(id, -1);
+    if (index < 0) return;
+    const auto& track = source->tracks.at(index);
+    if (taggedAlbumKey(track).isEmpty() || !selectSourceBrowseView(library, view)) return;
+    auto* page = m_browseStack->currentWidget();
+    if (auto* grid = qobject_cast<AlbumGridView*>(page)) {
+        if (grid->revealTrackAlbum(id)) return;
+        m_search->clear();
+        grid->revealTrackAlbum(id);
+    } else if (auto* category = qobject_cast<AlbumCategoryPage*>(page)) {
+        const QString artist = AlbumCategoryPage::artistName(track);
+        if (category->revealArtist(artist)) return;
+        m_search->clear();
+        category->revealArtist(artist);
     }
 }
 
@@ -3334,8 +3382,57 @@ void MainWindow::showAbout() {
 // --- Context menus -------------------------------------------------------------
 
 void MainWindow::showTrackMenu(const QPoint& pos) {
-    if (!m_snapshot || !m_table->indexAt(pos).isValid()) return;
+    const auto index = m_table->indexAt(pos);
+    if (!m_snapshot || !index.isValid()) return;
+    if (!m_table->selectionModel()->isRowSelected(index.row(), {})) {
+        m_table->selectionModel()->setCurrentIndex(index, QItemSelectionModel::ClearAndSelect | QItemSelectionModel::Rows);
+    }
     showTrackMenuAt(m_table->viewport()->mapToGlobal(pos));
+}
+
+void MainWindow::addTrackNavigationActions(QMenu& menu, const QVector<Track>& tracks, bool library,
+                                          const QString& mountPoint) {
+    const quint64 id = tracks.isEmpty() ? 0 : tracks.first().id;
+    const QString album = id ? taggedAlbumKey(tracks.first()) : QString();
+    const QString artist = id ? AlbumCategoryPage::artistName(tracks.first()) : QString();
+    const bool canGoToAlbum = !album.isEmpty() && std::all_of(tracks.cbegin(), tracks.cend(), [&](const Track& track) {
+        return taggedAlbumKey(track) == album;
+    });
+    const bool canGoToArtist = !artist.isEmpty() && std::all_of(tracks.cbegin(), tracks.cend(), [&](const Track& track) {
+        return !taggedAlbumKey(track).isEmpty() &&
+               AlbumCategoryPage::artistName(track).compare(artist, Qt::CaseInsensitive) == 0;
+    });
+    const auto add = [&](const QString& text, BrowseView view, bool enabled) {
+        auto* action = menu.addAction(text);
+        connect(action, &QAction::triggered, this, [this, library, mountPoint, id, view] {
+            // Finish the context menu before changing the widget that opened it.
+            QTimer::singleShot(0, this, [this, library, mountPoint, id, view] {
+                revealTrackInBrowseView(library, mountPoint, id, view);
+            });
+        });
+        action->setEnabled(enabled);
+    };
+    add(tr("Go to Album"), BrowseView::Albums, canGoToAlbum);
+    add(tr("Go to Artist"), BrowseView::Artists, canGoToArtist);
+}
+
+void MainWindow::showPlayingTrackMenu(const QPoint& globalPos) {
+    const auto* playing = m_player->currentTrack();
+    if (!playing) return;
+    const QString mountPoint = m_player->mountPoint();
+    const bool library = mountPoint.isEmpty();
+    const auto source = library ? m_librarySnapshot : m_deviceSnapshot;
+    QVector<Track> tracks;
+    if (source && source->device.mountPoint == mountPoint) {
+        const int index = m_browseTrackIndexes[library ? 0 : 1].value(playing->id, -1);
+        if (index >= 0) tracks.append(source->tracks.at(index));
+    } else if (!library && m_deviceCombo->findData(mountPoint) >= 0) {
+        tracks.append(*playing);
+    }
+    QMenu menu(this);
+    menu.addAction(tr("Go to Current Song"), this, &MainWindow::goToCurrentSong);
+    addTrackNavigationActions(menu, tracks, library, mountPoint);
+    menu.exec(globalPos);
 }
 
 void MainWindow::showTrackMenuAt(const QPoint& globalPos) {
@@ -3351,6 +3448,7 @@ void MainWindow::showTrackMenuAt(const QPoint& globalPos) {
         m_player->enqueue(tracks, mountPoint, false);
     })->setEnabled(!tracks.isEmpty());
     menu.addAction(m_editAction);
+    addTrackNavigationActions(menu, tracks, m_snapshot->device.isLibrary, mountPoint);
     menu.addSeparator();
 
     QMenu* addTo = menu.addMenu(tr("Add to Playlist"));

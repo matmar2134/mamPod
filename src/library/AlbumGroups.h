@@ -26,6 +26,9 @@ struct AlbumGroup {
 
 enum class AlbumGrouping { TaggedAlbums, AlbumsAndSingles, AlbumsOnly };
 
+// The browse group for a tagged song, or an empty key when it has no group.
+QString taggedAlbumKey(const Track& track);
+
 // Groups songs by album artist (or artist) and album name, ignoring case.
 // Compilations without an album artist are grouped by album and folder.
 // For lookups, songs with no album name or an album matching their title

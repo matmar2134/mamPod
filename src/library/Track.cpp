@@ -27,41 +27,59 @@ int IpodSnapshot::indexOf(quint64 trackId) const {
 
 namespace {
 
-// Different numbered tracks of the same album: versions, not copies.
-bool differentVersions(const Track& a, const Track& b) {
-    return a.trackNumber > 0 && b.trackNumber > 0 &&
-           (a.trackNumber != b.trackNumber || a.discNumber != b.discNumber) &&
-           a.album.toCaseFolded() == b.album.toCaseFolded();
+QString normalizedAlbumTag(const QString& tag) {
+    QString normalized;
+    normalized.reserve(tag.size());
+    for (const QChar character : tag.normalized(QString::NormalizationForm_C)) {
+        if (!character.isPunct()) normalized.append(character);
+    }
+    return normalized.simplified().toCaseFolded();
 }
 
 }  // namespace
 
+DuplicateTrackIdentity::DuplicateTrackIdentity(const Track& track)
+    : DuplicateTrackIdentity(track.title, track.artist, track.album, track.albumArtist, track.compilation,
+                             track.discNumber, track.trackNumber, track.lengthMs) {}
+
+DuplicateTrackIdentity::DuplicateTrackIdentity(const QString& title, const QString& artist, const QString& album,
+                                               const QString& albumArtist, bool compilation, int disc, int number,
+                                               qint64 lengthMs)
+    : disc(disc), number(number), lengthMs(lengthMs) {
+    if (title.trimmed().isEmpty()) return;
+    const QString effectiveAlbumArtist = albumArtist.trimmed().isEmpty()
+        ? (compilation ? QStringLiteral("Various Artists") : artist) : albumArtist;
+    key = title.simplified().toCaseFolded() + u'\x1f' + artist.simplified().toCaseFolded() + u'\x1f' +
+          normalizedAlbumTag(album) + u'\x1f' + normalizedAlbumTag(effectiveAlbumArtist);
+}
+
+bool DuplicateTrackIdentity::matches(const DuplicateTrackIdentity& other) const {
+    return !key.isEmpty() && key == other.key &&
+           (disc <= 0 || other.disc <= 0 || disc == other.disc) &&
+           (number <= 0 || other.number <= 0 || number == other.number) &&
+           std::abs(lengthMs - other.lengthMs) <= 2000;
+}
+
 QVector<QVector<int>> findDuplicateGroups(const QVector<Track>& tracks) {
     QHash<QString, QVector<int>> buckets;
+    QList<DuplicateTrackIdentity> identities;
+    identities.reserve(tracks.size());
     for (int i = 0; i < tracks.size(); ++i) {
-        const Track& t = tracks[i];
-        if (!t.title.isEmpty())
-            buckets[t.artist.toCaseFolded() + u'\x1f' + t.title.toCaseFolded()].append(i);
+        const auto& identity = identities.emplaceBack(tracks[i]);
+        if (!identity.key.isEmpty()) buckets[identity.key].append(i);
     }
     QVector<QVector<int>> result;
     for (auto& bucket : buckets) {
         while (!bucket.isEmpty()) {
             QVector<int> group{bucket.takeLast()};
-            for (qsizetype i = 0; i < group.size(); ++i) {
-                const Track& a = tracks[group[i]];
-                for (qsizetype j = bucket.size(); j > 0; --j) {
-                    const Track& b = tracks[bucket[j - 1]];
-                    if (std::abs(a.lengthMs - b.lengthMs) > 3000) continue;
-                    // Never put two versions from one album in a group, not even
-                    // through a third copy that matches both, or removing extra
-                    // copies would delete one of them.
-                    if (std::any_of(group.begin(), group.end(),
-                                    [&](int member) { return differentVersions(tracks[member], b); }))
-                        continue;
-                    group.append(bucket[j - 1]);
-                    bucket[j - 1] = bucket.last();
-                    bucket.removeLast();
-                }
+            for (qsizetype j = bucket.size(); j > 0; --j) {
+                const int candidate = bucket[j - 1];
+                if (!std::all_of(group.cbegin(), group.cend(), [&](int member) {
+                        return identities[member].matches(identities[candidate]);
+                    })) continue;
+                group.append(candidate);
+                // Retain source order so ambiguous copies are grouped predictably.
+                bucket.removeAt(j - 1);
             }
             if (group.size() > 1) {
                 std::sort(group.begin(), group.end());

@@ -29,6 +29,7 @@ public:
     void setOpenMode(OpenMode mode);
     void setCanAddToDevice(bool enabled);
     QList<quint64> selectedTrackIds() const;
+    bool revealTrackAlbum(quint64 trackId);
 
 Q_SIGNALS:
     void playRequested(QList<quint64> ids, int startIndex, bool shuffle);
@@ -48,6 +49,7 @@ private:
     void rebuild();
     void select(int index);
     void toggle(int index);
+    void openAlbum(int index);
     void closeAlbum();
     void updateOpenMode();
     void play(int index);

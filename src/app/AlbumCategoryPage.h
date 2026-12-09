@@ -19,6 +19,8 @@ public:
     void setFilterText(const QString& text);
     void setDeviceState(bool canAdd, const QSet<quint64>& ids);
     QList<quint64> selectedTrackIds() const;
+    static QString artistName(const Track& track);
+    bool revealArtist(const QString& artist);
 
 Q_SIGNALS:
     void playRequested(QList<quint64> ids, int startIndex, bool shuffle);

@@ -20,6 +20,7 @@
 #include <QScreen>
 #include <QMediaPlayer>
 #include <QMouseEvent>
+#include <QContextMenuEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QSettings>
@@ -200,7 +201,11 @@ NowPlayingBar::NowPlayingBar(QWidget* parent)
     subtitleFont.setPointSizeF(subtitleFont.pointSizeF() * 0.92);
     m_subtitle->setFont(subtitleFont);
     m_subtitle->setForegroundRole(QPalette::PlaceholderText);
-    for (QLabel* label : {m_title, m_subtitle}) label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    for (QLabel* label : {m_title, m_subtitle}) {
+        label->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+        label->setCursor(Qt::PointingHandCursor);
+        label->installEventFilter(this);
+    }
     m_elapsed->setMinimumWidth(m_elapsed->fontMetrics().horizontalAdvance(QStringLiteral("00:00:00")));
     m_remaining->setMinimumWidth(m_elapsed->minimumWidth());
     m_elapsed->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
@@ -418,7 +423,12 @@ bool NowPlayingBar::isPlaying() const {
 }
 
 quint64 NowPlayingBar::currentTrackId() const {
-    return m_queue.current() ? m_queue.current()->track.id : 0;
+    const auto* track = currentTrack();
+    return track ? track->id : 0;
+}
+
+const Track* NowPlayingBar::currentTrack() const {
+    return m_queue.current() ? &m_queue.current()->track : nullptr;
 }
 
 void NowPlayingBar::adjustVolume(int amount) {
@@ -492,6 +502,19 @@ bool NowPlayingBar::eventFilter(QObject* watched, QEvent* event) {
         QSettings().setValue(QStringLiteral("player/largeArtwork"), m_expanded);
         applyCoverMode();
         return true;
+    }
+    const bool songText = watched == m_title || watched == m_subtitle;
+    const bool songCard = watched == m_card || watched == m_cover || watched == m_largeCover || songText;
+    if (songCard && event->type() == QEvent::ContextMenu && currentTrack()) {
+        Q_EMIT currentTrackMenuRequested(static_cast<QContextMenuEvent*>(event)->globalPos());
+        return true;
+    }
+    if (songText && event->type() == QEvent::MouseButtonRelease && currentTrack()) {
+        auto* mouse = static_cast<QMouseEvent*>(event);
+        if (mouse->button() == Qt::LeftButton) {
+            Q_EMIT currentTrackMenuRequested(mouse->globalPosition().toPoint());
+            return true;
+        }
     }
     return QWidget::eventFilter(watched, event);
 }

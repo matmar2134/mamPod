@@ -471,6 +471,23 @@ QList<quint64> AlbumGridView::selectedTrackIds() const {
     return {};
 }
 
+bool AlbumGridView::revealTrackAlbum(quint64 trackId) {
+    for (int i = 0; i < m_visible.size(); ++i) {
+        if (!entry(i).album.trackIds.contains(trackId)) continue;
+        if (m_open != i) openAlbum(i);
+        else select(i);
+        if (m_openMode == OpenMode::Page) {
+            qobject_cast<QScrollArea*>(m_stack->currentWidget())->verticalScrollBar()->setValue(0);
+            m_page->findChild<QPushButton*>(QStringLiteral("backToAlbums"))->setFocus();
+        } else {
+            m_grid->reveal(i, true);
+            m_grid->setFocus();
+        }
+        return true;
+    }
+    return false;
+}
+
 void AlbumGridView::rebuild() {
     const int selected = m_visible.value(m_selected, -1);
     const int opened = m_visible.value(m_open, -1);
@@ -513,6 +530,10 @@ void AlbumGridView::toggle(int index) {
         closeAlbum();
         return;
     }
+    openAlbum(index);
+}
+
+void AlbumGridView::openAlbum(int index) {
     m_selected = index;
     m_open = index;
     // Clearing the previous track list can signal while the new album is loading.

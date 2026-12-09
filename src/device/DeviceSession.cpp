@@ -160,50 +160,40 @@ QString ipodPathFor(const QString& mountPoint, const QString& file) {
     return u':' + QDir(mountPoint).relativeFilePath(file).replace(u'/', u':');
 }
 
-// Recognizes another copy of a song: same artist and title, or same artist,
-// album and track number, with nearly the same length. Titles often differ
-// slightly between copies ("Song" vs "Song feat. X"), track numbers don't.
+DuplicateTrackIdentity songIdentity(const AudioTags& tags) {
+    return DuplicateTrackIdentity(tags.title, tags.artist, tags.album, tags.albumArtist, tags.compilation,
+                                  tags.discNumber, tags.trackNumber, tags.lengthMs);
+}
+
 class SongIndex {
 public:
-    void add(const QString& artist, const QString& album, const QString& title, int trackNumber, qint64 lengthMs) {
-        m_byTitle[titleKey(artist, title)].append(lengthMs);
-        if (const QString key = trackKey(artist, album, trackNumber); !key.isEmpty()) m_byTrack[key].append(lengthMs);
+    struct Entry {
+        DuplicateTrackIdentity identity;
+        quint64 id;
+    };
+
+    void add(const DuplicateTrackIdentity& identity, quint64 id = 0) {
+        if (!identity.key.isEmpty()) m_entries[identity.key].append({identity, id});
     }
 
-    bool contains(const QString& artist, const QString& album, const QString& title, int trackNumber,
-                  qint64 lengthMs) const {
-        return near(m_byTitle.value(titleKey(artist, title)), lengthMs, 3000) ||
-               near(m_byTrack.value(trackKey(artist, album, trackNumber)), lengthMs, 2000);
+    const Entry* find(const DuplicateTrackIdentity& identity) const {
+        const auto entries = m_entries.constFind(identity.key);
+        if (entries == m_entries.cend()) return nullptr;
+        const auto match = std::find_if(entries->cbegin(), entries->cend(), [&](const Entry& entry) {
+            return entry.identity.matches(identity);
+        });
+        return match == entries->cend() ? nullptr : &*match;
     }
 
 private:
-    static QString titleKey(const QString& artist, const QString& title) {
-        return artist.trimmed().toCaseFolded() + u'\x1f' + title.trimmed().toCaseFolded();
-    }
-    static QString trackKey(const QString& artist, const QString& album, int trackNumber) {
-        if (album.trimmed().isEmpty() || trackNumber <= 0) return {};
-        return artist.trimmed().toCaseFolded() + u'\x1f' + album.trimmed().toCaseFolded() + u'\x1f' +
-               QString::number(trackNumber);
-    }
-    static bool near(const QList<qint64>& lengths, qint64 length, qint64 tolerance) {
-        return std::any_of(lengths.begin(), lengths.end(),
-                           [&](qint64 l) { return std::abs(l - length) <= tolerance; });
-    }
-
-    QHash<QString, QList<qint64>> m_byTitle;
-    QHash<QString, QList<qint64>> m_byTrack;
+    QHash<QString, QList<Entry>> m_entries;
 };
-
-QString duplicateKey(const QString& artist, const QString& album, const QString& title) {
-    return artist.toCaseFolded() + u'\x1f' + album.toCaseFolded() + u'\x1f' + title.toCaseFolded();
-}
 
 // One file read (and converted if needed) by a worker thread, ready to copy.
 struct PreparedFile {
     QString error;               // non-empty: skip the file with this warning
-    bool duplicate = false;      // already on the iPod
     AudioTags tags;
-    QString key;                 // duplicateKey()
+    std::optional<DuplicateTrackIdentity> identity;
     QString fileToCopy;
     QString copyName;            // filename with the extension the iPod needs
     bool temporaryCopy = false;  // fileToCopy must be deleted afterwards
@@ -212,7 +202,7 @@ struct PreparedFile {
 };
 
 PreparedFile prepareFile(const QString& source, const AddOptions& options, const QString& workDir,
-                         const QSet<QString>* onIpod, const std::atomic<bool>* cancel) {
+                         const SongIndex* onIpod, const std::atomic<bool>* cancel) {
     PreparedFile p;
     if (*cancel) return p;
     if (!Transcoder::isSupportedInput(source)) {
@@ -223,10 +213,9 @@ PreparedFile prepareFile(const QString& source, const AddOptions& options, const
         if (p.error.isEmpty()) p.error = DeviceSession::tr("could not be read");
         return p;
     }
-    p.key = duplicateKey(p.tags.artist, p.tags.album, p.tags.title);
-    if (onIpod && onIpod->contains(p.key)) {
-        p.duplicate = true;
-        return p;
+    if (onIpod) {
+        p.identity = songIdentity(p.tags);
+        if (onIpod->find(*p.identity)) return p;
     }
     p.fileToCopy = source;
     p.copyName = source;
@@ -629,13 +618,10 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
     Itdb_Playlist* mpl = itdb_playlist_mpl(m_db);
 
     // Existing songs, to skip duplicates.
-    QSet<QString> existing;
-    QHash<QString, quint64> existingIds;  // the first iPod song with each key
+    SongIndex existing;
     if (options.skipDuplicates) {
         for (const Track& t : m_snapshot->tracks) {
-            const QString key = duplicateKey(t.artist, t.album, t.title);
-            existing.insert(key);
-            existingIds.insert(key, t.id);  // keeps the first: tracks are in iPod order
+            if (!t.missing) existing.add(DuplicateTrackIdentity(t), t.id);
         }
     }
 
@@ -646,8 +632,8 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
     const int threads = CpuInfo::effectiveProcessingThreads(options.processingThreads);
     QThreadPool pool;
     pool.setMaxThreadCount(threads);
-    const QSet<QString> onIpod = existing;
-    const QSet<QString>* skip = options.skipDuplicates ? &onIpod : nullptr;
+    const SongIndex onIpod = existing;
+    const SongIndex* skip = options.skipDuplicates ? &onIpod : nullptr;
     const int total = static_cast<int>(files.size());
     QVector<QFuture<PreparedFile>> prepared(total);
     int submitted = 0;
@@ -686,10 +672,8 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
             result->warnings << tr("%1: %2").arg(name, p.error);
             continue;
         }
-        if (p.duplicate || (options.skipDuplicates && existing.contains(p.key))) {
-            run.existingByFile[next] = existingIds.value(p.key);
-            if (!run.existingByFile[next])
-                result->warnings << tr("%1: already on the iPod (skipped)").arg(name);
+        if (const auto* match = p.identity ? existing.find(*p.identity) : nullptr) {
+            run.existingByFile[next] = match->id;
             if (p.temporaryCopy) QFile::remove(p.fileToCopy);
             continue;
         }
@@ -766,8 +750,7 @@ QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOption
         } else {
             itdb_playlist_add_track(mpl, t, -1);
             m_tracks.insert(t->dbid, t);
-            existing.insert(p.key);
-            if (!existingIds.contains(p.key)) existingIds.insert(p.key, t->dbid);
+            if (p.identity) existing.add(*p.identity, t->dbid);
             added.append(t->dbid);
         }
         if (options.setSoundCheck) {
@@ -1185,7 +1168,7 @@ void DeviceSession::scanForRebuild(const QString& mountPoint) {
     SongIndex songs;
     if (haveDb) {
         for (const Track& t : m_snapshot->tracks) {
-            songs.add(t.artist, t.album, t.title, t.trackNumber, t.lengthMs);
+            if (!t.missing) songs.add(DuplicateTrackIdentity(t));
         }
     }
     const QDir root(mountPoint);
@@ -1194,14 +1177,16 @@ void DeviceSession::scanForRebuild(const QString& mountPoint) {
         Q_EMIT progress(tr("Reading %1").arg(QDir::toNativeSeparators(root.relativeFilePath(file))), i,
                         static_cast<int>(unlisted.size()));
         AudioTags tags;
-        if (TagReader::read(file, &tags) &&
-            songs.contains(tags.artist, tags.album, tags.title, tags.trackNumber, tags.lengthMs)) {
-            plan.copies << file;
-            plan.copiesBytes += QFileInfo(file).size();
-            continue;
+        if (TagReader::read(file, &tags)) {
+            const auto identity = songIdentity(tags);
+            if (songs.find(identity)) {
+                plan.copies << file;
+                plan.copiesBytes += QFileInfo(file).size();
+                continue;
+            }
+            songs.add(identity);
         }
         plan.filesToAdd << file;
-        songs.add(tags.artist, tags.album, tags.title, tags.trackNumber, tags.lengthMs);
     }
     // No files at all usually means the folder could not be read, not that
     // every song is gone: never empty the database because of that.

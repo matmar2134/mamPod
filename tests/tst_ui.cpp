@@ -43,6 +43,7 @@
 #include <QToolButton>
 #include <QComboBox>
 #include <QCheckBox>
+#include <QContextMenuEvent>
 #include <QDialogButtonBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -102,6 +103,8 @@ private Q_SLOTS:
     void playButtonFollowsAccent();
     void playbackControlsAndPlaylist();
     void browseNavigation();
+    void trackMenuNavigation_data();
+    void trackMenuNavigation();
     void browseLargeLibrary();
     void browseSettingsRoundTrip();
     void opensFolderAndShowsSongs();
@@ -351,6 +354,172 @@ void UiTest::browseNavigation() {
     QVERIFY(qobject_cast<QTableView*>(stack->currentWidget()));
     QVERIFY(click(QStringLiteral("Test iPod")));
     QVERIFY(qobject_cast<DeviceSummaryPage*>(stack->currentWidget()));
+}
+
+void UiTest::trackMenuNavigation_data() {
+    QTest::addColumn<bool>("library");
+    QTest::newRow("library with inline albums") << true;
+    QTest::newRow("iPod with separate album pages") << false;
+}
+
+void UiTest::trackMenuNavigation() {
+    QFETCH(bool, library);
+    const auto restore = qScopeGuard([previous = BrowseSettings().options(), source = QSettings().value("source")] {
+        BrowseSettings().setOptions(previous);
+        if (source.isValid()) QSettings().setValue("source", source);
+        else QSettings().remove("source");
+    });
+    BrowseSettings settings;
+    auto options = settings.options();
+    options.albumOpen = library ? AlbumOpenMode::BelowRow : AlbumOpenMode::Page;
+    options.navigation = library ? BrowseNavigation::Sidebar : BrowseNavigation::Switcher;
+    settings.setOptions(options);
+    MainWindow window;
+    window.resize(980, 650);
+    window.show();
+    QTRY_VERIFY(window.m_librarySnapshot);
+
+    auto snapshot = std::make_shared<IpodSnapshot>();
+    if (library) snapshot->device = window.m_librarySnapshot->device;
+    else {
+        snapshot->device.mountPoint = m_tmp.filePath(QStringLiteral("navigation-ipod"));
+        snapshot->device.name = QStringLiteral("Navigation iPod");
+    }
+    Track target;
+    target.id = 101;
+    target.title = QStringLiteral("Find this song");
+    target.artist = QStringLiteral("Guest Artist");
+    target.album = QStringLiteral("Shared Title");
+    target.genre = QStringLiteral("Test Genre");
+    target.compilation = true;
+    target.localPath = m_tmp.filePath(QStringLiteral("compilation/first.mp3"));
+    Track companion = target;
+    companion.id = 102;
+    companion.title = QStringLiteral("Another song");
+    companion.artist = QStringLiteral("Another Artist");
+    companion.localPath = m_tmp.filePath(QStringLiteral("compilation/second.mp3"));
+    Track other = target;
+    other.id = 103;
+    other.title = QStringLiteral("Other compilation");
+    other.localPath = m_tmp.filePath(QStringLiteral("other-compilation/first.mp3"));
+    Track otherArtist = target;
+    otherArtist.id = 104;
+    otherArtist.title = QStringLiteral("Studio version");
+    otherArtist.albumArtist = QStringLiteral("Another Album Artist");
+    otherArtist.compilation = false;
+    snapshot->tracks = {target, companion, other, otherArtist};
+    Playlist master{1, QStringLiteral("Songs"), Playlist::Kind::Master, {0, 1, 2, 3}};
+    for (int i = 0; i < 36; ++i) {
+        Track filler;
+        filler.id = 200 + i;
+        filler.artist = QStringLiteral("A Band");
+        filler.album = QStringLiteral("Album %1").arg(i);
+        master.trackIndexes.append(snapshot->tracks.size());
+        snapshot->tracks.append(filler);
+    }
+    snapshot->playlists = {master, Playlist{2, QStringLiteral("Navigation playlist"), Playlist::Kind::Normal, {0, 1, 2}}};
+    window.showSnapshot(snapshot, !library);
+    if (library) {
+        auto device = std::make_shared<IpodSnapshot>();
+        device->device.mountPoint = m_tmp.filePath(QStringLiteral("other-navigation-ipod"));
+        device->device.name = QStringLiteral("Other iPod");
+        device->playlists = {Playlist{1, QStringLiteral("Songs"), Playlist::Kind::Master, {}}};
+        window.showSnapshot(device);
+    }
+    const auto selectPlaylist = [&] {
+        const auto items = window.m_playlists->findItems(QStringLiteral("Navigation playlist"), Qt::MatchExactly);
+        QVERIFY(!items.isEmpty());
+        window.m_playlists->setCurrentItem(items.first());
+        QVERIFY(window.songsViewActive());
+    };
+    const auto tableRow = [&](const QString& title) {
+        for (int i = 0; i < window.m_proxy->rowCount(); ++i) {
+            if (window.m_proxy->index(i, TrackTableModel::Title).data().toString() == title) return i;
+        }
+        return -1;
+    };
+    const auto chooseFromMenu = [](QWidget* widget, const QPoint& pos, const QString& name, bool activate) {
+        int enabled = -1;
+        QTimer::singleShot(0, qApp, [&] {
+            auto* menu = qobject_cast<QMenu*>(QApplication::activePopupWidget());
+            if (!menu) return;
+            for (auto* action : menu->actions()) {
+                if (action->text() != name) continue;
+                enabled = action->isEnabled();
+                if (activate && enabled) action->trigger();
+                break;
+            }
+            menu->close();
+        });
+        QContextMenuEvent event(QContextMenuEvent::Mouse, pos, widget->mapToGlobal(pos));
+        QApplication::sendEvent(widget, &event);
+        return enabled;
+    };
+    const QString albumAction = QStringLiteral("Go to Album");
+    const QString artistAction = QStringLiteral("Go to Artist");
+    auto* table = window.m_table;
+    selectPlaylist();
+    int row = tableRow(target.title);
+    QVERIFY(row >= 0);
+    table->selectRow(row);
+    table->selectionModel()->select(window.m_proxy->index(tableRow(other.title), 0),
+                                    QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    QCOMPARE(chooseFromMenu(table->viewport(), table->visualRect(window.m_proxy->index(row, 0)).center(),
+                            albumAction, false), 0);
+    table->selectionModel()->select(window.m_proxy->index(tableRow(other.title), 0),
+                                    QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
+    table->selectionModel()->select(window.m_proxy->index(tableRow(companion.title), 0),
+                                    QItemSelectionModel::Select | QItemSelectionModel::Rows);
+    QCOMPARE(chooseFromMenu(table->viewport(), table->visualRect(window.m_proxy->index(row, 0)).center(),
+                            albumAction, false), 1);
+
+    window.m_search->setText(target.title);
+    QCOMPARE(window.m_proxy->rowCount(), 1);
+    QCOMPARE(chooseFromMenu(table->viewport(), table->visualRect(window.m_proxy->index(0, 0)).center(),
+                            albumAction, true), 1);
+    QTRY_VERIFY(qobject_cast<AlbumGridView*>(window.m_browseStack->currentWidget()));
+    auto* grid = qobject_cast<AlbumGridView*>(window.m_browseStack->currentWidget());
+    auto* detail = grid->findChild<AlbumDetailWidget*>();
+    QVERIFY(detail->isVisible());
+    const auto albumTracks = detail->selectedTrackIds();
+    QCOMPARE(QSet<quint64>(albumTracks.begin(), albumTracks.end()), (QSet<quint64>{target.id, companion.id}));
+    QVERIFY(window.m_search->text().isEmpty());
+    QCOMPARE(grid->findChild<QPushButton*>(QStringLiteral("backToAlbums"))->isVisible(), !library);
+    if (library) QVERIFY(grid->findChild<QAbstractScrollArea*>(QStringLiteral("albumGrid"))->verticalScrollBar()->value() > 0);
+
+    selectPlaylist();
+    row = tableRow(target.title);
+    QCOMPARE(chooseFromMenu(table->viewport(), table->visualRect(window.m_proxy->index(row, 0)).center(),
+                            artistAction, true), 1);
+    QTRY_COMPARE(window.m_browseStack->currentWidget()->objectName(), QStringLiteral("artistsPage"));
+    auto* artists = window.m_browseStack->currentWidget();
+    auto* artistList = artists->findChild<QListWidget*>(QString(), Qt::FindDirectChildrenOnly);
+    QVERIFY(artistList->currentItem()->text().startsWith(target.artist));
+
+    for (auto view : {BrowseView::Artists, BrowseView::Genres}) {
+        QVERIFY(window.selectSourceBrowseView(library, view));
+        auto* page = window.m_browseStack->currentWidget();
+        if (view == BrowseView::Genres) {
+            auto* genres = page->findChild<QListWidget*>(QString(), Qt::FindDirectChildrenOnly);
+            genres->setCurrentItem(genres->findItems(target.genre, Qt::MatchStartsWith).first());
+        }
+        QListWidget* tracks = nullptr;
+        for (auto* detail : page->findChildren<AlbumDetailWidget*>()) {
+            if (detail->selectedTrackIds().contains(target.id))
+                tracks = detail->findChild<QListWidget*>(QStringLiteral("albumTracks"));
+        }
+        QVERIFY(tracks);
+        QCOMPARE(chooseFromMenu(tracks->viewport(), tracks->visualItemRect(tracks->item(0)).center(),
+                                albumAction, true), 1);
+        QTRY_COMPARE(window.m_browseStack->currentWidget(), grid);
+    }
+
+    window.m_player->playQueue({otherArtist}, 0, snapshot->device.mountPoint);
+    QVERIFY(window.selectSourceBrowseView(!library, BrowseView::Songs));
+    auto* card = window.m_player->infoCard();
+    QCOMPARE(chooseFromMenu(card, card->rect().center(), albumAction, true), 1);
+    QTRY_COMPARE(window.m_browseStack->currentWidget(), grid);
+    QCOMPARE(grid->selectedTrackIds(), QList<quint64>{otherArtist.id});
 }
 
 void UiTest::playButtonFollowsAccent() {

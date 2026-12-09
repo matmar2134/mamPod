@@ -108,8 +108,22 @@ struct IpodSnapshot {
 
 using SnapshotPtr = std::shared_ptr<const IpodSnapshot>;
 
-// Indexes of songs whose artist and title match and whose lengths are within
-// 3 seconds of another such song.
+// The key identifies candidate copies. Numbering and duration are checked
+// separately because missing numbers match known numbers.
+struct DuplicateTrackIdentity {
+    explicit DuplicateTrackIdentity(const Track& track);
+    DuplicateTrackIdentity(const QString& title, const QString& artist, const QString& album,
+                           const QString& albumArtist, bool compilation, int disc, int number, qint64 lengthMs);
+
+    bool matches(const DuplicateTrackIdentity& other) const;
+
+    QString key;
+    int disc;
+    int number;
+    qint64 lengthMs;
+};
+
+// Each pair in a group has matching metadata and lengths within two seconds.
 QVector<QVector<int>> findDuplicateGroups(const QVector<Track>& tracks);
 int preferredDuplicate(const QVector<Track>& tracks, const QVector<int>& group);
 

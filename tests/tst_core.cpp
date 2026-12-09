@@ -102,14 +102,15 @@ public:
 
 // A tagged MP3 at `path`.
 bool makeTaggedMp3(const QString& path, const QString& title, QString* error,
-                   const QString& artist = QStringLiteral("Rescue Band"), int seconds = 1) {
+                   const QString& artist = QStringLiteral("Rescue Band"), int seconds = 1,
+                   const QString& album = QStringLiteral("Recovered")) {
     return test::makeAudio(path,
                            {QStringLiteral("-f"), QStringLiteral("lavfi"), QStringLiteral("-i"),
                             QStringLiteral("sine=frequency=440:duration=%1").arg(seconds), QStringLiteral("-c:a"),
                             QStringLiteral("libmp3lame"), QStringLiteral("-b:a"), QStringLiteral("32k"),
                             QStringLiteral("-metadata"), QStringLiteral("title=") + title, QStringLiteral("-metadata"),
                             QStringLiteral("artist=") + artist, QStringLiteral("-metadata"),
-                            QStringLiteral("album=Recovered")},
+                            QStringLiteral("album=") + album},
                            error);
 }
 
@@ -220,6 +221,7 @@ private Q_SLOTS:
     void addsAndConvertsSongs();
     void mediaFilesSurviveFailedDatabaseWrite();
     void skipsDuplicates();
+    void addsDifferentAlbumEditions();
     void editsPersist();
     void artworkSurvivesUnrelatedWrites();
     void artworkAppendsOneSet();
@@ -536,6 +538,33 @@ void CoreTest::skipsDuplicates() {
     QVERIFY(r.ok);
     QCOMPARE(r.message, QStringLiteral("No changes were needed"));
     QCOMPARE(s.snapshot->tracks.size(), trackCount);
+}
+
+void CoreTest::addsDifferentAlbumEditions() {
+    if (!requireFfmpeg()) QSKIP("ffmpeg not available");
+    const QString dir = freshDir(QStringLiteral("editions"));
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 0, &error), qPrintable(error));
+    const QString remaster = m_tmp.filePath(QStringLiteral("Jail remaster.mp3"));
+    const QString deluxe = m_tmp.filePath(QStringLiteral("Jail deluxe.mp3"));
+    const QString artist = QStringLiteral("Kanye West");
+    const QString title = QStringLiteral("Jail");
+    QVERIFY2(makeTaggedMp3(remaster, title, &error, artist, 4, QStringLiteral("Donda (Audiophile Fan Remaster)")),
+             qPrintable(error));
+    QVERIFY2(makeTaggedMp3(deluxe, title, &error, artist, 4, QStringLiteral("Donda (Deluxe)")), qPrintable(error));
+    Session session(dir);
+    ChangeSet add;
+    add.addFiles = {remaster, deluxe, remaster};
+    auto result = session.apply(add);
+    QVERIFY2(result.ok, qPrintable(result.message));
+    QCOMPARE(result.warnings.size(), 1);
+    QCOMPARE(session.snapshot->tracks.size(), 2);
+    QVERIFY(!session.playlist(QStringLiteral("Possible Duplicates")));
+    add.addFiles = {remaster, deluxe};
+    result = session.apply(add);
+    QVERIFY2(result.ok, qPrintable(result.message));
+    QCOMPARE(result.warnings.size(), 2);
+    QCOMPARE(session.snapshot->tracks.size(), 2);
 }
 
 void CoreTest::editsPersist() {
@@ -1192,7 +1221,7 @@ void CoreTest::rebuildRepairsDatabase() {
     // Leftover copies: of the new song, and of Song 1 (Artist 0, 120 s).
     QVERIFY(QFile::copy(music + QStringLiteral("/F05/ORPH.mp3"), music + QStringLiteral("/F06/ORPH.mp3")));
     QVERIFY2(makeTaggedMp3(music + QStringLiteral("/F09/SONG1.mp3"), QStringLiteral("Song 1"), &error,
-                           QStringLiteral("Artist 0"), 120),
+                           QStringLiteral("Artist 0"), 120, QStringLiteral("Album 1")),
              qPrintable(error));
     QVERIFY(writeFile(music + QStringLiteral("/F05/._ORPH.mp3"), "mac metadata"));
     QVERIFY(writeFile(music + QStringLiteral("/F05/readme.txt"), "not music"));

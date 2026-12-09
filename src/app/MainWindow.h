@@ -93,6 +93,7 @@ private:
     void buildViewMenu();
     QWidget* createBrowsePage(BrowseView view, bool library);
     void showBrowseView(BrowseView view, bool playlist);
+    bool selectSourceBrowseView(bool library, BrowseView view);
     bool songsViewActive() const;
     void refreshSummaryOptions();
     void clearDevice(const QString& message);
@@ -110,6 +111,7 @@ private:
     // Actions
     void selectPlaylist(int row);
     void goToCurrentSong();
+    void revealTrackInBrowseView(bool library, const QString& mountPoint, quint64 id, BrowseView view);
     void playSidebarPlaylist(int row, bool shuffle);
     void updatePlaylistHeader(const Playlist& playlist);
     void updateStatus();
@@ -172,6 +174,9 @@ private:
     void dismissUpdateNotice();
     void showTrackMenu(const QPoint& pos);
     void showTrackMenuAt(const QPoint& globalPos);
+    void showPlayingTrackMenu(const QPoint& globalPos);
+    void addTrackNavigationActions(QMenu& menu, const QVector<Track>& tracks, bool library,
+                                   const QString& mountPoint);
     void showPlaylistMenu(const QPoint& pos);
 
     // Writing
@@ -285,6 +290,7 @@ private:
     bool m_syncRunning = false;
     QStringList m_libraryFolders;
     quint64 m_revealAfterDeviceLoad = 0;
+    BrowseView m_revealBrowseView = BrowseView::Songs;
     bool m_selectDeviceOnOpen = false;
     bool m_libraryBusy = false;
     QString m_quietLibraryMessage;

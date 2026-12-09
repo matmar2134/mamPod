@@ -50,6 +50,7 @@ public:
     bool canPlay() const;
     bool isPlaying() const;
     quint64 currentTrackId() const;
+    const Track* currentTrack() const;
     QVector<PlaybackQueue::Entry> playbackHistory(bool includeCurrent = false) const;
     void playHistoryEntry(const PlaybackQueue::Entry& entry);
 
@@ -57,6 +58,7 @@ Q_SIGNALS:
     void playbackOptionsChanged();
     void playbackStateChanged();
     void currentTrackChanged(quint64 trackId);  // 0 when stopped
+    void currentTrackMenuRequested(QPoint globalPos);
 
 protected:
     bool eventFilter(QObject* watched, QEvent* event) override;

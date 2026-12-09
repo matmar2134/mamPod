@@ -187,6 +187,8 @@ private Q_SLOTS:
     void migratesSyncSettingsFromV2();
     void migratesPlaylistProvenanceFromV3();
     void detectsDuplicateGroups();
+    void keepsDifferentAlbumEditions_data();
+    void keepsDifferentAlbumEditions();
     void picksDuplicateKeeper();
     void recognizesLowBitrateAlac();
     void removesExtraCopies();
@@ -1314,24 +1316,84 @@ void LibraryTest::detectsDuplicateGroups() {
     b.discNumber = 2;
     QVERIFY(findDuplicateTracks({a, b}).isEmpty());
     b.trackNumber = 0;
+    QVERIFY(findDuplicateTracks({a, b}).isEmpty());
+    b.discNumber = 0;
     QCOMPARE(findDuplicateTracks({a, b}), QVector<int>({0, 1}));
     b.trackNumber = 1;
     b.discNumber = 1;
+    b.album = QStringLiteral("  DELUXE!  ");
+    b.albumArtist = QStringLiteral("Band.");
+    b.lengthMs += 2000;
     QCOMPARE(findDuplicateTracks({a, b}), QVector<int>({0, 1}));
 
-    b.trackNumber = 2;
-    b.lengthMs = 16000;
+    b.lengthMs = 14000;
     Track bridge = a;
-    bridge.album = QStringLiteral("Compilation");
-    bridge.lengthMs = 13000;
-    Track distant = bridge;
-    distant.lengthMs = 20000;
-    // The compilation copy matches both album versions, but the two versions
-    // never end up in one group: only one of them is paired with it.
-    const auto groups = findDuplicateGroups({a, b, bridge, distant});
+    bridge.lengthMs = 12000;
+    // A track of intermediate length cannot put both endpoints in one group.
+    const auto groups = findDuplicateGroups({a, b, bridge});
     QCOMPARE(groups.size(), 1);
     QCOMPARE(groups.front().size(), 2);
     QVERIFY(groups.front().contains(2));
+
+    b = a;
+    b.trackNumber = 2;
+    bridge = a;
+    bridge.trackNumber = 0;
+    QCOMPARE(findDuplicateGroups({a, b, bridge}).front().size(), 2);
+}
+
+void LibraryTest::keepsDifferentAlbumEditions_data() {
+    QTest::addColumn<QString>("artist");
+    QTest::addColumn<QString>("title");
+    QTest::addColumn<QString>("album");
+    QTest::addColumn<QString>("otherAlbum");
+    QTest::newRow("Bowie compilation versus studio album") << QStringLiteral("David Bowie")
+        << QStringLiteral("Ziggy Stardust") << QStringLiteral("ChangesOneBowie")
+        << QStringLiteral("The Rise and Fall of Ziggy Stardust and the Spiders from Mars");
+    QTest::newRow("Donda editions") << QStringLiteral("Kanye West") << QStringLiteral("Jail")
+        << QStringLiteral("Donda (Audiophile Fan Remaster)") << QStringLiteral("Donda (Deluxe)");
+    QTest::newRow("same album name and song artist") << QStringLiteral("Guest") << QStringLiteral("Song")
+        << QStringLiteral("Greatest Hits") << QStringLiteral("Greatest Hits");
+}
+
+void LibraryTest::keepsDifferentAlbumEditions() {
+    QFETCH(QString, artist);
+    QFETCH(QString, title);
+    QFETCH(QString, album);
+    QFETCH(QString, otherAlbum);
+    Track a;
+    a.id = 1;
+    a.artist = artist;
+    a.title = title;
+    a.album = album;
+    a.albumArtist = artist;
+    a.trackNumber = 2;
+    a.discNumber = 1;
+    a.lengthMs = 200000;
+    Track b = a;
+    b.id = 2;
+    b.album = otherAlbum;
+    if (album == otherAlbum) b.albumArtist = QStringLiteral("Another Headliner");
+    QVERIFY(findDuplicateTracks({a, b}).isEmpty());
+
+    IpodSnapshot library, ipod;
+    library.tracks = {a};
+    ipod.tracks = {b};
+    SyncSettings settings;
+    settings.mode = SyncMode::Everything;
+    auto plan = buildSyncPlan(library, ipod, settings, {}, {});
+    QVERIFY(plan.adopt.isEmpty());
+    QCOMPARE(plan.add, QList<quint64>{1});
+
+    Track copy = a;
+    copy.id = 3;
+    copy.lengthMs += 1999;
+    copy.album = album.toUpper();
+    QCOMPARE(findDuplicateTracks({a, b, copy}), QVector<int>({0, 2}));
+    ipod.tracks.append(copy);
+    plan = buildSyncPlan(library, ipod, settings, {}, {});
+    QCOMPARE(ids(plan.adopt), QList<quint64>({1, 3}));
+    QVERIFY(plan.add.isEmpty());
 }
 
 void LibraryTest::picksDuplicateKeeper() {

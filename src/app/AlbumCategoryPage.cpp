@@ -17,6 +17,12 @@
 
 namespace mampod {
 
+QString AlbumCategoryPage::artistName(const Track& track) {
+    const QString albumArtist = track.albumArtist.trimmed();
+    const QString artist = albumArtist.isEmpty() ? track.artist.trimmed() : albumArtist;
+    return artist.isEmpty() ? tr("Unknown Artist") : artist;
+}
+
 AlbumCategoryPage::AlbumCategoryPage(CoverCache* cache, BrowseView view, QWidget* parent)
     : QWidget(parent), m_cache(cache), m_view(view), m_list(new QListWidget(this)),
       m_scroll(new QScrollArea(this)), m_heading(new QLabel(this)), m_counts(new QLabel(this)) {
@@ -81,9 +87,7 @@ void AlbumCategoryPage::setAlbums(const QList<AlbumGroup>& albums, const Snapsho
                 }
                 if (names.isEmpty()) names.append(tr("Unknown Genre"));
             } else {
-                QString name = track->albumArtist.trimmed();
-                if (name.isEmpty()) name = track->artist.trimmed();
-                names.append(name.isEmpty() ? tr("Unknown Artist") : name);
+                names.append(artistName(*track));
             }
             QSet<QString> songKeys;
             for (const QString& name : names) {
@@ -106,6 +110,19 @@ void AlbumCategoryPage::setFilterText(const QString& text) {
     if (m_filter == text.trimmed()) return;
     m_filter = text.trimmed();
     filter();
+}
+
+bool AlbumCategoryPage::revealArtist(const QString& artist) {
+    const QString key = artist.toCaseFolded();
+    for (int row = 0; row < m_list->count(); ++row) {
+        auto* item = m_list->item(row);
+        if (item->data(Qt::UserRole).toString() != key) continue;
+        m_list->setCurrentItem(item);
+        m_list->scrollToItem(item);
+        m_list->setFocus();
+        return true;
+    }
+    return false;
 }
 
 void AlbumCategoryPage::filter() {

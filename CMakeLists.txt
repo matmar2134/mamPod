@@ -174,6 +174,7 @@ add_library(mampod_ui STATIC
   src/app/SyncDialogs.cpp
   src/app/SyncDialogs.h
   src/app/LineIcons.cpp
+  src/app/Theme.cpp
   src/app/ThemeRefresh.cpp
   src/app/NowPlayingBar.cpp
   src/app/NowPlayingBar.h

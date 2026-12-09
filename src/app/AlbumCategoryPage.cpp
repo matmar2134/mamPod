@@ -37,6 +37,7 @@ AlbumCategoryPage::AlbumCategoryPage(CoverCache* cache, BrowseView view, QWidget
     headingFont.setBold(true);
     headingFont.setPixelSize(22);
     m_heading->setFont(headingFont);
+    m_counts->setForegroundRole(QPalette::PlaceholderText);
     for (auto* label : {m_heading, m_counts}) {
         label->setTextFormat(Qt::PlainText);
         label->setWordWrap(true);

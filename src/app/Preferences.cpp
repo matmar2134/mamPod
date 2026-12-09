@@ -1,5 +1,6 @@
 #include "app/Preferences.h"
 
+#include "app/Theme.h"
 #include "media/ConversionCache.h"
 #include "media/CpuInfo.h"
 
@@ -21,6 +22,7 @@
 
 #include <algorithm>
 #include <QSettings>
+#include <QStyle>
 #include <QStyleHints>
 #include <QVBoxLayout>
 
@@ -82,26 +84,24 @@ void Preferences::save() const {
 
 void Preferences::applyTheme() const {
     QStyleHints* hints = QGuiApplication::styleHints();
+    static ThemeMode requestedMode = ThemeMode::System;
+    static QColor requestedAccent;
+    const auto apply = [hints] {
+        const bool dark = requestedMode == ThemeMode::Dark ||
+                          (requestedMode == ThemeMode::System && hints->colorScheme() == Qt::ColorScheme::Dark);
+        const QColor accent = requestedAccent.isValid() ? requestedAccent
+            : QApplication::style()->standardPalette().color(QPalette::Accent);
+        QApplication::setPalette(Theme::palette(dark, accent));
+    };
+    static const auto colorSchemeConnection = QObject::connect(hints, &QStyleHints::colorSchemeChanged, qApp, apply);
+    requestedMode = theme;
+    requestedAccent = QColor(accent);
     switch (theme) {
         case ThemeMode::System: hints->unsetColorScheme(); break;
         case ThemeMode::Light: hints->setColorScheme(Qt::ColorScheme::Light); break;
         case ThemeMode::Dark: hints->setColorScheme(Qt::ColorScheme::Dark); break;
     }
-    // Only the accent roles are set; every other role keeps resolving from the
-    // platform theme, so light/dark switching still works.
-    QPalette palette;
-    // Never set an empty palette: with Qt's own Windows dark palette, Fusion
-    // fills unchecked radio buttons and checkboxes with the accent colour, so
-    // they all look selected. Any role set (even this unused one) avoids it.
-    palette.setColor(QPalette::NoRole, QColor());
-    const QColor color(accent);
-    if (color.isValid()) {
-        palette.setColor(QPalette::Highlight, color);
-        palette.setColor(QPalette::Accent, color);
-        palette.setColor(QPalette::HighlightedText, color.lightness() > 160 ? Qt::black : Qt::white);
-        palette.setColor(QPalette::Link, color);
-    }
-    QApplication::setPalette(palette);
+    apply();
 }
 
 PreferencesDialog::PreferencesDialog(QWidget* parent)

@@ -86,6 +86,8 @@
 #include <QScrollBar>
 #include <QtTest>
 
+#include <cmath>
+
 using namespace mampod;
 
 class UiTest : public QObject {
@@ -115,6 +117,7 @@ private Q_SLOTS:
     void blocksTableEditsForReadOnlySnapshot();
     void dragShowsASmallLabel();
     void themeKeepsCheckboxesReadable();
+    void themeContrast();
     void preferencesPreviewAndKeys();
     void menuAvailabilityAndAbout();
     void smartPlaylistEditorRoundTrip();
@@ -369,6 +372,8 @@ void UiTest::playButtonFollowsAccent() {
     QTRY_VERIFY(play->isEnabled());
     AlbumDetailWidget panel(nullptr);
     panel.show();
+    auto* albumPlay = panel.findChild<QPushButton*>(QStringLiteral("playAlbum"));
+    QVERIFY(albumPlay);
     // A point inside the round button, clear of the glyph.
     const auto fill = [play] { return play->grab().toImage().pixelColor(6, play->height() / 2); };
 
@@ -378,9 +383,7 @@ void UiTest::playButtonFollowsAccent() {
         QApplication::setPalette(palette);
         QTRY_VERIFY2(qAbs(fill().hue() - accent.hue()) < 12,
                      qPrintable(fill().name() + QStringLiteral(" vs ") + accent.name()));
-        // The album panel builds its style sheet in code; its Play pill follows too.
-        const QString css = QStringLiteral("rgba(%1,%2,%3,255)").arg(accent.red()).arg(accent.green()).arg(accent.blue());
-        QTRY_VERIFY2(panel.styleSheet().contains(css), qPrintable(panel.styleSheet()));
+        QTRY_COMPARE(albumPlay->grab().toImage().pixelColor(4, albumPlay->height() / 2).rgb(), accent.rgb());
     }
 }
 
@@ -1491,15 +1494,116 @@ void UiTest::smartPlaylistEditorChecksName() {
 }
 
 void UiTest::themeKeepsCheckboxesReadable() {
-    // An empty app palette makes Fusion fill unchecked boxes with the accent
-    // colour on Windows in dark mode; with no accent chosen, a role is still set.
     const QPalette before = QApplication::palette();
     const auto restore = qScopeGuard([&before] { QApplication::setPalette(before); });
     Preferences prefs;
     prefs.theme = ThemeMode::System;
     prefs.accent.clear();
     prefs.applyTheme();
-    QVERIFY(QApplication::palette().resolveMask() != 0);
+    QVERIFY(QApplication::palette().isBrushSet(QPalette::Active, QPalette::Base));
+    QVERIFY(QApplication::palette().color(QPalette::Base) != QApplication::palette().color(QPalette::Accent));
+}
+
+void UiTest::themeContrast() {
+    const auto restore = qScopeGuard([] { Preferences::load().applyTheme(); });
+    const auto luminance = [](const QColor& color) {
+        const auto linear = [](int channel) {
+            const double value = channel / 255.0;
+            return value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
+        };
+        return 0.2126 * linear(color.red()) + 0.7152 * linear(color.green()) + 0.0722 * linear(color.blue());
+    };
+    const auto contrast = [&luminance](const QColor& foreground, const QColor& background) {
+        const double a = luminance(foreground);
+        const double b = luminance(background);
+        return (qMax(a, b) + 0.05) / (qMin(a, b) + 0.05);
+    };
+    AlbumDetailWidget panel(nullptr);
+    AlbumDetailWidget categoryPanel(nullptr, nullptr, true);
+    Track song;
+    song.id = 1;
+    song.title = QStringLiteral("Representative track title");
+    song.album = QStringLiteral("Album");
+    song.artist = QStringLiteral("Artist");
+    song.trackNumber = 1;
+    song.lengthMs = 218000;
+    IpodSnapshot source;
+    source.tracks = {song};
+    for (auto* widget : {&panel, &categoryPanel}) {
+        widget->setAlbum(groupAlbums(source).first(), source, true);
+        widget->resize(700, 300);
+        widget->show();
+    }
+
+    for (const auto mode : {ThemeMode::Dark, ThemeMode::Light}) {
+        for (const auto& [name, accent] : Preferences::accentChoices()) {
+            Preferences prefs;
+            prefs.theme = mode;
+            prefs.accent = accent.isValid() ? accent.name() : QString();
+            prefs.applyTheme();
+            QCoreApplication::processEvents();
+            const auto palette = QApplication::palette();
+            for (const auto group : {QPalette::Active, QPalette::Inactive}) {
+                const auto check = [&](QPalette::ColorRole foreground, QPalette::ColorRole background, double minimum) {
+                    const auto text = palette.color(group, foreground);
+                    const auto surface = palette.color(group, background);
+                    QVERIFY2(contrast(text, surface) >= minimum,
+                             qPrintable(QStringLiteral("%1: %2 on %3").arg(name, text.name(), surface.name())));
+                };
+                check(QPalette::WindowText, QPalette::Window, 4.5);
+                check(QPalette::Text, QPalette::Base, 4.5);
+                check(QPalette::Text, QPalette::AlternateBase, 4.5);
+                check(QPalette::ButtonText, QPalette::Button, 4.5);
+                check(QPalette::HighlightedText, QPalette::Highlight, 4.5);
+                check(QPalette::ToolTipText, QPalette::ToolTipBase, 4.5);
+                check(QPalette::Link, QPalette::AlternateBase, 4.5);
+                check(QPalette::PlaceholderText, QPalette::Base, 3.0);
+                check(QPalette::PlaceholderText, QPalette::Window, 3.0);
+            }
+            for (const auto role : {QPalette::Base, QPalette::Window, QPalette::AlternateBase}) {
+                const auto surface = palette.color(role);
+                QCOMPARE(surface.red(), surface.green());
+                QCOMPARE(surface.green(), surface.blue());
+                QCOMPARE(surface.lightness() < 128, mode == ThemeMode::Dark);
+            }
+            for (auto* widget : {&panel, &categoryPanel}) {
+                const auto surface = widget->panelColor();
+                QCOMPARE(surface, palette.color(QPalette::AlternateBase));
+                auto* artist = widget->findChild<QLabel*>(QStringLiteral("albumArtist"));
+                QVERIFY(artist);
+                QVERIFY(contrast(artist->palette().color(artist->foregroundRole()), surface) >= 4.5);
+                auto* tracks = widget->findChild<QListWidget*>(QStringLiteral("albumTracks"));
+                QVERIFY(tracks);
+                const auto drawRow = [&](bool selected) {
+                    QImage image(480, 36, QImage::Format_RGB32);
+                    image.fill(surface);
+                    QPainter painter(&image);
+                    QStyleOptionViewItem option;
+                    option.initFrom(tracks);
+                    option.rect = image.rect();
+                    option.state.setFlag(QStyle::State_Selected, selected);
+                    tracks->itemDelegate()->paint(&painter, option, tracks->model()->index(0, 0));
+                    painter.end();
+                    return image;
+                };
+                const auto contains = [](const QImage& image, const QColor& color) {
+                    for (int y = 0; y < image.height(); ++y) {
+                        for (int x = 0; x < image.width(); ++x) {
+                            if (image.pixelColor(x, y).rgb() == color.rgb()) return true;
+                        }
+                    }
+                    return false;
+                };
+                const auto unselected = drawRow(false);
+                QVERIFY(contains(unselected, palette.color(QPalette::Text)));
+                QVERIFY(contains(unselected, palette.color(QPalette::PlaceholderText)));
+                const auto selected = drawRow(true);
+                // QColor::fromRgbF can hold more precision than the rendered pixel.
+                QVERIFY(contains(selected, palette.color(QPalette::Highlight)));
+                QVERIFY(contains(selected, palette.color(QPalette::HighlightedText)));
+            }
+        }
+    }
 }
 
 void UiTest::preferencesPreviewAndKeys() {

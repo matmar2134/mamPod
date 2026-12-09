@@ -259,7 +259,6 @@ MainWindow::MainWindow(QWidget* parent)
                       "If it doesn't, see Help → Getting Started & Troubleshooting.\n\n"
                       "You can also open a copied iPod_Control folder with File → Open iPod Folder…"));
     updateActions();
-    updateTablePalette();
     // Start watching once the event loop runs, so a folder passed on the
     // command line (openPath) takes precedence over auto-opening a device.
     // MAMPOD_NO_DEVICE_WATCH keeps automated tests away from real iPods.
@@ -268,19 +267,10 @@ MainWindow::MainWindow(QWidget* parent)
     }
 }
 
-void MainWindow::updateTablePalette() {
-    // Fusion's default alternate row colour is very strong in dark mode.
-    const QColor base = palette().color(QPalette::Base);
-    QPalette tablePalette = m_table->palette();
-    tablePalette.setColor(QPalette::AlternateBase, base.lightness() < 128 ? base.lighter(125) : base.darker(104));
-    m_table->setPalette(tablePalette);
-}
-
 void MainWindow::changeEvent(QEvent* event) {
     QMainWindow::changeEvent(event);
     if (m_table && (event->type() == QEvent::PaletteChange || event->type() == QEvent::ApplicationPaletteChange ||
                     event->type() == QEvent::ThemeChange)) {
-        updateTablePalette();
         updateToolbarStyle();
     }
 }

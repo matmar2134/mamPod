@@ -310,9 +310,7 @@ private:
         painter.drawText(title, Qt::AlignLeft | Qt::AlignVCenter,
                          QFontMetrics(bold).elidedText(album.album.album, Qt::ElideRight, tile.width()));
         painter.setFont(font());
-        QColor muted = palette().color(QPalette::Text);
-        muted.setAlpha(170);
-        painter.setPen(muted);
+        painter.setPen(palette().color(QPalette::PlaceholderText));
         painter.drawText(title.translated(0, textHeight()), Qt::AlignLeft | Qt::AlignVCenter,
                          fontMetrics().elidedText(album.album.artist, Qt::ElideRight, tile.width()));
     }

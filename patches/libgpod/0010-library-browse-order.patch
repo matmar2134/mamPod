@@ -1,0 +1,480 @@
+diff --git a/src/itdb.h b/src/itdb.h
+index 45dbd3c..4dd3393 100644
+--- a/src/itdb.h
++++ b/src/itdb.h
+@@ -1625,9 +1625,9 @@ struct _Itdb_Track
+      0x01 characters. Why five 0x01 characters are added is not
+      completely understood.
+ 
+-     If you do not set the sort_artist field, libgpod will pre-sort
+-     the lists displayed by the iPod according to "Artist, The",
+-     without setting the field.
++     Without an override, libgpod ignores leading English articles
++     when building browse indexes for artists, albums, titles and
++     composers. It leaves the track's sort fields unset.
+   */
+   gchar   *sort_artist;
+   gchar   *sort_title;
+diff --git a/src/itdb_itunesdb.c b/src/itdb_itunesdb.c
+index d4d61ec..9436998 100644
+--- a/src/itdb_itunesdb.c
++++ b/src/itdb_itunesdb.c
+@@ -242,22 +242,23 @@ enum MHOD52_SORTTYPE {
+     MHOD52_SORTTYPE_TVEPISODE= 0x1f*/
+ };
+ 
++struct mhod52key
++{
++    gchar *collate;
++    gunichar2 letter;
++};
++
+ struct mhod52track
+ {
+-    gchar *album;
+-    gchar *title;
+-    gchar *artist;
+-    gchar *genre;
+-    gchar *composer;
++    struct mhod52key album;
++    struct mhod52key title;
++    struct mhod52key artist;
++    struct mhod52key genre;
++    struct mhod52key composer;
+     gint track_nr;
+     gint cd_nr;
+     gint index;
+     gint numtracks;
+-    gunichar2 letter_album;
+-    gunichar2 letter_title;
+-    gunichar2 letter_artist;
+-    gunichar2 letter_genre;
+-    gunichar2 letter_composer;
+ };
+ 
+ struct mhod53_entry
+@@ -4139,48 +4140,24 @@ static void fix_mhit (WContents *cts, gulong mhit_seek, guint32 mhod_num)
+   put32lint_seek (cts, mhod_num, mhit_seek+12);
+ }
+ 
+-/* Returns:
+-   - track->sort_artist if track->sort_artist is not NULL
+-
+-   - 'Artist, The' if track->sort_artist is NULL and track->artist of
+-     of type 'The Artist'.
+-
+-   - NULL if track->sort_artist is NULL and track->artist is not of
+-     type 'The Artist'.
+-
+-   You must g_free() the returned string */
+-static gchar *get_sort_artist (Itdb_Track *track)
++/* Compare the same section written into MHOD 53 before comparing names.
++   The iPod uses '0' for its final section of numbers and other characters. */
++static gint mhod52_compare_keys (const struct mhod52key *a, const struct mhod52key *b)
+ {
+-    g_return_val_if_fail (track, NULL);
+-
+-    if (track->sort_artist && *track->sort_artist)
++    if (a->letter != b->letter)
+     {
+-	return g_strdup (track->sort_artist);
++        if (a->letter == '0')
++            return 1;
++        if (b->letter == '0')
++            return -1;
++        return a->letter - b->letter;
+     }
+-
+-    if (!(track->artist && *track->artist))
+-    {
+-	return NULL;
+-    }
+-
+-    /* check if artist is of type 'The Artist' */
+-    if (g_ascii_strncasecmp ("The ", track->artist, 4) == 0)
+-    {   /* return 'Artist, The', followed by five 0x01 chars
+-	   (analogous to iTunes) */
+-	return g_strdup_printf ("%s, The%c%c%c%c%c",
+-				track->artist+4,
+-				0x01, 0x01, 0x01, 0x01, 0x01);
+-    }
+-
+-    return NULL;
++    return strcmp (a->collate, b->collate);
+ }
+ 
+-
+-
+-
+ static gint mhod52_sort_title (const struct mhod52track *a, const struct mhod52track *b)
+ {
+-    return strcmp (a->title, b->title);
++    return mhod52_compare_keys (&a->title, &b->title);
+ }
+ 
+ 
+@@ -4188,13 +4165,13 @@ static gint mhod52_sort_album (const struct mhod52track *a, const struct mhod52t
+ {
+     gint result;
+ 
+-    result = strcmp (a->album, b->album);
++    result = mhod52_compare_keys (&a->album, &b->album);
+     if (result == 0)
+ 	result = a->cd_nr - b->cd_nr;
+     if (result == 0)
+ 	result = a->track_nr - b->track_nr;
+     if (result == 0)
+-	result = strcmp (a->title, b->title);
++	result = mhod52_compare_keys (&a->title, &b->title);
+     return result;
+ }
+ 
+@@ -4202,15 +4179,15 @@ static gint mhod52_sort_artist (struct mhod52track *a, struct mhod52track *b)
+ {
+     gint result;
+ 
+-    result = strcmp (a->artist, b->artist);
++    result = mhod52_compare_keys (&a->artist, &b->artist);
+     if (result == 0)
+-	result = strcmp (a->album, b->album);
++	result = mhod52_compare_keys (&a->album, &b->album);
+     if (result == 0)
+ 	result = a->cd_nr - b->cd_nr;
+     if (result == 0)
+ 	result = a->track_nr - b->track_nr;
+     if (result == 0)
+-	result = strcmp (a->title, b->title);
++	result = mhod52_compare_keys (&a->title, &b->title);
+     return result;
+ }
+ 
+@@ -4218,17 +4195,17 @@ static gint mhod52_sort_genre (struct mhod52track *a, struct mhod52track *b)
+ {
+     gint result;
+ 
+-    result = strcmp (a->genre, b->genre);
++    result = mhod52_compare_keys (&a->genre, &b->genre);
+     if (result == 0)
+-	result = strcmp (a->artist, b->artist);
++	result = mhod52_compare_keys (&a->artist, &b->artist);
+     if (result == 0)
+-	result = strcmp (a->album, b->album);
++	result = mhod52_compare_keys (&a->album, &b->album);
+     if (result == 0)
+ 	result = a->cd_nr - b->cd_nr;
+     if (result == 0)
+ 	result = a->track_nr - b->track_nr;
+     if (result == 0)
+-	result = strcmp (a->title, b->title);
++	result = mhod52_compare_keys (&a->title, &b->title);
+     return result;
+ }
+ 
+@@ -4236,74 +4213,101 @@ static gint mhod52_sort_composer (struct mhod52track *a, struct mhod52track *b)
+ {
+     gint result;
+ 
+-    result = strcmp (a->composer, b->composer);
++    result = mhod52_compare_keys (&a->composer, &b->composer);
+     if (result == 0)
+-	result = strcmp (a->album, b->album);
++	result = mhod52_compare_keys (&a->album, &b->album);
+     if (result == 0)
+ 	result = a->cd_nr - b->cd_nr;
+     if (result == 0)
+ 	result = a->track_nr - b->track_nr;
+     if (result == 0)
+-	result = strcmp (a->title, b->title);
++	result = mhod52_compare_keys (&a->title, &b->title);
+     return result;
+ }
+ 
+ 
+-/* Return the first alpha-numeric character in the string
+-   Return upper-case for alpha, return 0 for all numbers */
+-
+-static gunichar2 jump_table_letter (gchar *p)
++static gchar *mhod52_first_alnum (gchar *text)
+ {
+-    gunichar chr = 0;
+-    gboolean found_alnum_chars = FALSE;
++    while (*text && !g_unichar_isalnum (g_utf8_get_char (text)))
++        text = g_utf8_next_char (text);
++    return text;
++}
+ 
+-    g_return_val_if_fail (p != NULL, '0');
+-    g_return_val_if_fail (g_utf8_validate (p, -1, NULL), '0');
++static gchar *mhod52_skip_article (gchar *text)
++{
++    const gchar *articles[] = { "the", "an", "a" };
++    guint i;
+ 
+-    while (*p != '\0') {
+-        chr = g_utf8_get_char (p);
+-        if (g_unichar_isalnum (chr)) 
+-        {
+-	    found_alnum_chars = TRUE;
+-            break;        
+-        }
+-        p = g_utf8_find_next_char (p, NULL);
+-    }
+-
+-    if (!found_alnum_chars) {
+-        /* Return number 0 if no alphanumerics in string */
+-        return '0';
+-    }
+-
+-    if (g_unichar_isalpha(chr))
++    for (i = 0; i < G_N_ELEMENTS (articles); i++)
+     {
+-        gunichar2 utf16chr;
+-        gunichar upperchr;
+-        gunichar2 *str;
+-        GError *err = NULL;
+-
+-	upperchr = g_unichar_toupper (chr);
+-        str = g_ucs4_to_utf16 (&upperchr, 1, NULL, NULL, &err);
+-	if (err != NULL) {
+-	    fprintf (stderr, "Error in UCS4 to UTF16 conversion: %s, original unichar: %x, toupper unichar: %x\n", err->message, chr, upperchr);
+-	    g_error_free (err);
+-	    return '0';
+-	}
+-	else
++        if (g_str_has_prefix (text, articles[i]))
+         {
+-	    utf16chr = str[0];
+-	    g_free (str);
+-	    return utf16chr;
+-	}
+-    }	    
++            gchar *after = text + strlen (articles[i]);
++            if (g_unichar_isspace (g_utf8_get_char (after)))
++            {
++                after = mhod52_first_alnum (after);
++                if (*after)
++                    return after;
++            }
++        }
++    }
++    return text;
++}
+ 
+-    return '0';		/* Return number 0 for any digit */
++/* Fold the accents of decomposed Latin letters while preserving marks used
++   in other scripts. The output is never longer than the input. */
++static void mhod52_fold_latin_accents (gchar *text)
++{
++    gchar *read = text;
++    gboolean latin = FALSE;
++
++    while (*read)
++    {
++        gunichar chr = g_utf8_get_char (read);
++        gchar *next = g_utf8_next_char (read);
++
++        if (!g_unichar_ismark (chr))
++            latin = g_unichar_get_script (chr) == G_UNICODE_SCRIPT_LATIN;
++        else if (latin)
++        {
++            read = next;
++            continue;
++        }
++        memmove (text, read, next - read);
++        text += next - read;
++        read = next;
++    }
++    *text = '\0';
++}
++
++static void mhod52_make_key (struct mhod52key *key, const gchar *sort,
++                             const gchar *display, gboolean omit_article)
++{
++    const gchar *source = sort && *sort ? sort : display;
++    gchar *folded, *normalized, *text;
++    gunichar initial;
++
++    if (!source || !g_utf8_validate (source, -1, NULL))
++        source = "";
++
++    normalized = g_utf8_normalize (source, -1, G_NORMALIZE_NFKD);
++    folded = g_utf8_casefold (normalized, -1);
++    g_free (normalized);
++
++    text = mhod52_first_alnum (folded);
++    if (omit_article && !(sort && *sort))
++        text = mhod52_skip_article (text);
++    mhod52_fold_latin_accents (text);
++
++    initial = g_unichar_toupper (g_utf8_get_char (text));
++    /* MHOD 53 has room for a single UTF-16 code unit per section label. */
++    key->letter = initial <= G_MAXUINT16 && g_unichar_isalpha (initial) ? initial : '0';
++    key->collate = g_utf8_collate_key (text, -1);
++    g_free (folded);
+ }
+ 
+ 
+-/* Create a new list containing all tracks but with collate keys
+-   instead of the actual strings (title, artist, album, genre,
+-   composer) */
++/* Create a new list with a sort key and jump-table letter for each field. */
+ static GList *mhod52_make_collate_keys (GList *tracks)
+ {
+     gint numtracks = g_list_length (tracks);
+@@ -4312,100 +4316,23 @@ static GList *mhod52_make_collate_keys (GList *tracks)
+ 
+     for (gl=tracks; gl; gl=gl->next)
+     {
+-	gchar *str;
+-	struct mhod52track *ct;
+-	Itdb_Track *tr = gl->data;
+-	g_return_val_if_fail (tr, NULL);
++        struct mhod52track *ct;
++        Itdb_Track *tr = gl->data;
++        g_return_val_if_fail (tr, NULL);
+ 
+-	ct = g_new0 (struct mhod52track, 1);
+-	coltracks = g_list_prepend (coltracks, ct);
++        ct = g_new0 (struct mhod52track, 1);
++        coltracks = g_list_prepend (coltracks, ct);
+ 
+-	/* album */
+-	if (tr->sort_album && *tr->sort_album)
+-	{
+-	    ct->album = g_utf8_collate_key (tr->sort_album, -1);
+-	    ct->letter_album = jump_table_letter (tr->sort_album);
+-	}
+-	else if (tr->album)
+-	{
+-	    ct->album = g_utf8_collate_key (tr->album, -1);
+-	    ct->letter_album = jump_table_letter (tr->album);
+-	}
+-	else
+-	{
+-	    ct->album = g_strdup ("");
+-	    ct->letter_album = '0';
+-	}
++        mhod52_make_key (&ct->album, tr->sort_album, tr->album, TRUE);
++        mhod52_make_key (&ct->title, tr->sort_title, tr->title, TRUE);
++        mhod52_make_key (&ct->artist, tr->sort_artist, tr->artist, TRUE);
++        mhod52_make_key (&ct->genre, NULL, tr->genre, FALSE);
++        mhod52_make_key (&ct->composer, tr->sort_composer, tr->composer, TRUE);
+ 
+-	/* title */
+-	if (tr->sort_title && *tr->sort_title)
+-	{
+-	    ct->title = g_utf8_collate_key (tr->sort_title, -1);
+-	    ct->letter_title = jump_table_letter (tr->sort_title);
+-	}
+-	else if (tr->title)
+-	{
+-	    ct->title = g_utf8_collate_key (tr->title, -1);
+-	    ct->letter_title = jump_table_letter (tr->title);
+-	}
+-	else
+-	{
+-	    ct->title = g_strdup ("");
+-	    ct->letter_title = '0';
+-	}
+-
+-	/* artist */
+-	str = get_sort_artist (tr);
+-	if (str)
+-	{
+-	    ct->artist = g_utf8_collate_key (str, -1);
+-	    ct->letter_artist = jump_table_letter (str);
+-	    g_free (str);
+-	}
+-	else if (tr->artist)
+-	{
+-	    ct->artist = g_utf8_collate_key (tr->artist, -1);
+-	    ct->letter_artist = jump_table_letter (tr->artist);
+-	}
+-	else
+-	{
+-	    ct->artist = g_strdup ("");
+-	    ct->letter_artist = '0';
+-	}
+-
+-	/* genre */
+-	if (tr->genre)
+-	{
+-	    ct->genre = g_utf8_collate_key (tr->genre, -1);
+-	    ct->letter_genre = jump_table_letter (tr->genre);
+-	}
+-	else
+-	{
+-	    ct->genre = g_strdup ("");
+-	    ct->letter_genre = '0';
+-	}
+-
+-	/* composer */
+-	if (tr->sort_composer && *tr->sort_composer)
+-	{
+-	    ct->composer = g_utf8_collate_key (tr->sort_composer, -1);
+-	    ct->letter_composer = jump_table_letter (tr->sort_composer);
+-	}
+-	else if (tr->composer)
+-	{
+-	    ct->composer = g_utf8_collate_key (tr->composer, -1);
+-	    ct->letter_composer = jump_table_letter (tr->composer);
+-	}
+-	else
+-	{
+-	    ct->composer = g_strdup ("");
+-	    ct->letter_composer = '0';
+-	}
+-
+-	ct->track_nr = tr->track_nr;
+-	ct->cd_nr = tr->cd_nr;
+-	ct->numtracks = numtracks;
+-	ct->index = index++;
++        ct->track_nr = tr->track_nr;
++        ct->cd_nr = tr->cd_nr;
++        ct->numtracks = numtracks;
++        ct->index = index++;
+     }
+     return coltracks;
+ }
+@@ -4420,11 +4347,11 @@ static void mhod52_free_collate_keys (GList *coltracks)
+     {
+ 	struct mhod52track *ct = gl->data;
+ 	g_return_if_fail (ct);
+-	g_free (ct->album);
+-	g_free (ct->title);
+-	g_free (ct->artist);
+-	g_free (ct->genre);
+-	g_free (ct->composer);
++	g_free (ct->album.collate);
++	g_free (ct->title.collate);
++	g_free (ct->artist.collate);
++	g_free (ct->genre.collate);
++	g_free (ct->composer.collate);
+ 	g_free (ct);
+     }
+     g_list_free (coltracks);
+@@ -4782,19 +4709,19 @@ static void mk_mhod (FExport *fexp, MHODData *mhod)
+ 	      switch (mhod->mhod52sorttype)
+ 	      {
+ 		case MHOD52_SORTTYPE_TITLE:
+-		sortkey = ct->letter_title;
++		sortkey = ct->title.letter;
+ 		break;
+ 	      case MHOD52_SORTTYPE_ALBUM:
+-		sortkey = ct->letter_album;
++		sortkey = ct->album.letter;
+ 		break;
+ 	      case MHOD52_SORTTYPE_ARTIST:
+-		sortkey = ct->letter_artist;
++		sortkey = ct->artist.letter;
+ 		break;
+ 	      case MHOD52_SORTTYPE_GENRE:
+-		sortkey = ct->letter_genre;
++		sortkey = ct->genre.letter;
+ 		break;
+ 	      case MHOD52_SORTTYPE_COMPOSER:
+-		sortkey = ct->letter_composer;
++		sortkey = ct->composer.letter;
+ 		break;
+ 	      }
+ 

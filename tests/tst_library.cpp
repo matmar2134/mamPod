@@ -197,6 +197,8 @@ private Q_SLOTS:
     void uniquePlaylistNames();
     void importsITunesLibrary();
     void importsPlaylistFiles();
+    void playlistPathTransformations();
+    void importsServerPlaylistPaths();
     void cancelsImport();
     void readsVolumeTags_data();
     void readsVolumeTags();
@@ -1843,6 +1845,65 @@ void LibraryTest::importsPlaylistFiles() {
     QCOMPARE(LibraryDatabase::pathKey(localFileUrl(QStringLiteral("file://NAS/share/My%20Music.mp3"))),
              QStringLiteral("//nas/share/my music.mp3"));
 #endif
+}
+
+void LibraryTest::playlistPathTransformations() {
+    const QString path = QStringLiteral("Artist/1-02 - Album/03-04 - Track.FLAC");
+    QCOMPARE(playlistPathVariants(path), (QStringList{
+        QStringLiteral("Artist/1-02 - Album/Track.FLAC"),
+        QStringLiteral("Artist/1-02 - Album/03-04 - Track.m4a"),
+        QStringLiteral("Artist/1-02 - Album/Track.m4a"),
+    }));
+    QVERIFY(playlistPathVariants(QStringLiteral("Artist.flac/Album/03 - Track.m4a")).isEmpty());
+}
+
+void LibraryTest::importsServerPlaylistPaths() {
+    const QDir exportDir(m_tmp.filePath(QStringLiteral("server-playlist/export")));
+    const QString firstRoot = m_tmp.filePath(QStringLiteral("server-playlist/music-a"));
+    const QString secondRoot = m_tmp.filePath(QStringLiteral("server-playlist/music-b"));
+    const QString album = secondRoot + QStringLiteral("/Artist/Album/");
+    QString error;
+    QVERIFY2(makeSong(exportDir.filePath(QStringLiteral("Artist/Album/01-01 - Exact.flac")),
+                      QStringLiteral("flac"), QStringLiteral("Exact"), &error), qPrintable(error));
+    const QList<QPair<QString, QString>> songs{
+        {album + QStringLiteral("Exact.m4a"), QStringLiteral("Transformed exact")},
+        {album + QStringLiteral("Combined.m4a"), QStringLiteral("Combined")},
+        {firstRoot + QStringLiteral("/Other/Combined.m4a"), QStringLiteral("Other combined")},
+        {album + QStringLiteral("Backslash.m4a"), QStringLiteral("Backslash")},
+        {firstRoot + QStringLiteral("/Other/Backslash.m4a"), QStringLiteral("Other backslash")},
+        {album + QStringLiteral("Relative.m4a"), QStringLiteral("Relative")},
+        {firstRoot + QStringLiteral("/Other/Relative.m4a"), QStringLiteral("Other relative")},
+        {firstRoot + QStringLiteral("/Other/01-02 - Extension.m4a"), QStringLiteral("Extension only")},
+        {firstRoot + QStringLiteral("/Other/Prefix.m4a"), QStringLiteral("Prefix only")},
+    };
+    for (const auto& [path, title] : songs)
+        QVERIFY2(makeSong(path, QStringLiteral("aac"), title, &error), qPrintable(error));
+
+    const QString m3u8 = exportDir.filePath(QStringLiteral("Server.m3u8"));
+    const QByteArray playlist = "#EXTM3U\nArtist/Album/01-01 - Exact.flac\nArtist/Album/01-02 - Combined.FLAC\n"
+                                "Artist\\Album\\Backslash.m4a\nArtist/Album/Relative.m4a\nArtist/Album/missing.flac\n";
+    QVERIFY(writeFixture(m3u8, playlist));
+    const QString pls = exportDir.filePath(QStringLiteral("Server PLS.pls"));
+    QVERIFY(writeFixture(pls, "[playlist]\nFile1=Artist/Album/01-02 - Extension.flac\n"
+                              "File2=Artist/Album/01-03 - Prefix.m4a\nNumberOfEntries=2\nVersion=2\n"));
+
+    Library lib(m_tmp.filePath(QStringLiteral("server-playlist/library.sqlite")));
+    QVERIFY(lib.addFolder(firstRoot).ok);
+    QVERIFY(lib.addFolder(secondRoot).ok);
+    lib.session.importPlaylists({m3u8, pls});
+    QVERIFY2(lib.imported.ok, qPrintable(lib.imported.message));
+    QCOMPARE(lib.imported.songsAdded, 1);
+    QCOMPARE(lib.imported.unmatched, QStringList{QStringLiteral("Server.m3u8: Artist/Album/missing.flac")});
+    const Playlist* server = lib.playlist(QStringLiteral("Server"));
+    QVERIFY(server);
+    QCOMPARE(lib.titles(*server), (QStringList{QStringLiteral("Exact"), QStringLiteral("Combined"),
+                                               QStringLiteral("Backslash"), QStringLiteral("Relative")}));
+    const Playlist* serverPls = lib.playlist(QStringLiteral("Server PLS"));
+    QVERIFY(serverPls);
+    QCOMPARE(lib.titles(*serverPls), (QStringList{QStringLiteral("Extension only"), QStringLiteral("Prefix only")}));
+    QFile source(m3u8);
+    QVERIFY(source.open(QIODevice::ReadOnly));
+    QCOMPARE(source.readAll(), playlist);
 }
 
 void LibraryTest::cancelsImport() {

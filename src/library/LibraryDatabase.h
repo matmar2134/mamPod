@@ -97,6 +97,7 @@ public:
     bool deletePlaylist(quint64 id);
     bool addToPlaylist(quint64 id, const QList<quint64>& trackIds, const std::atomic<bool>* cancel = nullptr);
     bool removeFromPlaylist(quint64 id, const QList<quint64>& trackIds);
+    bool removePlaylistEntries(quint64 id, const QSet<int>& trackPositions);
     bool playlistExists(quint64 id) const;
     // Called in the import transaction. The key identifies the source playlist.
     bool replaceImportedPlaylist(const QString& key, const QString& name, const QList<quint64>& trackIds,

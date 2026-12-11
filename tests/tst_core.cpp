@@ -922,13 +922,13 @@ void CoreTest::playlistLifecycle() {
     PlaylistChange create;
     create.kind = PlaylistChange::Kind::Create;
     create.name = QStringLiteral("Road Trip");
-    create.trackIds = {one, two};
+    create.trackIds = {one, two, one};
     ChangeSet set;
     set.playlists << create;
     QVERIFY(s.apply(set).ok);
     const Playlist* pl = s.playlist(QStringLiteral("Road Trip"));
     QVERIFY(pl);
-    QCOMPARE(pl->trackIndexes.size(), 2);
+    QCOMPARE(pl->trackIndexes.size(), 3);
     const quint64 id = pl->id;
 
     auto change = [&](PlaylistChange::Kind kind, QList<quint64> ids = {}, const QString& name = {}) {
@@ -942,6 +942,19 @@ void CoreTest::playlistLifecycle() {
         return s.apply(cs).ok;
     };
     QVERIFY(change(PlaylistChange::Kind::AddTracks, {three}));
+
+    PlaylistChange remove;
+    remove.kind = PlaylistChange::Kind::RemoveTracks;
+    remove.playlistId = id;
+    remove.trackPositions = {2};
+    set.playlists = {remove};
+    QVERIFY(s.apply(set).ok);
+    pl = s.playlist(QStringLiteral("Road Trip"));
+    QVERIFY(pl);
+    QList<quint64> remaining;
+    for (int index : pl->trackIndexes) remaining.append(s.snapshot->tracks[index].id);
+    QCOMPARE(remaining, (QList<quint64>{one, two, three}));
+
     QVERIFY(change(PlaylistChange::Kind::RemoveTracks, {one}));
     QVERIFY(change(PlaylistChange::Kind::Rename, {}, QStringLiteral("Road Trip 2")));
 

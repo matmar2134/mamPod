@@ -113,6 +113,7 @@ private Q_SLOTS:
     void syncPreviewCountsAndSpace();
     void syncsWithFakeIpod();
     void sortsNaturallyAndFilters();
+    void removesDuplicateFromSortedPlaylist();
     void renamesIpodFromDeviceMenu();
     void editsTableCellsAndReopens();
     void keepsSelectionAndRatesWithStars();
@@ -1395,6 +1396,62 @@ void UiTest::syncsWithFakeIpod() {
     QVERIFY(qvariant_cast<ChangeResult>(applied.first().first()).ok);
     window.openPath(dir);
     QTRY_VERIFY(window.statusBar()->currentMessage().endsWith(QStringLiteral("12 plays, 2 skips, 0 ratings")));
+}
+
+void UiTest::removesDuplicateFromSortedPlaylist() {
+    const QString dir = m_tmp.filePath(QStringLiteral("sorted-playlist-removal"));
+    const QString name = QStringLiteral("Repeated Songs");
+    QString error;
+    QVERIFY2(test::createVideoIpod(dir, 4, &error), qPrintable(error));
+    {
+        DeviceSession device;
+        QSignalSpy opened(&device, &DeviceSession::opened);
+        device.open(dir);
+        QCOMPARE(opened.size(), 1);
+        const auto snapshot = opened.first().first().value<SnapshotPtr>();
+        QHash<QString, quint64> ids;
+        for (const Track& track : snapshot->tracks) ids.insert(track.title, track.id);
+
+        ChangeSet set;
+        set.playlists = {{PlaylistChange::Kind::Create, 0, name,
+                          {ids.value(QStringLiteral("Song 4")), ids.value(QStringLiteral("Song 2")),
+                           ids.value(QStringLiteral("Song 3")), ids.value(QStringLiteral("Song 2")),
+                           ids.value(QStringLiteral("Song 1"))}}};
+        QSignalSpy applied(&device, &DeviceSession::changesApplied);
+        device.applyChanges(set, QStringLiteral("Seed playlist"));
+        QCOMPARE(applied.size(), 1);
+        QVERIFY(applied.first().first().value<ChangeResult>().ok);
+    }
+
+    MainWindow window;
+    window.show();
+    window.openPath(dir);
+    QTRY_COMPARE(window.m_playlists->findItems(name, Qt::MatchExactly).size(), 1);
+    window.m_playlists->setCurrentItem(window.m_playlists->findItems(name, Qt::MatchExactly).first());
+    auto* table = window.m_table;
+    auto* proxy = window.m_proxy;
+    table->sortByColumn(TrackTableModel::Title, Qt::AscendingOrder);
+    QCOMPARE(proxy->rowCount(), 5);
+    QCOMPARE(proxy->index(0, TrackTableModel::Title).data().toString(), QStringLiteral("Song 1"));
+
+    window.m_search->setText(QStringLiteral("Song 2"));
+    QCOMPARE(proxy->rowCount(), 2);
+    auto* source = proxy->sourceModel();
+    const QModelIndex selected = proxy->mapFromSource(source->index(3, TrackTableModel::Title));
+    QVERIFY(selected.isValid());
+    QVERIFY(selected.row() != 3);
+    QCOMPARE(selected.data().toString(), QStringLiteral("Song 2"));
+    table->selectRow(selected.row());
+    QTRY_VERIFY(window.m_removeFromPlaylistAction->isEnabled());
+    table->setFocus();
+    QTest::keyClick(table, Qt::Key_Delete);
+
+    QTRY_COMPARE(source->rowCount(), 4);
+    QCOMPARE(proxy->rowCount(), 1);
+    QStringList remaining;
+    for (int row = 0; row < source->rowCount(); ++row)
+        remaining << source->index(row, TrackTableModel::Title).data().toString();
+    QCOMPARE(remaining, (QStringList{"Song 4", "Song 2", "Song 3", "Song 1"}));
 }
 
 void UiTest::sortsNaturallyAndFilters() {

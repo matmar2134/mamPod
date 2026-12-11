@@ -3,6 +3,7 @@
 #include <QHash>
 #include <QList>
 #include <QMetaType>
+#include <QSet>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
@@ -54,8 +55,10 @@ struct PlaylistChange {
     Kind kind = Kind::Create;
     quint64 playlistId = 0;       // ignored for Create
     QString name;                 // Create / Rename / SetRules
-    QList<quint64> trackIds;      // Create / AddTracks / RemoveTracks
+    QList<quint64> trackIds;      // Create / AddTracks / RemoveTracks by song ID
     std::optional<SmartRules> rules;  // Create (smart) / SetRules
+    // RemoveTracks uses these zero-based playlist entries when provided, in place of trackIds.
+    QSet<int> trackPositions;
 };
 
 enum class LosslessTarget { Alac, Aac };

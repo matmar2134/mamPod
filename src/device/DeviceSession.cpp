@@ -1097,8 +1097,18 @@ QList<quint64> DeviceSession::changePlaylists(const QList<PlaylistChange>& chang
                         result->warnings << tr("Songs cannot be removed from a smart playlist.");
                         break;
                     }
-                    for (quint64 id : change.trackIds) {
-                        if (Itdb_Track* t = trackById(id)) itdb_playlist_remove_track(pl, t);
+                    if (change.trackPositions.isEmpty()) {
+                        for (quint64 id : change.trackIds) {
+                            if (Itdb_Track* t = trackById(id)) itdb_playlist_remove_track(pl, t);
+                        }
+                    } else {
+                        int position = 0;
+                        for (GList* member = pl->members; member; ++position) {
+                            GList* next = member->next;
+                            if (change.trackPositions.contains(position))
+                                pl->members = g_list_delete_link(pl->members, member);
+                            member = next;
+                        }
                     }
                 }
                 break;

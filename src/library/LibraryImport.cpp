@@ -239,14 +239,42 @@ QString localFileUrl(const QString& location) {
     return QDir::isAbsolutePath(path) ? path : QString();
 }
 
-QString resolvePlaylistEntry(const QString& location, const QString& directory) {
-    if (location.startsWith(u"file:", Qt::CaseInsensitive)) return localFileUrl(location);
+QStringList resolvePlaylistEntry(const QString& location, const QString& directory, const QStringList& libraryFolders) {
+    if (location.startsWith(u"file:", Qt::CaseInsensitive)) {
+        const QString localPath = localFileUrl(location);
+        if (localPath.isEmpty()) return {};
+        QString normalized = localPath;
+        normalized.replace(u'\\', u'/');
+        if (normalized == localPath) return {localPath};
+        return {localPath, normalized};
+    }
     QString path = location;
     path.replace(u'\\', u'/');
-    if (QDir::isAbsolutePath(path)) return path;
+    if (QDir::isAbsolutePath(path)) return {path};
     static const QRegularExpression scheme(QStringLiteral("^[a-zA-Z][a-zA-Z0-9+.-]*:"));
     if (scheme.match(path).hasMatch()) return {};
-    return QDir(directory).absoluteFilePath(path);
+    QStringList paths{QDir(directory).absoluteFilePath(path)};
+    for (const QString& folder : libraryFolders) {
+        const QString candidate = QDir(folder).absoluteFilePath(path);
+        if (candidate != paths.front()) paths << candidate;
+    }
+    return paths;
+}
+
+QStringList playlistPathVariants(const QString& path) {
+    const auto fileNameStart = path.lastIndexOf(u'/') + 1;
+    const QString name = path.mid(fileNameStart);
+    static const QRegularExpression discTrack(QStringLiteral("^\\d+-\\d+\\s*-\\s*"));
+    const auto prefixLength = discTrack.match(name).capturedLength();
+    const QString directory = path.left(fileNameStart);
+    QStringList variants;
+    if (prefixLength > 0) variants << directory + name.mid(prefixLength);
+    if (name.endsWith(u".flac", Qt::CaseInsensitive)) {
+        const QString converted = name.chopped(5) + QStringLiteral(".m4a");
+        variants << directory + converted;
+        if (prefixLength > 0) variants << directory + converted.mid(prefixLength);
+    }
+    return variants;
 }
 
 bool readPlaylist(const QString& path, const std::atomic<bool>& cancel, QList<PlaylistEntry>& entries, QString& error) {

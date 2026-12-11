@@ -152,6 +152,18 @@ public:
         return m_names.value(fileNameKey(file.fileName()));
     }
 
+    quint64 byPlaylistPathVariant(const QStringList& paths) const {
+        QStringList variants;
+        for (const QString& path : paths) variants << playlistPathVariants(path);
+        for (const QString& variant : variants) {
+            if (const quint64 id = byPath(variant)) return id;
+        }
+        for (const QString& variant : variants) {
+            if (const quint64 id = byFileName(QFileInfo(variant))) return id;
+        }
+        return 0;
+    }
+
     quint64 byDisplayTitle(const QString& title) const {
         return m_titles.value(title.simplified().toCaseFolded());
     }
@@ -430,6 +442,7 @@ void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
             if (mapped) ok = m_db->setPlaylistRules(id, rules);
         }
     } else {
+        const QStringList libraryFolders = m_db->folders();
         for (const QString& path : paths) {
             if (m_cancel || !ok) break;
             const QFileInfo playlist(path);
@@ -446,17 +459,24 @@ void LibrarySession::importFiles(const QStringList& paths, bool itunes) {
             const QString directory = playlist.absolutePath();
             for (int i = 0; i < total && !m_cancel; ++i) {
                 const auto& entry = entries[i];
-                const QString resolved = resolvePlaylistEntry(entry.location, directory);
+                const QStringList candidates = resolvePlaylistEntry(entry.location, directory, libraryFolders);
                 quint64 id = 0;
-                if (!resolved.isEmpty()) {
-                    id = songs.byPath(resolved);
-                    const QFileInfo file(resolved);
-                    if (!id && file.isFile() && !songs.add(file, id)) {
+                for (const QString& candidate : candidates) {
+                    id = songs.byPath(candidate);
+                    if (id) break;
+                    const QFileInfo file(candidate);
+                    if (file.isFile() && !songs.add(file, id)) {
                         ok = false;
                         break;
                     }
-                    if (!id) id = songs.byFileName(file);
+                    if (id) break;
                 }
+                if (!ok) break;
+                for (const QString& candidate : candidates) {
+                    if (id) break;
+                    id = songs.byFileName(QFileInfo(candidate));
+                }
+                if (!id) id = songs.byPlaylistPathVariant(candidates);
                 if (!id) id = songs.byDisplayTitle(entry.title);
                 if (id) ids << id;
                 else result.unmatched << QStringLiteral("%1: %2").arg(playlist.fileName(), entry.location);

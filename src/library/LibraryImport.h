@@ -4,6 +4,7 @@
 
 #include <QList>
 #include <QString>
+#include <QStringList>
 
 #include <atomic>
 #include <functional>
@@ -46,6 +47,7 @@ struct PlaylistEntry {
 
 bool readPlaylist(const QString& path, const std::atomic<bool>& cancel, QList<PlaylistEntry>& entries, QString& error);
 QString localFileUrl(const QString& location);
-QString resolvePlaylistEntry(const QString& location, const QString& directory);
+QStringList resolvePlaylistEntry(const QString& location, const QString& directory, const QStringList& libraryFolders);
+QStringList playlistPathVariants(const QString& path);
 
 }  // namespace mampod

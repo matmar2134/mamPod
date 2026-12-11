@@ -24,6 +24,7 @@
 #include <QImage>
 #include <QThread>
 #include <QTemporaryDir>
+#include <QtEndian>
 #include <QtTest>
 
 #include <gdk-pixbuf/gdk-pixbuf.h>
@@ -215,6 +216,7 @@ private Q_SLOTS:
     void cleanup();
 
     void opensVideoIpod();
+    void browseIndexesMatchJumpTables();
     void renamesIpodAndRetainsBackups();
     void sysInfoValuesAreParsed();
     void transcoderKnowsFormats();
@@ -294,6 +296,133 @@ void CoreTest::opensVideoIpod() {
     QVERIFY2(s.snapshot->device.canWrite, qPrintable(s.snapshot->device.writeBlocker));
     QVERIFY(!s.snapshot->device.isDrive);
     QCOMPARE(s.snapshot->playlists.first().kind, Playlist::Kind::Master);
+}
+
+void CoreTest::browseIndexesMatchJumpTables() {
+    const QString dir = freshDir(QStringLiteral("browse-indexes"));
+    QString error;
+    QVERIFY2(test::createClassicIpodWithArtwork(dir, 0, &error), qPrintable(error));
+    const QByteArray sysinfo = test::classicSysInfoXml();
+    auto db = parseArtworkFixture(dir, sysinfo);
+    QVERIFY(db);
+
+    const QStringList names = {QStringLiteral("zebra"), QStringLiteral("  \"\U0001D468pricot"), QStringLiteral("9 Lives"),
+                               QStringLiteral("tHe Banana"), QStringLiteral("apple"), QStringLiteral("\u00c9clair"),
+                               QStringLiteral("early"), QStringLiteral("A Cherry"), QStringLiteral("An Avocado"),
+                               QStringLiteral("Cedar"), QStringLiteral("A\u0301lpha"), QStringLiteral("!Comet"),
+                               QStringLiteral("Fable")};
+    for (qsizetype i = 0; i < names.size(); ++i) {
+        const QByteArray name = names[i].toUtf8();
+        auto* track = itdb_track_new();
+        track->title = g_strdup(name.constData());
+        track->album = g_strdup(i == 12 ? "tHe Banana" : name.constData());
+        track->artist = g_strdup(name.constData());
+        track->composer = g_strdup(name.constData());
+        track->genre = g_strdup(i == 9 ? "The Delta" : name.constData());
+        track->mediatype = ITDB_MEDIATYPE_AUDIO;
+        if (i == 9) {
+            track->sort_title = g_strdup("The Delta");
+            track->sort_album = g_strdup("The Delta");
+            track->sort_artist = g_strdup("The Delta");
+            track->sort_composer = g_strdup("The Delta");
+        } else if (i == 12) {
+            track->sort_album = g_strdup("Banana");
+            track->track_nr = 1;
+        } else if (i == 3) {
+            track->sort_album = g_strdup("");
+            track->track_nr = 2;
+        }
+        itdb_track_add(db.get(), track, -1);
+        itdb_playlist_add_track(itdb_playlist_mpl(db.get()), track, -1);
+    }
+    QVERIFY(itdb_write(db.get(), nullptr));
+
+    // Read MHODs directly: libgpod's parser ignores the saved browse indexes.
+    QFile file(QDir(dir).filePath(QStringLiteral("iPod_Control/iTunes/iTunesDB")));
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray bytes = file.readAll();
+    QVERIFY(bytes.size() >= 24);
+    QCOMPARE(bytes.first(4), QByteArray("mhbd"));
+    const auto read32 = [](QByteArrayView data, qsizetype offset) {
+        return qFromLittleEndian<quint32>(data.data() + offset);
+    };
+    QByteArrayView playlists;
+    for (qsizetype pos = read32(bytes, 4); pos + 16 <= bytes.size();) {
+        QCOMPARE(bytes.sliced(pos, 4), QByteArray("mhsd"));
+        const qsizetype header = read32(bytes, pos + 4);
+        const qsizetype length = read32(bytes, pos + 8);
+        QVERIFY(header >= 16 && length >= header && length <= bytes.size() - pos);
+        if (read32(bytes, pos + 12) == 2) {
+            playlists = QByteArrayView(bytes).sliced(pos + header, length - header);
+            break;
+        }
+        pos += length;
+    }
+    QVERIFY(playlists.size() >= 12);
+    QCOMPARE(playlists.first(4), QByteArrayView("mhlp"));
+    const qsizetype master = read32(playlists, 4);
+    QVERIFY(master >= 12 && master <= playlists.size() - 24);
+    QCOMPARE(playlists.sliced(master, 4), QByteArrayView("mhyp"));
+    QCOMPARE(playlists[master + 20], char(1));  // Master playlist.
+    QMap<quint32, QByteArrayView> indexes, jumpTables;
+    qsizetype pos = master + read32(playlists, master + 4);
+    const quint32 mhodCount = read32(playlists, master + 12);
+    for (quint32 i = 0; i < mhodCount; ++i) {
+        QVERIFY(pos <= playlists.size() - 24);
+        QCOMPARE(playlists.sliced(pos, 4), QByteArrayView("mhod"));
+        const qsizetype length = read32(playlists, pos + 8);
+        QVERIFY(length >= 24 && length <= playlists.size() - pos);
+        const auto mhod = playlists.sliced(pos, length);
+        const quint32 type = read32(mhod, 12);
+        if (type == 52 || type == 53) {
+            QVERIFY(length >= (type == 52 ? 72 : 40));
+            auto& records = type == 52 ? indexes : jumpTables;
+            const quint32 sortType = read32(mhod, 24);
+            QVERIFY(!records.contains(sortType));
+            records.insert(sortType, mhod);
+        }
+        pos += length;
+    }
+
+    struct BrowseOrder {
+        quint32 sortType;
+        QList<quint32> tracks;
+        QByteArray initials;
+    };
+    const QList<quint32> namedOrder = {10, 4, 1, 8, 3, 7, 11, 6, 5, 12, 9, 0, 2};
+    const BrowseOrder orders[] = {
+        {4, {10, 4, 1, 8, 12, 3, 7, 11, 6, 5, 9, 0, 2}, "AAAABBCCEETZ0"}, // Album
+        {3, namedOrder, "AAAABCCEEFTZ0"}, // Title
+        {5, namedOrder, "AAAABCCEEFTZ0"}, // Artist
+        {7, {7, 10, 8, 4, 1, 11, 6, 5, 12, 3, 9, 0, 2}, "AAAAACEEFTTZ0"}, // Genre
+        {18, namedOrder, "AAAABCCEEFTZ0"}, // Composer
+    };
+    for (const auto& order : orders) {
+        QVERIFY(indexes.contains(order.sortType) && jumpTables.contains(order.sortType));
+        const auto index = indexes.value(order.sortType);
+        QCOMPARE(index.size(), 72 + 4 * names.size());
+        QCOMPARE(read32(index, 28), quint32(names.size()));
+        QList<quint32> actual;
+        for (qsizetype i = 0; i < names.size(); ++i)
+            actual.append(read32(index, 72 + 4 * i));
+        QCOMPARE(actual, order.tracks);
+
+        const auto jump = jumpTables.value(order.sortType);
+        quint32 section = 0;
+        for (qsizetype start = 0; start < order.initials.size();) {
+            qsizetype end = start + 1;
+            while (end < order.initials.size() && order.initials[end] == order.initials[start])
+                ++end;
+            const qsizetype offset = 40 + 12 * section++;
+            QVERIFY(offset + 12 <= jump.size());
+            QCOMPARE(qFromLittleEndian<quint16>(jump.data() + offset), quint16(order.initials[start]));
+            QCOMPARE(read32(jump, offset + 4), quint32(start));
+            QCOMPARE(read32(jump, offset + 8), quint32(end - start));
+            start = end;
+        }
+        QCOMPARE(read32(jump, 28), section);
+        QCOMPARE(jump.size(), 40 + 12 * section);
+    }
 }
 
 void CoreTest::renamesIpodAndRetainsBackups() {

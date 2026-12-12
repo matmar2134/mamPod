@@ -177,6 +177,7 @@ private Q_SLOTS:
     void artworkEdits();
     void migratesAndChecksArtworkFromV6();
     void playlistsAndRemoval();
+    void removesSelectedPlaylistEntries();
     void keptAcrossRestarts();
     void syncPlans();
     void playlistAdoptionRequiresOverlap();
@@ -816,6 +817,49 @@ void LibraryTest::playlistsAndRemoval() {
     set.playlists << del;
     QVERIFY(lib.apply(set).ok);
     QVERIFY(!lib.playlist(QStringLiteral("Long Trip")));
+}
+
+void LibraryTest::removesSelectedPlaylistEntries() {
+    const QString path = m_tmp.filePath(QStringLiteral("playlist-entries/library.sqlite"));
+    quint64 one, two, three;
+    {
+        LibraryDatabase db;
+        QString error;
+        QVERIFY2(db.open(path, &error), qPrintable(error));
+        const auto insert = [&](const QString& title) {
+            AudioTags tags;
+            tags.title = title;
+            return db.insertTrack(m_tmp.filePath(title + QStringLiteral(".mp3")), 0, 0, tags);
+        };
+        one = insert(QStringLiteral("One"));
+        two = insert(QStringLiteral("Two"));
+        three = insert(QStringLiteral("Three"));
+        QVERIFY(one && two && three);
+    }
+    Library lib(path);
+    const QString name = QStringLiteral("Repeated Songs");
+    ChangeSet set;
+    set.playlists = {{PlaylistChange::Kind::Create, 0, name, {one, two, one, three, one}}};
+    QVERIFY(lib.apply(set).ok);
+    const Playlist* playlist = lib.playlist(name);
+    QVERIFY(playlist);
+
+    PlaylistChange remove;
+    remove.kind = PlaylistChange::Kind::RemoveTracks;
+    remove.playlistId = playlist->id;
+    remove.trackPositions = {2};
+    set.playlists = {remove};
+    QVERIFY(lib.apply(set).ok);
+    QCOMPARE(lib.titles(*lib.playlist(name)), (QStringList{"One", "Two", "Three", "One"}));
+
+    // Appending and removing multiple entries still works across the gap left by the first removal.
+    set.playlists = {{PlaylistChange::Kind::AddTracks, remove.playlistId, {}, {two}}};
+    QVERIFY(lib.apply(set).ok);
+    remove.trackPositions = {0, 3};
+    set.playlists = {remove};
+    QVERIFY(lib.apply(set).ok);
+    QCOMPARE(lib.titles(*lib.playlist(name)), (QStringList{"Two", "Three", "Two"}));
+    QVERIFY(lib.find(QStringLiteral("One")));
 }
 
 void LibraryTest::keptAcrossRestarts() {

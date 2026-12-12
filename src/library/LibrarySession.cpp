@@ -1208,7 +1208,10 @@ void LibrarySession::applyChanges(const ChangeSet& changes, const QString& descr
                     ok = m_db->addToPlaylist(change.playlistId, change.trackIds);
                 break;
             case PlaylistChange::Kind::RemoveTracks:
-                ok = m_db->removeFromPlaylist(change.playlistId, change.trackIds);
+                if (change.trackPositions.isEmpty())
+                    ok = m_db->removeFromPlaylist(change.playlistId, change.trackIds);
+                else
+                    ok = m_db->removePlaylistEntries(change.playlistId, change.trackPositions);
                 break;
             }
             if (!ok) break;

@@ -964,6 +964,40 @@ bool LibraryDatabase::removeFromPlaylist(quint64 id, const QList<quint64>& track
     return true;
 }
 
+bool LibraryDatabase::removePlaylistEntries(quint64 id, const QSet<int>& trackPositions) {
+    QSqlDatabase db = QSqlDatabase::database(m_connection);
+    QList<qint64> entries;
+    {
+        // Stored positions can have gaps after deletions. Count rows in the same order as the snapshot.
+        QSqlQuery q(db);
+        q.setForwardOnly(true);
+        q.prepare(QStringLiteral("SELECT rowid FROM playlist_items WHERE playlist_id = ? ORDER BY position, rowid"));
+        q.addBindValue(id);
+        if (!q.exec()) {
+            m_lastError = q.lastError().text();
+            return false;
+        }
+        for (int position = 0; q.next(); ++position) {
+            if (trackPositions.contains(position)) entries.append(q.value(0).toLongLong());
+        }
+        if (q.lastError().isValid()) {
+            m_lastError = q.lastError().text();
+            return false;
+        }
+    }
+
+    QSqlQuery q(db);
+    q.prepare(QStringLiteral("DELETE FROM playlist_items WHERE rowid = ?"));
+    for (qint64 entry : entries) {
+        q.addBindValue(entry);
+        if (!q.exec()) {
+            m_lastError = q.lastError().text();
+            return false;
+        }
+    }
+    return true;
+}
+
 IpodSnapshot LibraryDatabase::snapshot() const {
     IpodSnapshot s;
     s.device.name = QStringLiteral("Library");
@@ -1022,7 +1056,8 @@ IpodSnapshot LibraryDatabase::snapshot() const {
     {
         QSqlQuery q(db);
         q.setForwardOnly(true);
-        if (q.exec(QStringLiteral("SELECT playlist_id, track_id FROM playlist_items ORDER BY playlist_id, position"))) {
+        if (q.exec(QStringLiteral("SELECT playlist_id, track_id FROM playlist_items "
+                                  "ORDER BY playlist_id, position, rowid"))) {
             while (q.next()) {
                 const int p = playlistIndex.value(q.value(0).toULongLong(), -1);
                 const int t = indexById.value(q.value(1).toULongLong(), -1);

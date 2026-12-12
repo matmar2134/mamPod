@@ -2755,15 +2755,20 @@ void MainWindow::addSelectionToPlaylist(quint64 playlistId) {
 
 void MainWindow::removeSelectionFromPlaylist() {
     const Playlist* pl = currentPlaylist();
-    const QVector<Track> tracks = selectedTracks();
-    if (!pl || !pl->isEditable() || tracks.isEmpty()) return;
+    if (!pl || !pl->isEditable()) return;
     PlaylistChange change;
     change.kind = PlaylistChange::Kind::RemoveTracks;
     change.playlistId = pl->id;
-    change.trackIds = ids(tracks);
+    // The source model lists every entry in playlist order, including repeat occurrences.
+    for (const QModelIndex& row : m_table->selectionModel()->selectedRows()) {
+        const QModelIndex source = m_proxy->mapToSource(row);
+        if (source.isValid()) change.trackPositions.insert(source.row());
+    }
+    if (change.trackPositions.isEmpty()) return;
+    const auto count = static_cast<int>(change.trackPositions.size());
     ChangeSet set;
     set.playlists << change;
-    apply(set, tr("Remove %1 from “%2”").arg(songs(static_cast<int>(tracks.size())), pl->name));
+    apply(set, tr("Remove %1 from “%2”").arg(songs(count), pl->name));
 }
 
 // --- Exporting ---------------------------------------------------------------

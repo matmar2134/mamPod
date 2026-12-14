@@ -74,6 +74,7 @@ set(MAMPOD_PLATFORM_SOURCES
   $<IF:$<PLATFORM_ID:Windows>,src/device/SysInfoReader_win.cpp,src/device/SysInfoReader_stub.cpp>
   $<IF:$<PLATFORM_ID:Windows>,src/device/Ejector_win.cpp,src/device/Ejector_stub.cpp>
   $<IF:$<PLATFORM_ID:Windows>,src/device/MacIpodDetector_win.cpp,src/device/MacIpodDetector_stub.cpp>
+  $<IF:$<PLATFORM_ID:Windows>,src/device/SpeechSynthesizer_win.cpp,src/device/SpeechSynthesizer_stub.cpp>
 )
 
 # --- Core: device access, library data, media (no UI) -------------------------
@@ -91,6 +92,9 @@ add_library(mampod_core STATIC
   src/device/IpodDatabase.cpp
   src/device/IpodDatabase.h
   src/device/MacIpodDetector.h
+  src/device/ShuffleDatabase.cpp
+  src/device/ShuffleDatabase.h
+  src/device/SpeechSynthesizer.h
   src/device/SysInfoReader.cpp
   src/device/SysInfoReader.h
   src/library/Exporter.cpp
@@ -142,7 +146,7 @@ target_link_libraries(mampod_core PRIVATE PkgConfig::CHROMAPRINT)
 set_source_files_properties(src/library/AcoustIdLookup.cpp PROPERTIES
   COMPILE_DEFINITIONS "MAMPOD_ACOUSTID_KEY=\"${MAMPOD_ACOUSTID_KEY}\"")
 if(WIN32)
-  target_link_libraries(mampod_core PUBLIC setupapi cfgmgr32)
+  target_link_libraries(mampod_core PUBLIC setupapi cfgmgr32 sapi ole32)
 endif()
 
 # --- UI (a library so the tests can drive it too) ------------------------------

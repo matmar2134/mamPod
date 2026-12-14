@@ -76,6 +76,7 @@ The changes mamPod needs in libgpod are numbered patch files in [`patches/libgpo
 | `0008-on-the-go-playlist-names` | Gives newly imported playlists distinct names such as `On-The-Go 1`, skipping names that saved playlists already use |
 | `0009-incremental-artwork-write` | Appends new album thumbnails and compacts when dead space exceeds 25% or 8 MiB |
 | `0010-library-browse-order` | Sorts the browse indexes case-insensitively and keeps each click-wheel jump section contiguous |
+| `0011-shuffle-itunessd` | iPod shuffle (3rd/4th gen): reads every song's plays from `iTunesStats`, not just the first song's. Types Apple Lossless songs as AAC in `iTunesSD`, not MP3. Keeps the format version, volume limit and VoiceOver setting already in the `iTunesSD` header. |
 
 These are candidates to send upstream to the Strawberry libgpod fork.
 

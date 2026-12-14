@@ -734,6 +734,15 @@ void MainWindow::buildUi() {
         preferences.addOptions.setSoundCheck = enabled;
         preferences.save();
     });
+    connect(m_summaryPage, &DeviceSummaryPage::voiceOverChanged, this, [this](bool enabled) {
+        const SnapshotPtr ipod = m_deviceSnapshot;
+        if (!ipod) return;
+        ChangeSet changes;
+        changes.voiceOver = enabled;
+        const bool started = applyTo(ipod, changes, enabled ? tr("Turning on VoiceOver…") : tr("Turning off VoiceOver…"));
+        // Show the iPod's actual setting again when nothing was changed.
+        if (!started && m_deviceSnapshot) m_summaryPage->setDevice(*m_deviceSnapshot);
+    });
     splitter->setStretchFactor(1, 1);
     splitter->setSizes({270, 1050});
 
@@ -2189,7 +2198,8 @@ bool MainWindow::applyTo(const SnapshotPtr& target, const ChangeSet& changes, co
         changes.deleteTracks.contains(m_player->currentTrackId())) m_player->stop();
 
     m_deviceCoverEdits = artworkEdits();
-    beginBusy(description, !changes.addFiles.isEmpty());
+    // Recording VoiceOver names for a whole shuffle can take a while.
+    beginBusy(description, !changes.addFiles.isEmpty() || changes.voiceOver.value_or(false));
     m_saveTimer.start();
     if (!changes.addFiles.isEmpty()) {
         QMetaObject::invokeMethod(m_library, [library = m_library, session = m_session,

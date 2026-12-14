@@ -115,6 +115,7 @@ private Q_SLOTS:
     void sortsNaturallyAndFilters();
     void removesDuplicateFromSortedPlaylist();
     void renamesIpodFromDeviceMenu();
+    void summaryOffersVoiceOverForShuffle();
     void editsTableCellsAndReopens();
     void keepsSelectionAndRatesWithStars();
     void blocksTableEditsForReadOnlySnapshot();
@@ -2634,6 +2635,45 @@ void UiTest::dragShowsASmallLabel() {
     QVERIFY(size.height() < 60);
     // Rounded corners: the corner pixel is see-through.
     QCOMPARE(pixmap.toImage().pixelColor(0, 0).alpha(), 0);
+}
+
+void UiTest::summaryOffersVoiceOverForShuffle() {
+    QAction sync(QStringLiteral("Sync")), settings(QStringLiteral("Settings")), eject(QStringLiteral("Eject"));
+    DeviceSummaryPage page(&sync, &settings, &eject, {}, {});
+    page.resize(700, 900);
+    page.show();
+    QCheckBox* voiceOver = nullptr;
+    for (auto* box : page.findChildren<QCheckBox*>())
+        if (box->text() == QStringLiteral("Enable VoiceOver")) voiceOver = box;
+    QVERIFY(voiceOver);
+    QSignalSpy changed(&page, &DeviceSummaryPage::voiceOverChanged);
+
+    IpodSnapshot ipod;
+    ipod.device.generation = QStringLiteral("iPod Shuffle (4th Gen.)");
+    ipod.device.shuffleGeneration = 4;
+    ipod.device.voiceOver = true;
+    ipod.device.canWrite = true;
+    page.setDevice(ipod);
+    QVERIFY(voiceOver->isVisible());
+    QVERIFY(voiceOver->isChecked());
+    QVERIFY(voiceOver->isEnabled());
+    QVERIFY(changed.isEmpty());  // showing the iPod's setting is not a change
+    voiceOver->click();
+    QCOMPARE(changed.size(), 1);
+    QCOMPARE(changed.first().first().toBool(), false);
+
+    ipod.device.canWrite = false;
+    page.setDevice(ipod);
+    QVERIFY(!voiceOver->isEnabled());
+    QVERIFY(voiceOver->isChecked());
+
+    // Older shuffles and other iPods have no VoiceOver.
+    ipod.device.shuffleGeneration = 2;
+    page.setDevice(ipod);
+    QVERIFY(!voiceOver->isVisible());
+    ipod.device.shuffleGeneration = 0;
+    page.setDevice(ipod);
+    QVERIFY(!voiceOver->isVisible());
 }
 
 #include "tst_ui.moc"

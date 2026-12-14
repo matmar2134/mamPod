@@ -1,0 +1,76 @@
+diff --git a/src/itdb_itunesdb.c b/src/itdb_itunesdb.c
+index 9436998..74c150c 100644
+--- a/src/itdb_itunesdb.c
++++ b/src/itdb_itunesdb.c
+@@ -1116,6 +1116,9 @@ static gboolean itunesstats_read (FImport *fimp, FContents *cts)
+ 		     * the same as the unknown fields in the old format.
+ 		     * I have only seen zeros in those spots so far so I'm
+ 		     * ignoring them for now. */
++
++		    /* Without this every song got the first song's plays. */
++		    seek += entry_length;
+ 	    }
+     }
+     fimp->playcounts = g_list_reverse(playcounts);
+@@ -6484,7 +6487,10 @@ static guint convert_filetype (gchar *filetype)
+ 	/* Type 0x01 Default value */
+ 	/* gchar *mp3_desc[] = {"MPEG", "MP3", "mpeg", "mp3", NULL}; */
+ 	/* Type 0x02 */
+-	gchar *mp4_desc[] = {"AAC", "MP4", "M4A", "aac", "mp4", "m4a", NULL};
++	/* Apple Lossless is stored in an MP4 container too ("Apple
++	 * Lossless audio file"); typed as MP3 the shuffle cannot play it. */
++	gchar *mp4_desc[] = {"AAC", "MP4", "M4A", "aac", "mp4", "m4a",
++			     "Lossless", "ALAC", "alac", NULL};
+ 	/* Type 0x04 */
+ 	gchar *wav_desc[] = {"WAV", "wav", NULL};
+ 
+@@ -6788,22 +6794,42 @@ static gboolean write_bdhs (FExport *fexp)
+ 	g_return_val_if_fail (fexp->itdb, FALSE);
+ 	g_return_val_if_fail (fexp->wcontents, FALSE);
+ 
++	guchar old[64];
++	gboolean keep = FALSE;
++	FILE *existing;
++
+ 	cts = fexp->wcontents;
+ 	bdhs_seek = cts->pos;
+ 	trackcnt = itdb_tracks_number (fexp->itdb);
+ 
++	/* Keep the settings iTunes (or the iPod) stored in the current
++	 * header: its format version, the volume limit and whether
++	 * VoiceOver is on. Defaults are used for a new iTunesSD. */
++	existing = g_fopen (cts->filename, "rb");
++	if (existing) {
++	    keep = fread (old, 1, sizeof (old), existing) == sizeof (old)
++		&& memcmp (old, "bdhs", 4) == 0;
++	    fclose (existing);
++	}
++
+ 	put_header (cts, "bdhs");
+-	put32lint (cts, 0x02000003); /* Unknown */
++	if (keep)
++	    put_data (cts, (gchar *)old + 4, 4); /* Format version */
++	else
++	    put32lint (cts, 0x02000003); /* Format version */
+ 	put32lint (cts, -1); /* Length of header to be added later*/
+ 	put32lint (cts, trackcnt); /* Number of tracks */
+ 	put32_n0 (cts, 1); /* Number of nonempty playlists to be written later
+ 			      in write_hphs see the note below! */
+-	put32_n0 (cts, 2); /* Unknown */
+-	/* TODO: Parse the max volume */
+-	put8int (cts, 0); /* Limit max volume currently ignored and set to off */
+-	/* TODO: Find another source of the voiceover option */
+-	put8int (cts, 1); /* Voiceover currently ignored and set to on */
+-	put16_n0 (cts, 1); /* Unknown */
++	if (keep) {
++	    /* Unknown (8 bytes), volume limit, VoiceOver, unknown (2 bytes) */
++	    put_data (cts, (gchar *)old + 20, 12);
++	} else {
++	    put32_n0 (cts, 2); /* Unknown */
++	    put8int (cts, 0); /* No volume limit */
++	    put8int (cts, 1); /* VoiceOver on, as on a new iPod */
++	    put16_n0 (cts, 1); /* Unknown */
++	}
+ 
+ 	/* NOTE: If the bdhs header changes the offsets of these fields may change
+ 	   make sure you correct the field offset in their respective tags */

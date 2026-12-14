@@ -11,6 +11,7 @@
 #include <QString>
 
 #include <atomic>
+#include <optional>
 
 struct _Itdb_iTunesDB;
 struct _Itdb_Track;
@@ -119,6 +120,10 @@ private:
                             const QList<std::optional<double>>& volumeGains = {});
     bool writeDatabase(ChangeResult* result, const QStringList& copiedFiles = {},
                        const QStringList& retiredFiles = {});
+    // After the database (and iTunesSD) is written to a 3rd/4th gen iPod
+    // shuffle: applies a VoiceOver change and speaks new song and playlist
+    // names. Problems become warnings; the write itself has succeeded.
+    void finishShuffleWrite(ChangeResult* result);
     QList<quint64> changePlaylists(const QList<PlaylistChange>& changes, ChangeResult* result);
     int removeTracksWithoutFiles();
     int addFilesInPlace(const QStringList& files, ChangeResult* result);
@@ -128,6 +133,7 @@ private:
     QHash<QString, QString> m_extended;
     QHash<quint64, _Itdb_Track*> m_tracks;
     SnapshotPtr m_snapshot;
+    std::optional<bool> m_pendingVoiceOver;  // to set after the next write
     std::atomic<bool> m_cancel{false};
 };
 

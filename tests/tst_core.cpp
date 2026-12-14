@@ -8,6 +8,8 @@
 #include "device/DeviceSession.h"
 #include "device/DeviceInfoCache.h"
 #include "device/IpodDatabase.h"
+#include "device/ShuffleDatabase.h"
+#include "device/SpeechSynthesizer.h"
 #include "device/SysInfoReader.h"
 #include "library/Exporter.h"
 #include "media/ConversionCache.h"
@@ -159,6 +161,61 @@ QByteArray onTheGoFile(const QList<quint32>& trackIndexes) {
 
 using TestDatabase = std::unique_ptr<Itdb_iTunesDB, decltype(&itdb_free)>;
 
+// The parts of a 3rd/4th gen iPod shuffle's iTunesSD that the tests check.
+struct ShuffleSd {
+    quint32 version = 0;
+    quint8 volumeLimit = 0;
+    quint8 voiceOver = 0;
+    quint32 tracks = 0;
+    QList<quint32> fileTypes;
+    QStringList paths;
+    QList<quint64> ids;
+    QList<quint32> playlistTypes;
+    QList<QList<quint32>> playlists;  // track indexes
+};
+
+ShuffleSd readShuffleSd(const QString& dir) {
+    ShuffleSd sd;
+    QFile file(QDir(dir).filePath(QStringLiteral("iPod_Control/iTunes/iTunesSD")));
+    if (!file.open(QIODevice::ReadOnly)) return sd;
+    const QByteArray d = file.readAll();
+    const auto u32 = [&d](qsizetype at) { return qFromLittleEndian<quint32>(d.constData() + at); };
+    if (!d.startsWith("bdhs") || d.size() < 64) return sd;
+    sd.version = u32(4);
+    sd.tracks = u32(12);
+    sd.volumeLimit = quint8(d[28]);
+    sd.voiceOver = quint8(d[29]);
+    const quint32 trackHeader = u32(36);
+    for (quint32 i = 0; i < u32(trackHeader + 8); ++i) {
+        const quint32 at = u32(trackHeader + 20 + 4 * i);
+        sd.fileTypes << u32(at + 20);
+        sd.paths << QString::fromUtf8(d.mid(at + 24, 256).constData());
+        sd.ids << qFromLittleEndian<quint64>(d.constData() + at + 328);
+    }
+    const quint32 playlistHeader = u32(40);
+    const quint16 playlists = qFromLittleEndian<quint16>(d.constData() + playlistHeader + 8);
+    for (quint32 i = 0; i < playlists; ++i) {
+        const quint32 at = u32(playlistHeader + 20 + 4 * i);
+        sd.playlistTypes << u32(at + 24);
+        QList<quint32> members;
+        for (quint32 m = 0; m < u32(at + 8); ++m) members << u32(at + 44 + 4 * m);
+        sd.playlists << members;
+    }
+    return sd;
+}
+
+// An iTunesStats file as the 3rd/4th gen shuffle writes it: `plays[i]`
+// plays for the i-th song in iTunesSD.
+QByteArray itunesStatsFile(const QList<quint32>& plays) {
+    QByteArray data;
+    QDataStream s(&data, QIODevice::WriteOnly);
+    s.setByteOrder(QDataStream::LittleEndian);
+    s << quint32(plays.size()) << quint32(0);
+    for (quint32 p : plays) s << quint32(32) << quint32(0) << p << quint32(p ? 0xd7670daa : 0) << quint32(0)
+                              << quint32(0) << quint32(0) << quint32(0);
+    return data;
+}
+
 TestDatabase parseArtworkFixture(const QString& dir, const QByteArray& sysinfo) {
     return {itdb_parse_with_sysinfo_extended(dir.toUtf8().constData(), sysinfo.constData(), nullptr), itdb_free};
 }
@@ -247,6 +304,9 @@ private Q_SLOTS:
     void convertsSeveralSongsAtOnce();
     void resolvesProcessingThreads();
     void songsAlreadyOnTheIpodGoIntoThePlaylist();
+    void shuffleWritesItunesSd();
+    void shuffleSpeakableFiles();
+    void shuffleVoiceOver();
 
 private:
     QString freshDir(const QString& name);
@@ -503,6 +563,18 @@ void CoreTest::transcoderKnowsFormats() {
     QCOMPARE(decision(QStringLiteral("a.ogg")).target, AudioTarget::Aac);
     QCOMPARE(decision(QStringLiteral("a.ogg")).bitrateKbps, 256);
     QCOMPARE(decision(QStringLiteral("a.ogg")).losslessAacBitrateKbps, 0);
+
+    // iPod shuffle: AIFF has no iTunesSD type, and the 1st/2nd gen can't
+    // play Apple Lossless.
+    options = AddOptions();
+    options.aiffSupported = false;
+    QCOMPARE(decision(QStringLiteral("a.aiff")).target, AudioTarget::Alac);
+    QCOMPARE(decision(QStringLiteral("a.wav")).target, AudioTarget::Copy);
+    options.alacSupported = false;
+    QCOMPARE(decision(QStringLiteral("a.m4a"), alac).target, AudioTarget::Aac);
+    QCOMPARE(decision(QStringLiteral("a.flac")).target, AudioTarget::Aac);
+    QCOMPARE(decision(QStringLiteral("a.aiff")).target, AudioTarget::Aac);
+    QCOMPARE(decision(QStringLiteral("a.m4a"), aac).target, AudioTarget::Copy);
 }
 
 void CoreTest::mediaFilesSurviveFailedDatabaseWrite() {
@@ -1678,6 +1750,193 @@ void CoreTest::conversionsAreCached() {
     QVERIFY2(s.apply(add).ok, qPrintable(s.result.message));  // added again, from the cache
     QCOMPARE(s.snapshot->tracks.size(), 2);
     QCOMPARE(QDir(ConversionCache::directory()).entryList(QDir::Files).size(), 1);
+}
+
+void CoreTest::shuffleWritesItunesSd() {
+    const QString dir = freshDir(QStringLiteral("shuffle"));
+    QString error;
+    QVERIFY2(test::createShuffleIpod(dir, 3, &error), qPrintable(error));
+    QVERIFY(readShuffleSd(dir).tracks == 3);
+    {
+        // One song in Apple Lossless.
+        TestDatabase db(itdb_parse(dir.toUtf8().constData(), nullptr), itdb_free);
+        QVERIFY(db);
+        auto* first = static_cast<Itdb_Track*>(db->tracks->data);
+        g_free(first->filetype);
+        first->filetype = g_strdup("Apple Lossless audio file");
+        QVERIFY(itdb_write(db.get(), nullptr));
+    }
+    // As iTunes leaves it: its own format version, a volume limit and
+    // VoiceOver off. Plays recorded on the shuffle are in iTunesStats.
+    const QString sdPath = QDir(dir).filePath(QStringLiteral("iPod_Control/iTunes/iTunesSD"));
+    {
+        QFile sd(sdPath);
+        QVERIFY(sd.open(QIODevice::ReadWrite));
+        QVERIFY(sd.seek(4));
+        sd.write(QByteArray::fromHex("01000102"));
+        QVERIFY(sd.seek(28));
+        sd.write(QByteArray::fromHex("2000"));
+    }
+    const QString stats = QDir(dir).filePath(QStringLiteral("iPod_Control/iTunes/iTunesStats"));
+    QVERIFY(writeFile(stats, itunesStatsFile({2, 0, 1})));
+
+    Session s(dir);
+    QVERIFY2(s.snapshot, qPrintable(s.error));
+    const DeviceInfo& info = s.snapshot->device;
+    QVERIFY2(info.canWrite, qPrintable(info.writeBlocker));
+    QCOMPARE(info.shuffleGeneration, 4);
+    QVERIFY(!info.voiceOver);
+    QVERIFY(info.supportsAlac);
+    QVERIFY(!info.supportsAiff);
+    QCOMPARE(s.snapshot->tracks[0].recentPlayCount, 2);
+    QCOMPARE(s.snapshot->tracks[2].recentPlayCount, 1);
+
+    PlaylistChange create;
+    create.kind = PlaylistChange::Kind::Create;
+    create.name = QStringLiteral("Run");
+    create.trackIds = {s.snapshot->tracks[2].id, s.snapshot->tracks[0].id};
+    ChangeSet set;
+    set.playlists << create;
+    const ChangeResult r = s.apply(set);
+    QVERIFY2(r.ok, qPrintable(r.message));
+
+    const ShuffleSd sd = readShuffleSd(dir);
+    QCOMPARE(sd.version, 0x02010001u);
+    QCOMPARE(sd.volumeLimit, quint8(0x20));
+    QCOMPARE(sd.voiceOver, quint8(0));
+    QCOMPARE(sd.tracks, 3u);
+    QCOMPARE(sd.fileTypes, (QList<quint32>{2, 1, 1}));  // AAC/ALAC, MP3, MP3
+    for (int i = 0; i < 3; ++i) {
+        QCOMPARE(sd.ids[i], s.snapshot->tracks[i].id);
+        QVERIFY2(sd.paths[i].startsWith(QStringLiteral("/iPod_Control/Music/F")), qPrintable(sd.paths[i]));
+    }
+    QCOMPARE(sd.playlistTypes, (QList<quint32>{1, 2}));
+    QCOMPARE(sd.playlists[0], (QList<quint32>{0, 1, 2}));
+    QCOMPARE(sd.playlists[1], (QList<quint32>{2, 0}));
+
+    // The plays were merged once.
+    QVERIFY(!QFileInfo::exists(stats));
+    Session reopened(dir);
+    QCOMPARE(reopened.snapshot->tracks[0].playCount, 2);
+    QCOMPARE(reopened.snapshot->tracks[0].recentPlayCount, 0);
+    QCOMPARE(reopened.snapshot->tracks[2].playCount, 1);
+}
+
+void CoreTest::shuffleSpeakableFiles() {
+    const QString dir = freshDir(QStringLiteral("speakable"));
+    QStringList said;
+    const auto synthesize = [&said](const QString& text, const QString& path, QString*) {
+        said << text;
+        return writeFile(path, text.toUtf8());
+    };
+    const auto file = [&dir](const QString& relative) {
+        return QDir(dir).filePath(QStringLiteral("iPod_Control/Speakable/") + relative);
+    };
+    QCOMPARE(ShuffleDatabase::speakableFileName(0x0123456789abcdefull), QStringLiteral("0123456789ABCDEF.wav"));
+    QCOMPARE(ShuffleDatabase::trackAnnouncement(QStringLiteral("Song"), QStringLiteral("Band"), QStringLiteral("?")),
+             QStringLiteral("Song by Band"));
+    QCOMPARE(ShuffleDatabase::trackAnnouncement({}, {}, QStringLiteral("Unknown song")), QStringLiteral("Unknown song"));
+
+    QList<ShuffleDatabase::Spoken> tracks{{0x0123456789abcdefull, QStringLiteral("One by Band")},
+                                          {2, QStringLiteral("Two")}};
+    QList<ShuffleDatabase::Spoken> playlists{{7, QStringLiteral("Road Trip")}};
+    auto r = ShuffleDatabase::updateSpeakable(dir, tracks, playlists, synthesize);
+    QVERIFY(r.errors.isEmpty());
+    QCOMPARE(r.created, 3);
+    QVERIFY(QFileInfo::exists(file(QStringLiteral("Tracks/0123456789ABCDEF.wav"))));
+    QVERIFY(QFileInfo::exists(file(QStringLiteral("Playlists/0000000000000007.wav"))));
+
+    // Nothing to redo.
+    said.clear();
+    r = ShuffleDatabase::updateSpeakable(dir, tracks, playlists, synthesize);
+    QCOMPARE(r.created, 0);
+    QCOMPARE(r.removed, 0);
+
+    // A renamed song is spoken again. A file iTunes made is kept, one of a
+    // song that's gone is removed, and other files are left alone.
+    tracks[1].text = QStringLiteral("Two by Band");
+    tracks.append({0xaa, QStringLiteral("From iTunes")});
+    QVERIFY(writeFile(file(QStringLiteral("Tracks/00000000000000aa.wav")), "itunes"));
+    QVERIFY(writeFile(file(QStringLiteral("Tracks/FFFFFFFFFFFFFFFF.wav")), "gone"));
+    QVERIFY(writeFile(file(QStringLiteral("Tracks/notes.wav")), "other"));
+    playlists.clear();
+    said.clear();
+    r = ShuffleDatabase::updateSpeakable(dir, tracks, playlists, synthesize);
+    QCOMPARE(said, QStringList{QStringLiteral("Two by Band")});
+    QCOMPARE(r.removed, 2);  // the old song and the playlist
+    QFile two(file(QStringLiteral("Tracks/0000000000000002.wav")));
+    QVERIFY(two.open(QIODevice::ReadOnly));
+    QCOMPARE(two.readAll(), QByteArray("Two by Band"));
+    QFile itunes(file(QStringLiteral("Tracks/00000000000000aa.wav")));
+    QVERIFY(itunes.open(QIODevice::ReadOnly));
+    QCOMPARE(itunes.readAll(), QByteArray("itunes"));
+    QVERIFY(!QFileInfo::exists(file(QStringLiteral("Tracks/FFFFFFFFFFFFFFFF.wav"))));
+    QVERIFY(QFileInfo::exists(file(QStringLiteral("Tracks/notes.wav"))));
+    QVERIFY(!QFileInfo::exists(file(QStringLiteral("Playlists/0000000000000007.wav"))));
+}
+
+void CoreTest::shuffleVoiceOver() {
+    const QString dir = freshDir(QStringLiteral("voiceover"));
+    QString error;
+    QVERIFY2(test::createShuffleIpod(dir, 2, &error), qPrintable(error));
+    {
+        QFile sd(QDir(dir).filePath(QStringLiteral("iPod_Control/iTunes/iTunesSD")));
+        QVERIFY(sd.open(QIODevice::ReadWrite));
+        QVERIFY(sd.seek(29));
+        sd.write(QByteArray(1, '\0'));
+    }
+    Session s(dir);
+    QVERIFY2(s.snapshot, qPrintable(s.error));
+    QVERIFY(!s.snapshot->device.voiceOver);
+    const QDir tracks(QDir(dir).filePath(QStringLiteral("iPod_Control/Speakable/Tracks")));
+
+    ChangeSet on;
+    on.voiceOver = true;
+    ChangeResult r = s.apply(on);
+    QVERIFY2(r.ok, qPrintable(r.message));
+    QVERIFY(s.snapshot->device.voiceOver);
+    QCOMPARE(readShuffleSd(dir).voiceOver, quint8(1));
+
+    if (!SpeechSynthesizer().isAvailable()) {
+        QVERIFY(!r.warnings.isEmpty());
+        QSKIP("This computer has no text-to-speech voice");
+    }
+    QVERIFY2(r.warnings.isEmpty(), qPrintable(r.warnings.join(u'\n')));
+    const QString first = tracks.filePath(ShuffleDatabase::speakableFileName(s.snapshot->tracks[0].id));
+    QStringList wavs = tracks.entryList({QStringLiteral("*.wav")}, QDir::Files);
+    QCOMPARE(wavs.size(), 2);
+    {
+        QFile wav(first);
+        QVERIFY(wav.open(QIODevice::ReadOnly));
+        const QByteArray header = wav.read(44);
+        QVERIFY(header.startsWith("RIFF") && header.mid(8, 4) == "WAVE");
+        QCOMPARE(qFromLittleEndian<quint16>(header.constData() + 22), quint16(1));       // mono
+        QCOMPARE(qFromLittleEndian<quint32>(header.constData() + 24), quint32(22050));  // Hz
+        QVERIFY(wav.size() > 2000);
+    }
+
+    // Renaming a song records it again; deleting one removes its name.
+    const QDateTime recorded = QFileInfo(first).lastModified();
+    QThread::msleep(1100);
+    TrackEdit edit;
+    edit.trackIds << s.snapshot->tracks[0].id;
+    edit.fields.insert(TrackField::Title, QStringLiteral("Renamed"));
+    ChangeSet rename;
+    rename.edits << edit;
+    QVERIFY(s.apply(rename).ok);
+    QVERIFY(QFileInfo(first).lastModified() > recorded);
+
+    ChangeSet remove;
+    remove.deleteTracks << s.snapshot->tracks[1].id;
+    QVERIFY(s.apply(remove).ok);
+    wavs = tracks.entryList({QStringLiteral("*.wav")}, QDir::Files);
+    QCOMPARE(wavs, QStringList{QFileInfo(first).fileName()});
+
+    ChangeSet off;
+    off.voiceOver = false;
+    QVERIFY(s.apply(off).ok);
+    QVERIFY(!s.snapshot->device.voiceOver);
+    QCOMPARE(readShuffleSd(dir).voiceOver, quint8(0));
 }
 
 #include "tst_core.moc"

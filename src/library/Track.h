@@ -93,6 +93,13 @@ struct DeviceInfo {
     bool supportsArtwork = false;
     bool supportsVideo = false;
     bool supportsPodcasts = false;
+    // 1-4 for an iPod shuffle, which has no screen and plays from iTunesSD;
+    // 0 for every other iPod.
+    int shuffleGeneration = 0;
+    // 3rd/4th gen shuffle: VoiceOver speaks song and playlist names.
+    bool voiceOver = false;
+    bool supportsAlac = true;
+    bool supportsAiff = true;
     bool canWrite = false;    // database checksum requirements are met
     QString writeBlocker;     // why canWrite is false
 };

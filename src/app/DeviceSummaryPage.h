@@ -26,6 +26,7 @@ public:
 Q_SIGNALS:
     void conversionChanged(bool convert, int bitrate);
     void soundCheckChanged(bool enabled);
+    void voiceOverChanged(bool enabled);
 
 private:
     QLabel* m_name;
@@ -35,6 +36,8 @@ private:
     QCheckBox* m_conversion;
     QComboBox* m_bitrate;
     QCheckBox* m_soundCheck;
+    QWidget* m_voiceOverOptions;
+    QCheckBox* m_voiceOver;
     class StorageBar;
     StorageBar* m_capacity;
     QLabel* m_capacityText;

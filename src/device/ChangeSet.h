@@ -75,6 +75,9 @@ struct AddOptions {
     // Per-iPod AAC bitrate for lossless sources. Zero uses the usual add policy.
     int losslessAacBitrateKbps = 0;
     bool setSoundCheck = true;
+    // What the iPod plays as-is; other lossless files are converted.
+    bool alacSupported = true;
+    bool aiffSupported = true;
 };
 
 // One batch of modifications, applied in a single database write:
@@ -90,12 +93,14 @@ struct ChangeSet {
     AddOptions addOptions;
     QList<PlaylistChange> playlists;
     QString deviceName;           // non-empty: rename the master playlist
+    // 3rd/4th gen iPod shuffle: turn VoiceOver on or off.
+    std::optional<bool> voiceOver;
     // Tracks added by this change set are appended to this playlist (0 = none).
     quint64 addToPlaylist = 0;
 
     bool isEmpty() const {
         return deleteTracks.isEmpty() && edits.isEmpty() && addFiles.isEmpty() && playlists.isEmpty() &&
-               deviceName.isEmpty();
+               deviceName.isEmpty() && !voiceOver;
     }
 };
 

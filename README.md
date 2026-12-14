@@ -58,9 +58,10 @@ See [all features and common tasks](docs/features.md).
 | iPod nano 3rd gen | Tested |
 | iPod video 5th/5.5th gen | Tested with generated databases |
 | Other iPod classic models, iPod nano 4th gen | Should work; untested |
-| Older iPods (1st–4th gen, mini, photo, nano 1st/2nd gen) | Should work; untested |
+| iPod shuffle 4th gen | Tested, including VoiceOver |
+| Older iPods (1st–4th gen, mini, photo, nano 1st/2nd gen), iPod shuffle 1st–3rd gen | Should work; untested |
 | iPod nano 5th gen | Read-only unless the iPod has a `HashInfo` file |
-| iPod nano 6th/7th gen, iPod shuffle | Read-only |
+| iPod nano 6th/7th gen | Read-only |
 | iPod touch, iPhone, iPad | Not planned |
 
 Newer iPods need a database signed for the device, or they show "No Music". mamPod handles this thanks to the community's reverse-engineering work in [libgpod](https://sourceforge.net/projects/gtkpod/).
@@ -69,7 +70,7 @@ Newer iPods need a database signed for the device, or they show "No Music". mamP
 
 - **Scrobbling** straight to Last.fm and ListenBrainz
 - **Audiobooks and podcasts,** with bookmarks, chapters and subscriptions
-- **Write support** for the iPod nano 5th–7th gen and iPod shuffle
+- **Write support** for the iPod nano 5th–7th gen
 - **A code-signed installer**
 - **macOS and Linux**
 

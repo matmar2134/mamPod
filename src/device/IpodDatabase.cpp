@@ -2,6 +2,7 @@
 #include "device/SmartGpod.h"
 
 #include "device/DeviceInfoCache.h"
+#include "device/ShuffleDatabase.h"
 #include "device/SysInfoReader.h"
 
 #include <QDir>
@@ -94,11 +95,6 @@ QString writeBlocker(const Itdb_IpodInfo* ipod, const DeviceInfo& info, const QS
             return {};
         case ITDB_IPOD_GENERATION_NANO_6:
             return QStringLiteral("Writing to the iPod nano (6th gen) is not supported yet.");
-        case ITDB_IPOD_GENERATION_SHUFFLE_1:
-        case ITDB_IPOD_GENERATION_SHUFFLE_2:
-        case ITDB_IPOD_GENERATION_SHUFFLE_3:
-        case ITDB_IPOD_GENERATION_SHUFFLE_4:
-            return QStringLiteral("Writing to the iPod shuffle is not supported yet.");
         case ITDB_IPOD_GENERATION_TOUCH_1:
         case ITDB_IPOD_GENERATION_TOUCH_2:
         case ITDB_IPOD_GENERATION_TOUCH_3:
@@ -131,7 +127,21 @@ DeviceInfo readDeviceInfo(Itdb_iTunesDB* db, const QString& mountPoint, const QH
         // libgpod drops the leading "M" from Apple model numbers ("B147").
         if (info.modelNumber.size() == 4 && info.modelNumber[0].isLetter()) info.modelNumber.prepend(u'M');
         info.nominalCapacityGb = ipod->capacity;
+        switch (ipod->ipod_generation) {
+            case ITDB_IPOD_GENERATION_SHUFFLE_1: info.shuffleGeneration = 1; break;
+            case ITDB_IPOD_GENERATION_SHUFFLE_2: info.shuffleGeneration = 2; break;
+            case ITDB_IPOD_GENERATION_SHUFFLE_3: info.shuffleGeneration = 3; break;
+            case ITDB_IPOD_GENERATION_SHUFFLE_4: info.shuffleGeneration = 4; break;
+            default: break;
+        }
     }
+    if (info.shuffleGeneration >= 3) {
+        info.voiceOver = ShuffleDatabase::voiceOver(mountPoint).value_or(false);
+    }
+    // Shuffles before the 3rd gen can't play Apple Lossless. iTunesSD has no
+    // type for AIFF (only MP3, AAC and WAV), so shuffles get it converted.
+    info.supportsAlac = info.shuffleGeneration == 0 || info.shuffleGeneration >= 3;
+    info.supportsAiff = info.shuffleGeneration == 0;
 
     // Prefer the device's own SysInfoExtended values; fall back to SysInfo.
     info.firmware = extended.value(QStringLiteral("VisibleBuildID"));

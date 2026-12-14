@@ -11,6 +11,10 @@ namespace mampod::test {
 // have database entries but no audio files. No checksum is needed.
 bool createVideoIpod(const QString& dir, int count, QString* error);
 
+// Creates an iPod shuffle (4th gen, model MC584) folder the same way, with an
+// iTunesSD next to the iTunesDB.
+bool createShuffleIpod(const QString& dir, int count, QString* error);
+
 // SysInfoExtended for a fictional iPod classic 6G: serial ending in "YMV"
 // (MB147), a made-up FireWire GUID and the classic's album-art formats.
 QByteArray classicSysInfoXml();

@@ -211,6 +211,19 @@ DeviceSummaryPage::DeviceSummaryPage(QAction* sync, QAction* settings, QAction* 
     m_soundCheck = new QCheckBox(tr("Send Sound Check values"));
     options->addWidget(m_soundCheck);
     options->addWidget(Theme::label(tr("Sound Check applies to all iPods."), Theme::Text::Secondary));
+    // iPod shuffle (3rd/4th gen) only.
+    m_voiceOverOptions = new QWidget;
+    auto* voiceOver = new QVBoxLayout(m_voiceOverOptions);
+    voiceOver->setContentsMargins(0, 0, 0, 0);
+    m_voiceOver = new QCheckBox(tr("Enable VoiceOver"));
+    voiceOver->addWidget(m_voiceOver);
+    auto* voiceOverNote = Theme::label(
+        tr("Speaks song and playlist names, recorded with this computer's text-to-speech voice."),
+        Theme::Text::Secondary);
+    voiceOverNote->setWordWrap(true);
+    voiceOver->addWidget(voiceOverNote);
+    options->addWidget(m_voiceOverOptions);
+    m_voiceOverOptions->hide();
 
     const auto addActions = [&addCard, contents](const QString& title, const QList<QAction*>& actions) {
         auto* group = addCard(title);
@@ -249,6 +262,7 @@ DeviceSummaryPage::DeviceSummaryPage(QAction* sync, QAction* settings, QAction* 
         Q_EMIT conversionChanged(m_conversion->isChecked(), m_bitrate->currentData().toInt());
     });
     connect(m_soundCheck, &QCheckBox::toggled, this, &DeviceSummaryPage::soundCheckChanged);
+    connect(m_voiceOver, &QCheckBox::toggled, this, &DeviceSummaryPage::voiceOverChanged);
     setOptionsAvailable(false);
 }
 
@@ -271,6 +285,13 @@ void DeviceSummaryPage::setDevice(const IpodSnapshot& snapshot) {
     m_facts[2]->setText(detail(format));
     m_facts[3]->setText(detail(info.firmware));
     m_facts[4]->setText(locale.toString(snapshot.tracks.size()));
+
+    m_voiceOverOptions->setVisible(info.shuffleGeneration >= 3);
+    {
+        const QSignalBlocker block(m_voiceOver);
+        m_voiceOver->setChecked(info.voiceOver);
+    }
+    m_voiceOver->setEnabled(info.canWrite);
 
     const bool measured = info.isDrive && info.totalBytes > 0;
     m_capacity->setVisible(measured);

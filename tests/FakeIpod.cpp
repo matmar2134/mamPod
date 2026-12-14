@@ -38,13 +38,11 @@ Itdb_Track* newTrack(int i) {
     return t;
 }
 
-}  // namespace
-
-bool createVideoIpod(const QString& dir, int count, QString* error) {
+bool createIpod(const QString& dir, const char* model, int count, QString* error) {
     QDir().mkpath(dir);
     GError* gerror = nullptr;
     const QByteArray mp = QDir::toNativeSeparators(dir).toUtf8();
-    if (!itdb_init_ipod(mp.constData(), "MA444", "Test iPod", &gerror)) {
+    if (!itdb_init_ipod(mp.constData(), model, "Test iPod", &gerror)) {
         if (error) *error = message(gerror, "itdb_init_ipod failed");
         return false;
     }
@@ -63,6 +61,16 @@ bool createVideoIpod(const QString& dir, int count, QString* error) {
     if (!ok && error) *error = message(gerror, "itdb_write failed");
     itdb_free(db);
     return ok;
+}
+
+}  // namespace
+
+bool createVideoIpod(const QString& dir, int count, QString* error) {
+    return createIpod(dir, "MA444", count, error);
+}
+
+bool createShuffleIpod(const QString& dir, int count, QString* error) {
+    return createIpod(dir, "MC584", count, error);
 }
 
 QByteArray classicSysInfoXml() {

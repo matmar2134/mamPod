@@ -78,8 +78,11 @@ AudioConversion Transcoder::conversionFor(const QString& path, const QString& au
     const bool lossless = isLossless(path, audioType);
     if (lossless && options.losslessAacBitrateKbps > 0)
         return {AudioTarget::Aac, options.losslessAacBitrateKbps, options.losslessAacBitrateKbps};
-    if (nativeSuffixes().contains(suffix) && sampleRate <= 48000) return {};
-    if (lossless && options.losslessTarget == LosslessTarget::Alac) return {AudioTarget::Alac};
+    bool native = nativeSuffixes().contains(suffix) && sampleRate <= 48000;
+    if ((suffix == u"aif" || suffix == u"aiff") && !options.aiffSupported) native = false;
+    if (audioType == u"Apple Lossless audio file" && !options.alacSupported) native = false;
+    if (native) return {};
+    if (lossless && options.losslessTarget == LosslessTarget::Alac && options.alacSupported) return {AudioTarget::Alac};
     return {AudioTarget::Aac, options.aacBitrateKbps};
 }
 

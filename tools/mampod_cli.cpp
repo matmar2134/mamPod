@@ -9,6 +9,7 @@
 //   mampod_cli <ipod> edit <track-id> field=value...   (title, artist, album, genre, year, rating, ...)
 //   mampod_cli <ipod> playlist-create <name> [track-id...]
 //   mampod_cli <ipod> playlist-delete <playlist-id>
+//   mampod_cli <ipod> voiceover on|off                 (iPod shuffle 3rd/4th gen)
 //   mampod_cli <ipod> backup
 //   mampod_cli <ipod> artwork <track-id> <out.png>
 //
@@ -249,6 +250,11 @@ int main(int argc, char** argv) {
         ChangeSet set;
         set.playlists << c;
         return apply(set, QStringLiteral("CLI playlist-delete"));
+    }
+    if (command == u"voiceover" && (rest.value(0) == u"on" || rest.value(0) == u"off")) {
+        ChangeSet set;
+        set.voiceOver = rest.value(0) == u"on";
+        return apply(set, QStringLiteral("CLI voiceover"));
     }
     if (command == u"backup") {
         bool ok = false;

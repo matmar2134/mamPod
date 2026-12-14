@@ -4,6 +4,8 @@
 #include "device/BackupManager.h"
 #include "device/Ejector.h"
 #include "device/IpodDatabase.h"
+#include "device/ShuffleDatabase.h"
+#include "device/SpeechSynthesizer.h"
 #include "library/Plural.h"
 #include "media/ConversionCache.h"
 #include "media/CpuInfo.h"
@@ -464,10 +466,14 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
     }
     changePlaylists(playlistChanges, &result);
     if (renamed) setString(&master->name, name);
+    const bool voiceOverChanged = changes.voiceOver && m_snapshot->device.shuffleGeneration >= 3 &&
+                                  *changes.voiceOver != m_snapshot->device.voiceOver;
+    if (voiceOverChanged) m_pendingVoiceOver = changes.voiceOver;
 
     // Nothing actually changed (e.g. every file was a duplicate): leave the
     // database untouched.
-    if (deleted == 0 && edited == 0 && added.isEmpty() && playlistChanges.isEmpty() && !renamed) {
+    if (deleted == 0 && edited == 0 && added.isEmpty() && playlistChanges.isEmpty() && !renamed &&
+        !voiceOverChanged) {
         result.ok = true;
         result.message = tr("No changes were needed");
         Q_EMIT changesApplied(result, m_snapshot);
@@ -483,6 +489,7 @@ void DeviceSession::applyChanges(const ChangeSet& changes, const QString& descri
 
     QStringList summary;
     if (renamed) summary << tr("iPod renamed to %1").arg(name);
+    if (voiceOverChanged) summary << (*changes.voiceOver ? tr("VoiceOver turned on") : tr("VoiceOver turned off"));
     if (deleted) summary << tr("%1 deleted").arg(plural(deleted, "song", "songs"));
     if (edited) summary << tr("%1 updated").arg(plural(edited, "song", "songs"));
     if (!changes.addFiles.isEmpty() && (!added.isEmpty() || !alreadyThere))
@@ -604,9 +611,13 @@ int DeviceSession::editTracks(const QList<TrackEdit>& edits, ChangeResult* resul
     return static_cast<int>(touched.size());
 }
 
-QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOptions& options, ChangeResult* result,
+QList<quint64> DeviceSession::addFiles(const QStringList& files, const AddOptions& requested, ChangeResult* result,
                                        AddRun& run, const QList<quint64>& replacementIds,
                                        const QList<std::optional<double>>& volumeGains) {
+    // Formats this iPod can't play are converted, whatever was asked for.
+    AddOptions options = requested;
+    options.alacSupported = requested.alacSupported && m_snapshot->device.supportsAlac;
+    options.aiffSupported = requested.aiffSupported && m_snapshot->device.supportsAiff;
     QList<quint64> added;
     run.idsByFile.resize(files.size());
     run.losslessAacBitrates.resize(files.size());
@@ -783,8 +794,10 @@ bool DeviceSession::writeDatabase(ChangeResult* result, const QStringList& copie
     GError* error = nullptr;
     if (itdb_write(m_db, &error)) {
         for (const QString& path : retiredFiles) removeMediaFile(path, result);
+        finishShuffleWrite(result);
         return true;
     }
+    m_pendingVoiceOver.reset();
     result->ok = false;
     result->message = tr("Writing the database failed: %1\nA backup from just before this change is in %2.")
                           .arg(errorText(error, "unknown error"), QDir::toNativeSeparators(result->backupPath));
@@ -803,6 +816,44 @@ bool DeviceSession::writeDatabase(ChangeResult* result, const QStringList& copie
             if (!referenced.contains(fileKey(path))) removeMediaFile(path, result);
     }
     return false;
+}
+
+void DeviceSession::finishShuffleWrite(ChangeResult* result) {
+    const std::optional<bool> pending = std::exchange(m_pendingVoiceOver, std::nullopt);
+    if (!m_snapshot || m_snapshot->device.shuffleGeneration < 3) return;
+    QString error;
+    if (pending && !ShuffleDatabase::setVoiceOver(m_mountPoint, *pending, &error))
+        result->warnings << tr("Could not change VoiceOver: %1").arg(error);
+    if (!ShuffleDatabase::voiceOver(m_mountPoint).value_or(false)) return;
+
+    QList<ShuffleDatabase::Spoken> tracks;
+    for (GList* it = m_db->tracks; it; it = it->next) {
+        const auto* t = static_cast<const Itdb_Track*>(it->data);
+        tracks.append({t->dbid, ShuffleDatabase::trackAnnouncement(fromUtf8(t->title), fromUtf8(t->artist),
+                                                                   tr("Unknown song"))});
+    }
+    // The shuffle announces the master playlist ("All Songs") itself, and
+    // skips empty playlists.
+    QList<ShuffleDatabase::Spoken> playlists;
+    for (GList* it = m_db->playlists; it; it = it->next) {
+        const auto* pl = static_cast<const Itdb_Playlist*>(it->data);
+        if (itdb_playlist_is_mpl(const_cast<Itdb_Playlist*>(pl)) || !pl->members) continue;
+        playlists.append({pl->id, fromUtf8(pl->name)});
+    }
+
+    std::unique_ptr<SpeechSynthesizer> speech;  // only started when something needs saying
+    const auto synthesize = [&speech](const QString& text, const QString& path, QString* why) {
+        if (!speech) speech = std::make_unique<SpeechSynthesizer>();
+        return speech->speakToFile(text, path, why);
+    };
+    const auto spoken = ShuffleDatabase::updateSpeakable(
+        m_mountPoint, tracks, playlists, synthesize,
+        [this](int done, int total) { Q_EMIT progress(tr("Recording VoiceOver names…"), done, total); }, &m_cancel);
+    if (!spoken.errors.isEmpty()) {
+        result->warnings << tr("VoiceOver could not record %1: %2")
+                                .arg(plural(static_cast<int>(spoken.errors.size()), "name", "names"),
+                                     spoken.errors.first());
+    }
 }
 
 void DeviceSession::sync(const SyncJob& job) {
@@ -1282,6 +1333,7 @@ void DeviceSession::rebuildDatabase(const RebuildPlan& plan) {
         Q_EMIT changesApplied(result, m_snapshot);
         return;
     }
+    finishShuffleWrite(&result);
 
     QStringList summary;
     if (plan.fromScratch) {

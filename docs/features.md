@@ -60,6 +60,8 @@ The search box filters the current browse view. Use **View** to change the cover
 - Detects iPods that appear to be formatted for Mac, and explains how to restore them for Windows.
 - Safe eject (Windows).
 - Opens a copied `iPod_Control` folder, such as a backup, as if it were an iPod.
+- **iPod shuffle.** mamPod writes the shuffle's own database (`iTunesSD`) along with the usual one, and keeps settings iTunes made there, such as the volume limit. Plays recorded on the shuffle come back like on other iPods. Songs it can't play are converted: AIFF becomes Apple Lossless, and on the 1st and 2nd gen, Apple Lossless becomes AAC.
+- **VoiceOver** for the iPod shuffle (3rd and 4th gen). Turn it on or off with **Enable VoiceOver** on the iPod's summary page. mamPod records each song's title and artist, and each playlist's name, with the computer's text-to-speech voice. After that, only new or renamed songs are recorded. The 4th gen needs VoiceOver to switch playlists.
 - **Rebuild the database** from the music files on the iPod. This recovers from "No Music", a damaged database, or songs that take up space but don't show. It previews what it will change first, keeps playlists and play counts when the old database can still be read, and backs up the old database.
 
 ## Browsing and playback
